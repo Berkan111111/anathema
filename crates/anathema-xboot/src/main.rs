@@ -44,7 +44,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -1065,9 +1065,9 @@ mod uefi_app {
             CPUID_MODEL_PA,
             CPUID_STEPPING_PA,
         ) {
-            com1("anathema-xboot: amd cpuid spoofed to haswell\n");
+            com1("anathema-xboot: cpuid spoofed to haswell\n");
         } else {
-            com1("anathema-xboot: amd cpuid site bytes differ, not patched\n");
+            com1("anathema-xboot: cpuid spoof site bytes differ, not patched\n");
         }
     }
 
@@ -1739,6 +1739,12 @@ mod uefi_app {
                 "amd cpu detected: {} cores, {} threads, {} threads per last level cache",
                 t.cores, t.threads, t.llc_threads
             );
+        }
+        let leaf1_eax = core::arch::x86_64::__cpuid(1).eax;
+        let want_intel_spoof = !want_amd_patch && intel_needs_cpuid_spoof(leaf1_eax);
+        if want_intel_spoof {
+            let (family, model) = cpuid_family_model(leaf1_eax);
+            println!("intel cpu family {:#x} model {:#x} is unknown to the kernel: spoofing haswell", family, model);
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
@@ -2641,7 +2647,7 @@ mod uefi_app {
                 install_kc(&kext_blob);
             }
             paint_band(40, 0x00ff_ff00); // yellow: kext block installed
-            if want_amd_patch && is_amd {
+            if (want_amd_patch && is_amd) || want_intel_spoof {
                 install_amd_cpuid_spoof();
             }
             if tsc_ratio != 0 {
