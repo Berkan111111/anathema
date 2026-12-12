@@ -44,10 +44,22 @@ const OVERRIDES: [&str; 7] = [
     "com.apple.AppleGraphicsDeviceControl",
     "com.apple.iokit.IOAcceleratorFamily2",
 ];
+/// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
+/// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
+pub const OPTIONAL_KEXTS: [(&str, &str); 4] = [
+    ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
+    ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
+    ("AnathemaHDA.kext", "net.summyt.anathema.hda"),
+    ("AnathemaFB.kext", "net.summyt.anathema.fb"),
+];
+/// What Apple's networking stack needs next to AnathemaGbE (the entitlement shim below, and these drivers).
+const NET_ROOTS: [&str; 3] = ["com.apple.iokit.IONetworkingFamily", "com.apple.driver.usb.cdc.ecm", "com.apple.driver.AppleVirtIO"];
+const NET_UNDEFER: [&str; 2] = ["com.apple.driver.usb.cdc", "com.apple.driver.usb.cdc.ecm"];
+const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 2;
+const LINK_REV: u32 = 3;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
@@ -178,7 +190,7 @@ fn replace_all(data: &mut [u8], old: &[u8], new: &[u8]) -> usize {
     n
 }
 
-fn overrides(k27: &Path, out: &Path) -> Result<Vec<(String, PathBuf)>> {
+fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, PathBuf)>> {
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     // IOUserClient::copyClientEntitlement -> OSBoolean::withBoolean, zero padded to the same length
@@ -186,7 +198,7 @@ fn overrides(k27: &Path, out: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut new = b"__ZN9OSBoolean11withBooleanEb\0".to_vec();
     new.resize(old.len(), 0);
     let mut list = Vec::new();
-    for id in OVERRIDES {
+    for id in OVERRIDES.iter().chain(extra.iter()).copied() {
         let src = find_kext(k27, id).with_context(|| format!("{id} is not in the 27.3 KDK"))?;
         let dst = out.join(src.file_name().context("kext name")?);
         let (_, exe) = bundle_copy(&src, &dst)?;
@@ -235,10 +247,33 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
-    let ov = overrides(&ext27, &work.join("overrides"))?;
+    let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
+    for (k, _) in &have {
+        copy_dir(&ctx.assets.join(k), &accel.join(k))?;
+    }
+    let net = have.iter().any(|(_, id)| id.ends_with(".gbe"));
+    let mut shim: Vec<&str> = Vec::new();
+    if net {
+        shim.push("com.apple.iokit.IONetworkingFamily");
+    }
+    let ov = overrides(&ext27, &work.join("overrides"), &shim)?;
 
     let mut roots: Vec<String> = KC_ROOTS.split_whitespace().filter(|l| !l.starts_with('#')).map(str::to_string).collect();
     roots.extend(EXTRA_ROOTS.map(str::to_string));
+    for (_, id) in &have {
+        roots.push(id.to_string());
+        ev::log(format!("optional driver in the collection: {id}"));
+    }
+    if net {
+        roots.extend(NET_ROOTS.map(str::to_string));
+    }
+    if have.iter().any(|(_, id)| id.ends_with(".hda")) {
+        roots.push(AUDIO_ROOT.to_string());
+    }
+    let mut undefer: Vec<String> = UNDEFER.map(str::to_string).to_vec();
+    if net {
+        undefer.extend(NET_UNDEFER.map(str::to_string));
+    }
     let kernel_path = out.join("xkernel");
     let cfg = Config {
         kernel: kernel_path,
@@ -258,7 +293,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         .map(|(b, p)| (b.to_string(), p.to_string()))
         .to_vec(),
         codeless: vec!["com.apple.driver.AppleMobileFileIntegrity".into()],
-        undefer: UNDEFER.map(str::to_string).to_vec(),
+        undefer,
         ..Default::default()
     };
     ev::log("linking the kernel collection");
@@ -287,6 +322,14 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
         fs::write(a.join(name), data)?;
     }
     let args = format!("-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid={volume_uuid} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1");
+    // AnathemaFB takes over the firmware framebuffer: anfb=5 first, then 1 (cursor), then 3 (scaled modes). assets/anfb holds N
+    let args = if ctx.assets.join("AnathemaFB.kext/Contents/Info.plist").is_file() {
+        let n = fs::read_to_string(ctx.assets.join("anfb")).unwrap_or_default();
+        let n = n.trim();
+        format!("{args} anfb={}", if n.is_empty() { "5" } else { n })
+    } else {
+        args
+    };
     fs::write(a.join("xargs.txt"), args)?;
     fs::write(a.join("xpatch-amd"), "1")?;
     Ok(())

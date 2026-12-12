@@ -211,11 +211,12 @@ pub fn run(a: &Args) -> Result<()> {
     })?;
 
     let kernel = ctx.out.join("kernel");
-    let kc_params = format!("{} {} {}", kc::stamp(), fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")));
+    let kc_params = format!("{} {} {}", kc::stamp(), fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")))
+        + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
 
     let esp = ctx.out.join("esp");
-    let esp_params = fingerprint(&ctx.assets.join("BOOTX64.EFI"));
+    let esp_params = format!("{} {} {}", fingerprint(&ctx.assets.join("BOOTX64.EFI")), fingerprint(&ctx.assets.join("anfb")), fingerprint(&ctx.assets.join("AnathemaFB.kext")));
     steps.run("esp", "Laying out the boot partition", &esp_params, || {
         let _ = std::fs::remove_dir_all(&esp);
         let uuid = std::fs::read_to_string(&uuid_file)?;
