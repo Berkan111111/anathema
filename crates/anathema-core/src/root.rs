@@ -258,6 +258,32 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         }
     }
     queue.sort();
+    let tool = ctx.assets.join(format!("m27aot{}", std::env::consts::EXE_SUFFIX));
+    let rt = ctx.assets.join("rt");
+    // every output embeds the runtime and was made by this m27aot: outputs from another one are stale
+    let key = {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(fs::read(&tool).unwrap_or_default());
+        for f in ["aot_rt.c.o", "aot_abi.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "rt.stamp"] {
+            h.update(fs::read(rt.join(f)).unwrap_or_default());
+        }
+        format!("{:x}", h.finalize())
+    };
+    let key_file = out.join(".m27aot-key");
+    if fs::read_to_string(&key_file).ok().as_deref() != Some(key.as_str()) {
+        let mut purged = 0;
+        for e in fs::read_dir(out)?.flatten() {
+            if e.file_name().to_string_lossy().ends_with(".x86") {
+                fs::remove_file(e.path())?;
+                purged += 1;
+            }
+        }
+        if purged > 0 {
+            ev::log(format!("{purged} earlier outputs removed: they came from another m27aot"));
+        }
+        fs::write(&key_file, &key)?;
+    }
     if let Some(from) = from {
         let mut taken = 0;
         for (rel, _) in &queue {
@@ -271,8 +297,6 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         ev::log(format!("{taken} binaries taken from {}", from.display()));
     }
     ev::log(format!("{} binaries to recompile", queue.len()));
-    let tool = ctx.assets.join(format!("m27aot{}", std::env::consts::EXE_SUFFIX));
-    let rt = ctx.assets.join("rt");
     if !queue.is_empty() {
         // m27aot links these into every binary it recompiles; a missing one only shows up as a late failure
         let missing: Vec<&str> = ["aot_rt.c.o", "aot_abi.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "rt.stamp"].into_iter().filter(|f| !rt.join(f).is_file()).collect();
