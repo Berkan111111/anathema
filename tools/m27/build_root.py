@@ -45,6 +45,9 @@ SKIP_PREFIX = (
 # The sealed macOS system volume holds only these under /usr. Everything else on a host (/usr/local, Homebrew links,
 # /usr/X11 symlinks into /opt) belongs to the machine the root is built on and must never be shipped.
 USR_ALLOW = ('bin', 'lib', 'libexec', 'sbin', 'share', 'standalone')
+# Binaries m27aot cannot translate yet (it lifts their instructions as traps) and that nothing needs at boot. They are left
+# out of the root rather than shipped as their Tahoe x86_64 build.
+NO_TRANSLATION_DROP = ('usr/bin/afscexpand',)  # afsc decompression CLI; 2 ldst forms unsupported
 ROSETTA_SKIP = ('System/Library/dyld/aot_shared_cache',)
 
 log = open(os.path.join(D, 'build.log'), 'w')
@@ -204,7 +207,7 @@ def main():
             log.write(f'aot {rel}\n')
             continue
         elif machox.has_arm(data):
-            t = standin(rel)
+            t = None if rel in NO_TRANSLATION_DROP else standin(rel)
             if t is None:
                 stats['dropped'] += 1
                 log.write(f'dropped {rel}\n')

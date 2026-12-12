@@ -241,7 +241,7 @@ the 7 desktop binaries that were already m27aot builds but were still laid down 
 | 9 | 4 | the 4 unreadable setuid binaries (sudo, visudo, security_authtrampoline, cupsd) | need the 27.3 installer payload (inputs session) |
 
 Traps (instructions m27aot lifts as runtime traps, so the build runs until it hits one): `usr/bin/afscexpand`
-(2 ldst forms) is the only stand-in among them. `usr/libexec/rosetta/runtime` (mrs/msr) and `DumpPanicRecoveryOS`
+(2 ldst forms) was the only stand-in among them; it is now dropped from the root (`NO_TRANSLATION_DROP` in `build_root.py`), since nothing needs an afsc decompression CLI at boot, until m27aot lifts those forms. `usr/libexec/rosetta/runtime` (mrs/msr) and `DumpPanicRecoveryOS`
 (SVE/SME) are in the batch but not stand-ins in the root.
 
 Known exceptions to decide: `usr/bin/shortcuts` (ActionKit asserts it is a platform binary, which an ad hoc m27aot
