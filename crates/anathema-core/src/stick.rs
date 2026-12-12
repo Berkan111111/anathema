@@ -257,8 +257,18 @@ pub fn run(a: &Args) -> Result<()> {
         check(lba * SECTOR, data.len() as u64, Sha256::digest(data).into(), "the partition table", false)?;
     }
     ev::log(format!("stick written and verified: {size} bytes"));
+    ev::emit(serde_json::json!({"event": "next", "steps": NEXT_STEPS}));
     Ok(())
 }
+
+/// What a front end tells the user once the stick is ready, in plain words.
+const NEXT_STEPS: [&str; 5] = [
+    "Restart this PC and boot from the stick. A live macOS opens with the anathema installer.",
+    "Install to a disk in the installer, then restart and remove the stick.",
+    "The live system runs from the stick, so it is slow. That is expected, and it is not meant for daily use.",
+    "The live system may have no Wi-Fi. Use Ethernet if you can. The install does not need the internet.",
+    "Do not keep running macOS from the stick: install it to a disk first.",
+];
 
 /// Makes the read back come from the device rather than the page cache.
 fn drop_cache(f: &File) {

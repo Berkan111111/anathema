@@ -33,6 +33,8 @@ stdin with a newline, then stdin is closed. It is never passed as an argument, l
 ## Reading output
 
 - stdout is one JSON object per line. Ignore unknown events and fields, and lines that are not JSON. Drain stderr.
+- After `write-stick` succeeds the core sends `next` with `steps`, plain instructions. Show them as a numbered list on the
+  finish screen, in this order, unchanged.
 - Success is exit code 0 (the core then also sends `done`). On failure show the last `error` event's `text` and
   `hint`; with no `error` event show the exit code and the end of stderr.
 - `progress` belongs to the latest `step`. Units: bytes, binaries, files.
