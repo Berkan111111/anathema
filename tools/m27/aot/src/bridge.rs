@@ -343,9 +343,135 @@ const SWIFT_BOOL: &[&str] = &[
     "swift_unknownObjectIsDeallocating",
 ];
 
+/// C and C++ functions that are not in RET_EXT_DB (private ones with no SDK header, a few public ones the header scan
+/// missed) and whose x86_64 build returns a bool or narrower integer in al, leaving the rest of eax undefined, while the
+/// arm64 callers test or keep the whole of w0 (`bl f; cbz w0`): the bridge zero-extends the low byte. Key: the Mach-O
+/// name minus one leading underscore, then the @encode of the return (see RET_EXT_DB); sorted.
+/// Add one only with evidence from both sides: the x86_64 implementation in the Rosetta cache writes al (or ax) on a
+/// return path with nothing wider before it (`sete al`, `mov al, 1`, `and al, 1`, `mov al, byte ptr [..]`), and an arm64
+/// call site consumes w0 unextended (cbz/cbnz/cmp/tbz on a high bit, or moved into another register). Wrongly listing a
+/// function that returns int would truncate its result. The comments give the arm64 call sites in the 1,008
+/// aot_targets.txt binaries (m27 26C60 host) and the last x86 write.
+const NARROW_RET: &[(&str, char)] = &[
+    ("BUIsRunningTests", 'B'), // 17 calls: 4 cbz, 1 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("CACornerRadiiEqualToRadii", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 sete al
+    ("CGColorSpaceEqualToColorSpace", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CGContextGetAllowsAntialiasing", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("CGContextGetAllowsFontSmoothing", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CGContextGetShouldSmoothFonts", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CGFloatIsValid", 'B'), // 5 calls: 4 cbz, 0 cmp/tbz, 1 saved; x86 setl al
+    ("CGFloatNearlyEqualToFloatWithTolerance", 'B'), // 7 calls: 5 cbz, 0 cmp/tbz, 1 saved; x86 and al, 0x1
+    ("CGSInputButtonState", 'B'), // 3 calls: 1 cbz, 1 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("CGSInputModifierKeyState", 'B'), // 187 calls: 38 cbz, 71 cmp/tbz, 42 saved; x86 mov al, byte ptr [mem]
+    ("CGSIsScreenWatcherPresent", 'B'), // 12 calls: 4 cbz, 0 cmp/tbz, 3 saved; x86 mov al, byte ptr [mem]
+    ("CGSIsSecureEventInputSet", 'B'), // 6 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, byte ptr [mem]
+    ("CGSServerMightHaveAcceleration", 'B'), // 8 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("CGSServerOperationState", 'B'), // 23 calls: 7 cbz, 3 cmp/tbz, 4 saved; x86 mov al, byte ptr [mem]
+    ("CP_GetXPCSuccess", 'B'), // 15 calls: 1 cbz, 0 cmp/tbz, 13 saved; x86 setne al
+    ("CP_RemoveSystemProfileWithIdentifier", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("CSIsNull", 'B'), // 19 calls: 3 cbz, 1 cmp/tbz, 1 saved; x86 sete al
+    ("CTFontDescriptorIsVisible", 'B'), // 4 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CTFontGetGlyphsForLongCharacters", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 sete al
+    ("CTFontShouldAntiAlias", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("ColorSyncGetDisplayTransferFormulaFromVCGT", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("DFRPresentationModeIsConfigured", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("DeviceOSVersionAtOrLaterEx", 'B'), // 15 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setae al
+    ("FeatureStyleAttributesFind", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 setne al
+    ("GKAtomicCompareAndSwap32", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("GKAtomicCompareAndSwap32Barrier", 'B'), // 7 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("IOPMGetCapabilitiesDescription", 'B'), // 9 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 setle al
+    ("IOPMIsADarkWake", 'B'), // 40 calls: 12 cbz, 11 cmp/tbz, 7 saved; x86 sete al
+    ("IOPMIsASleep", 'B'), // 19 calls: 9 cbz, 0 cmp/tbz, 3 saved; x86 sete al
+    ("IOPMUserIsActive", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 3 saved; x86 mov al, byte ptr [mem]
+    ("IOPSDrawingUnlimitedPower", 'B'), // 6 calls: 0 cbz, 0 cmp/tbz, 3 saved; x86 mov al, 0x1
+    ("JSValueIsBoolean", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
+    ("JSValueIsNumber", 'B'), // 10 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
+    ("JSValueIsObject", 'B'), // 34 calls: 24 cbz, 0 cmp/tbz, 0 saved; x86 setae al
+    ("JSValueIsString", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("MISProfileSupportsAuxiliarySignature", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("MRContentItemEqualToItem", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("MRDeviceSupportsExternalTouchBarUI", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("MRMediaRemoteAirPlayReceiverGetIsGroupLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("MRMediaRemoteApplicationIsAirPlayReceiver", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("MRMediaRemoteApplicationIsSystemAppleTVApplication", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("MRMediaRemoteApplicationIsSystemApplication", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+    ("MRMediaRemoteApplicationIsSystemBooksApplication", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("MRMediaRemoteApplicationIsSystemMediaApplication", 'B'), // 11 calls: 0 cbz, 0 cmp/tbz, 9 saved; x86 setne al
+    ("MRMediaRemoteApplicationIsSystemPodcastApplication", 'B'), // 7 calls: 0 cbz, 0 cmp/tbz, 6 saved; x86 setne al
+    ("MRMediaRemoteErrorCodeIsInformational", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setb al
+    ("MRMediaRemoteGetLocalGroupContainsDiscoverableGroupLeader", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+    ("MRMediaRemoteGetParentGroupContainsDiscoverableGroupLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("MRMediaRemoteIsClusterLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("MRMediaRemoteParentGroupSupportsGroupCohesion", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("MRMediaRemotePlaybackStateIsAdvancing", 'B'), // 8 calls: 1 cbz, 2 cmp/tbz, 3 saved; x86 sete al
+    ("ODSessionNodeNameIsLocal", 'B'), // 8 calls: 3 cbz, 0 cmp/tbz, 4 saved; x86 mov al, 0x1
+    ("PCSServiceItemEscrowManateeIdentityByName", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("PCSServiceItemTypeIsManatee", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("PCSServiceItemTypeIsShareableManatee", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("SESInternalVariant", 'B'), // 10 calls: 8 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("SIGetInvalidTermUpdateSet", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("SIPersistentIDStoreSupportsDirMap", 'B'), // 4 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("SISupportsFastScoping", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("SLSGetSystemUIHasRTLDirectionLegacy", 'B'), // 10 calls: 0 cbz, 0 cmp/tbz, 6 saved; x86 mov al, byte ptr [mem]
+    ("SLSIsDisplayModeProMotion", 'B'), // 4 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setne al
+    ("SOSBSKBHasRecoveryKey", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 and al, cl
+    ("SOSCompatibilityModeEnabled", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, byte ptr [mem]
+    ("SecFrameworkIsDNSName", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("SecItemBackupWithRegisteredBackups", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("SecItemBackupWithRegisteredViewBackup", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("SecureBackupIsDBREnabled", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("WKBooleanGetValue", 'B'), // 32 calls: 4 cbz, 4 cmp/tbz, 16 saved; x86 mov al, byte ptr [mem]
+    ("_CFPreferencesWriteDomainDictionaryToPath", 'B'), // 72 calls: 44 cbz, 8 cmp/tbz, 17 saved; x86 mov al, byte ptr [mem]
+    ("_CPSEqualProcess", 'B'), // 17 calls: 10 cbz, 0 cmp/tbz, 4 saved; x86 sete al
+    ("_ISProcessIsRoot", 'B'), // iconservicesagent `bl; cbz w0` in listener:shouldAcceptNewConnection:; x86 `or al, cl; and al, 1` over a dword load
+    ("_NSStringHasRightToLeftBaseWritingDirectionAtIndex", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 sete al
+    ("_ZN2PB6Reader9placeMarkERNS_10ReaderMarkE", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("_ZNK32pxrInternal__aapl__pxrReserved__8Sdf_PoolINS_15Sdf_PathPrimTagELj24ELj8ELj16384EE6HandlecvbEv", 'B'), // 6 calls: 6 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("_ZNK32pxrInternal__aapl__pxrReserved__8Sdf_PoolINS_15Sdf_PathPropTagELj24ELj8ELj16384EE6HandlecvbEv", 'B'), // 174 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("_ZNSt3__115recursive_mutex8try_lockEv", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("_ZNSt3__15mutex8try_lockEv", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("_dispatch_is_multithreaded", 'B'), // 72 calls: 18 cbz, 0 cmp/tbz, 54 saved; x86 and al, 0x1
+    ("_mthid_isPathCollection", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("_mthid_pathIsTouching", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("_mthid_pathWasRejected", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("_os_trace_basesystem_storage_available", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("_os_trace_kic_mode", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("_os_trace_personas_in_oslog_enabled", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("_xpc_runtime_is_app_sandboxed", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("am_CGFloatAlmostEqual", 'B'), // 6 calls: 1 cbz, 2 cmp/tbz, 2 saved; x86 and al, 0x1
+    ("ardlog_should_oslog", 'B'), // 88 calls: 87 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("canLogAtLevel", 'B'), // 26 calls: 25 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("ccder_blob_decode_tag", 'B'), // 14 calls: 6 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+    ("ccder_blob_decode_uint64", 'B'), // 8 calls: 7 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("ccder_blob_reserve_tl", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("cryptex_asset_is_open", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setns al
+    ("cryptex_asset_type_is_cryptex1", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 or al, cl
+    ("cryptex_core_image_authapfs_enabled", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
+    ("cryptex_core_is_cryptex1", 'B'), // 9 calls: 6 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
+    ("cryptex_core_is_sealed", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("cryptex_session_core_get_admin_user", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("cryptex_session_core_get_preset_user", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("managed_event_fetch", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("mobileactivationErrorHasDomainAndErrorCode", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("ne_tracker_validate_domain", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("os_boot_mode_query", 'B'), // 11 calls: 11 cbz, 0 cmp/tbz, 0 saved; x86 setb al
+    ("os_lockdown_mode_enabled", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("os_log_shim_legacy_logging_enabled", 'B'), // 3750 calls: 3744 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("os_log_type_enabled", 'B'), // 206549 calls: 198747 cbz, 557 cmp/tbz, 260 saved; x86 and al, 0x1
+    ("os_signpost_enabled", 'B'), // 1205 calls: 1200 cbz, 1 cmp/tbz, 0 saved; x86 shr al, 0x2
+    ("os_unfair_lock_trylock", 'B'), // 5 calls: 1 cbz, 0 cmp/tbz, 2 saved; x86 sete al
+    ("os_variant_has_factory_content", 'B'), // 6 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("os_variant_is_darwinos", 'B'), // 31 calls: 9 cbz, 3 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("xcselect_get_developer_dir_path", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("xpc_array_apply", 'B'), // 67 calls: 4 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+];
+
 fn ret_ext(name: &str) -> Option<char> {
     if SWIFT_BOOL.binary_search(&name).is_ok() {
         return Some('B');
+    }
+    if let Ok(i) = NARROW_RET.binary_search_by(|e| e.0.cmp(name)) {
+        return Some(NARROW_RET[i].1);
     }
     let db = crate::csig_db::RET_EXT_DB;
     db.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| db[i].1)
@@ -628,6 +754,23 @@ mod csig_db_tests {
         assert!(db.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(matches!(super::classify("_swift_dynamicCast"), super::Kind::RetExt('B')));
         assert!(matches!(super::classify("_CFEqual"), super::Kind::RetExt('C')));
+    }
+    #[test]
+    fn narrow_ret() {
+        assert!(super::NARROW_RET.windows(2).all(|w| w[0].0 < w[1].0));
+        // nothing is listed twice: RET_EXT_DB (SDK headers) and SWIFT_BOOL come first
+        let db = crate::csig_db::RET_EXT_DB;
+        assert!(super::NARROW_RET.iter().all(|e| db.binary_search_by(|d| d.0.cmp(e.0)).is_err()));
+        assert!(super::NARROW_RET.iter().all(|e| super::SWIFT_BOOL.binary_search(&e.0).is_err()));
+        // Mach-O symbol __ISProcessIsRoot: x86 returns the bool in al only, the arm64 caller does `cbz w0`
+        assert!(matches!(super::classify("__ISProcessIsRoot"), super::Kind::RetExt('B')));
+        assert!(matches!(super::classify("_os_log_type_enabled"), super::Kind::RetExt('B')));
+        assert!(matches!(super::classify("__ZNSt3__15mutex8try_lockEv"), super::Kind::RetExt('B')));
+        // the bridge zero-extends the low byte into a clean 32-bit w0
+        let c = super::emit(&[(0, "__ISProcessIsRoot".into())]).1;
+        assert!(c.contains("aot_call_generic(c, (u64)t_0); c->x[0] = (u64)(u8)c->x[0];"), "{c}");
+        // an unlisted private function with a similar name stays a plain call
+        assert!(matches!(super::classify("__ISProcessIsRootX"), super::Kind::Generic));
     }
     #[test]
     fn node_query() {
