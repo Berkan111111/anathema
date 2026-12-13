@@ -26,7 +26,7 @@ cargo test -p anathema-media
 cargo test -p anathema-kc
 cargo test -p anathema-xboot
 cargo test -p anathema-test
-cargo test -p anathema-setup --lib
+cargo test -p anathema-setup --lib --test kernel_files
 cargo check -p anathema-setup --bin anathema-setup --bin anathema-esp
 
 # m27aot has its own Cargo workspace

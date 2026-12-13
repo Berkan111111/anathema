@@ -38,7 +38,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-13
 
-- Windows setup and `anathema-esp` now request only the 26C5056a KDK. The linker already used it alone. All 21 kernel-file tests passed with simulated downloads. The separate shell pipeline still has older input dependencies. No boot test.
+- Windows setup and `anathema-esp` now request only the 26C5056a KDK. The linker already used it alone. All 50 setup and test-runner tests passed on Windows, including 21 kernel-file tests now covered by CI. No Apple downloads or boot test. The separate shell pipeline still has older input dependencies.
 - Documentation review. Reconciled the Dell and QEMU reports and documented the two different [stick images](docs/install.md#building-the-stick). The UEFI loader built on Windows. One archive test required symlink privileges. No new boot test.
 - QEMU, one CPU, `full5` (hub #593–594, [build notes](https://github.com/summythq/anathema/blob/2460b14d6d2d32d1f767585e772bda568e7f1ffb/PROGRESS.md)). The Dock drew icons and WindowManager ran. System Settings stayed alive but its window was absent from the capture. The later `full6` bridge changes still need a boot test.
 - QEMU, `full4` ([driver investigation](https://github.com/summythq/anathema/blob/05e10424b56005ad8664b04f101681c031f9402e/docs/handoff/drivers.md), hub #588). Two and four vCPUs failed to reach the desktop. With four, all CPUs started before recompiled `launchd` crashed. The cause is still open.
