@@ -243,6 +243,42 @@ pub enum Kind {
     Chkstk,
     /// a TLV descriptor's thunk: call the one dyld installed in the descriptor, not __tlv_bootstrap itself
     Tlv,
+    /// `objc_release_x8` and friends: the plain function with its argument in register `reg` (see `reg_arg`)
+    RegArg(RegArg),
+}
+
+/// The reference counting calls the arm64 libobjc and libswiftCore export once per argument register
+/// (`objc_retain_x8`, `swift_release_x19`, `swift_bridgeObjectRetain_x2` ...), for x0-x15 and x19-x28. Each is the plain
+/// function with the object in xN instead of x0, so a compiler can skip the `mov x0, xN`; it clobbers what a call
+/// clobbers and a retain returns the object in x0. No x86_64 library has them, and an x86_64 import of the plain name
+/// takes its argument in rdi, which is where the bridge puts the value of xN.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegArg {
+    /// the plain function (no leading underscore)
+    pub func: &'static str,
+    pub reg: usize,
+    /// returns the object (retain), else nothing
+    pub ret: bool,
+}
+
+const REG_ARG_FUNCS: [(&str, bool); 6] = [
+    ("objc_retain", true),
+    ("objc_release", false),
+    ("swift_retain", true),
+    ("swift_release", false),
+    ("swift_bridgeObjectRetain", true),
+    ("swift_bridgeObjectRelease", false),
+];
+
+/// `name` (an import name, the leading underscore optional) as a register-argument entry point.
+pub fn reg_arg(name: &str) -> Option<RegArg> {
+    if name.contains('$') {
+        return None; // a variant suffix: not one of Apple's names, and the name goes into an asm label
+    }
+    let (stem, digits) = base(name).rsplit_once("_x")?;
+    let reg: usize = digits.parse::<usize>().ok().filter(|r| (*r < 16 || (19..29).contains(r)) && r.to_string() == digits)?;
+    let &(func, ret) = REG_ARG_FUNCS.iter().find(|f| f.0 == stem)?;
+    Some(RegArg { func, reg, ret })
 }
 
 /// name (no leading underscore) -> index of its va_list argument
@@ -307,9 +343,135 @@ const SWIFT_BOOL: &[&str] = &[
     "swift_unknownObjectIsDeallocating",
 ];
 
+/// C and C++ functions that are not in RET_EXT_DB (private ones with no SDK header, a few public ones the header scan
+/// missed) and whose x86_64 build returns a bool or narrower integer in al, leaving the rest of eax undefined, while the
+/// arm64 callers test or keep the whole of w0 (`bl f; cbz w0`): the bridge zero-extends the low byte. Key: the Mach-O
+/// name minus one leading underscore, then the @encode of the return (see RET_EXT_DB); sorted.
+/// Add one only with evidence from both sides: the x86_64 implementation in the Rosetta cache writes al (or ax) on a
+/// return path with nothing wider before it (`sete al`, `mov al, 1`, `and al, 1`, `mov al, byte ptr [..]`), and an arm64
+/// call site consumes w0 unextended (cbz/cbnz/cmp/tbz on a high bit, or moved into another register). Wrongly listing a
+/// function that returns int would truncate its result. The comments give the arm64 call sites in the 1,008
+/// aot_targets.txt binaries (m27 26C60 host) and the last x86 write.
+const NARROW_RET: &[(&str, char)] = &[
+    ("BUIsRunningTests", 'B'), // 17 calls: 4 cbz, 1 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("CACornerRadiiEqualToRadii", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 sete al
+    ("CGColorSpaceEqualToColorSpace", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CGContextGetAllowsAntialiasing", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("CGContextGetAllowsFontSmoothing", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CGContextGetShouldSmoothFonts", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CGFloatIsValid", 'B'), // 5 calls: 4 cbz, 0 cmp/tbz, 1 saved; x86 setl al
+    ("CGFloatNearlyEqualToFloatWithTolerance", 'B'), // 7 calls: 5 cbz, 0 cmp/tbz, 1 saved; x86 and al, 0x1
+    ("CGSInputButtonState", 'B'), // 3 calls: 1 cbz, 1 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("CGSInputModifierKeyState", 'B'), // 187 calls: 38 cbz, 71 cmp/tbz, 42 saved; x86 mov al, byte ptr [mem]
+    ("CGSIsScreenWatcherPresent", 'B'), // 12 calls: 4 cbz, 0 cmp/tbz, 3 saved; x86 mov al, byte ptr [mem]
+    ("CGSIsSecureEventInputSet", 'B'), // 6 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, byte ptr [mem]
+    ("CGSServerMightHaveAcceleration", 'B'), // 8 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("CGSServerOperationState", 'B'), // 23 calls: 7 cbz, 3 cmp/tbz, 4 saved; x86 mov al, byte ptr [mem]
+    ("CP_GetXPCSuccess", 'B'), // 15 calls: 1 cbz, 0 cmp/tbz, 13 saved; x86 setne al
+    ("CP_RemoveSystemProfileWithIdentifier", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("CSIsNull", 'B'), // 19 calls: 3 cbz, 1 cmp/tbz, 1 saved; x86 sete al
+    ("CTFontDescriptorIsVisible", 'B'), // 4 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("CTFontGetGlyphsForLongCharacters", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 sete al
+    ("CTFontShouldAntiAlias", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("ColorSyncGetDisplayTransferFormulaFromVCGT", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("DFRPresentationModeIsConfigured", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("DeviceOSVersionAtOrLaterEx", 'B'), // 15 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setae al
+    ("FeatureStyleAttributesFind", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 setne al
+    ("GKAtomicCompareAndSwap32", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("GKAtomicCompareAndSwap32Barrier", 'B'), // 7 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("IOPMGetCapabilitiesDescription", 'B'), // 9 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 setle al
+    ("IOPMIsADarkWake", 'B'), // 40 calls: 12 cbz, 11 cmp/tbz, 7 saved; x86 sete al
+    ("IOPMIsASleep", 'B'), // 19 calls: 9 cbz, 0 cmp/tbz, 3 saved; x86 sete al
+    ("IOPMUserIsActive", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 3 saved; x86 mov al, byte ptr [mem]
+    ("IOPSDrawingUnlimitedPower", 'B'), // 6 calls: 0 cbz, 0 cmp/tbz, 3 saved; x86 mov al, 0x1
+    ("JSValueIsBoolean", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
+    ("JSValueIsNumber", 'B'), // 10 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
+    ("JSValueIsObject", 'B'), // 34 calls: 24 cbz, 0 cmp/tbz, 0 saved; x86 setae al
+    ("JSValueIsString", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("MISProfileSupportsAuxiliarySignature", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("MRContentItemEqualToItem", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("MRDeviceSupportsExternalTouchBarUI", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("MRMediaRemoteAirPlayReceiverGetIsGroupLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("MRMediaRemoteApplicationIsAirPlayReceiver", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("MRMediaRemoteApplicationIsSystemAppleTVApplication", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("MRMediaRemoteApplicationIsSystemApplication", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+    ("MRMediaRemoteApplicationIsSystemBooksApplication", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("MRMediaRemoteApplicationIsSystemMediaApplication", 'B'), // 11 calls: 0 cbz, 0 cmp/tbz, 9 saved; x86 setne al
+    ("MRMediaRemoteApplicationIsSystemPodcastApplication", 'B'), // 7 calls: 0 cbz, 0 cmp/tbz, 6 saved; x86 setne al
+    ("MRMediaRemoteErrorCodeIsInformational", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setb al
+    ("MRMediaRemoteGetLocalGroupContainsDiscoverableGroupLeader", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+    ("MRMediaRemoteGetParentGroupContainsDiscoverableGroupLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("MRMediaRemoteIsClusterLeader", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("MRMediaRemoteParentGroupSupportsGroupCohesion", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("MRMediaRemotePlaybackStateIsAdvancing", 'B'), // 8 calls: 1 cbz, 2 cmp/tbz, 3 saved; x86 sete al
+    ("ODSessionNodeNameIsLocal", 'B'), // 8 calls: 3 cbz, 0 cmp/tbz, 4 saved; x86 mov al, 0x1
+    ("PCSServiceItemEscrowManateeIdentityByName", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("PCSServiceItemTypeIsManatee", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("PCSServiceItemTypeIsShareableManatee", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("SESInternalVariant", 'B'), // 10 calls: 8 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("SIGetInvalidTermUpdateSet", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("SIPersistentIDStoreSupportsDirMap", 'B'), // 4 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("SISupportsFastScoping", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("SLSGetSystemUIHasRTLDirectionLegacy", 'B'), // 10 calls: 0 cbz, 0 cmp/tbz, 6 saved; x86 mov al, byte ptr [mem]
+    ("SLSIsDisplayModeProMotion", 'B'), // 4 calls: 0 cbz, 1 cmp/tbz, 0 saved; x86 setne al
+    ("SOSBSKBHasRecoveryKey", 'B'), // 3 calls: 2 cbz, 0 cmp/tbz, 1 saved; x86 and al, cl
+    ("SOSCompatibilityModeEnabled", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 mov al, byte ptr [mem]
+    ("SecFrameworkIsDNSName", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("SecItemBackupWithRegisteredBackups", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("SecItemBackupWithRegisteredViewBackup", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("SecureBackupIsDBREnabled", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("WKBooleanGetValue", 'B'), // 32 calls: 4 cbz, 4 cmp/tbz, 16 saved; x86 mov al, byte ptr [mem]
+    ("_CFPreferencesWriteDomainDictionaryToPath", 'B'), // 72 calls: 44 cbz, 8 cmp/tbz, 17 saved; x86 mov al, byte ptr [mem]
+    ("_CPSEqualProcess", 'B'), // 17 calls: 10 cbz, 0 cmp/tbz, 4 saved; x86 sete al
+    ("_ISProcessIsRoot", 'B'), // iconservicesagent `bl; cbz w0` in listener:shouldAcceptNewConnection:; x86 `or al, cl; and al, 1` over a dword load
+    ("_NSStringHasRightToLeftBaseWritingDirectionAtIndex", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 2 saved; x86 sete al
+    ("_ZN2PB6Reader9placeMarkERNS_10ReaderMarkE", 'B'), // 2 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("_ZNK32pxrInternal__aapl__pxrReserved__8Sdf_PoolINS_15Sdf_PathPrimTagELj24ELj8ELj16384EE6HandlecvbEv", 'B'), // 6 calls: 6 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("_ZNK32pxrInternal__aapl__pxrReserved__8Sdf_PoolINS_15Sdf_PathPropTagELj24ELj8ELj16384EE6HandlecvbEv", 'B'), // 174 calls: 2 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("_ZNSt3__115recursive_mutex8try_lockEv", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("_ZNSt3__15mutex8try_lockEv", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("_dispatch_is_multithreaded", 'B'), // 72 calls: 18 cbz, 0 cmp/tbz, 54 saved; x86 and al, 0x1
+    ("_mthid_isPathCollection", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 setne al
+    ("_mthid_pathIsTouching", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
+    ("_mthid_pathWasRejected", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("_os_trace_basesystem_storage_available", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("_os_trace_kic_mode", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("_os_trace_personas_in_oslog_enabled", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("_xpc_runtime_is_app_sandboxed", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
+    ("am_CGFloatAlmostEqual", 'B'), // 6 calls: 1 cbz, 2 cmp/tbz, 2 saved; x86 and al, 0x1
+    ("ardlog_should_oslog", 'B'), // 88 calls: 87 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("canLogAtLevel", 'B'), // 26 calls: 25 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("ccder_blob_decode_tag", 'B'), // 14 calls: 6 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+    ("ccder_blob_decode_uint64", 'B'), // 8 calls: 7 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("ccder_blob_reserve_tl", 'B'), // 4 calls: 4 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("cryptex_asset_is_open", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 setns al
+    ("cryptex_asset_type_is_cryptex1", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 or al, cl
+    ("cryptex_core_image_authapfs_enabled", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
+    ("cryptex_core_is_cryptex1", 'B'), // 9 calls: 6 cbz, 0 cmp/tbz, 0 saved; x86 and al, cl
+    ("cryptex_core_is_sealed", 'B'), // 3 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, 0x1
+    ("cryptex_session_core_get_admin_user", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("cryptex_session_core_get_preset_user", 'B'), // 1 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("managed_event_fetch", 'B'), // 2 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 setne al
+    ("mobileactivationErrorHasDomainAndErrorCode", 'B'), // 3 calls: 0 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("ne_tracker_validate_domain", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("os_boot_mode_query", 'B'), // 11 calls: 11 cbz, 0 cmp/tbz, 0 saved; x86 setb al
+    ("os_lockdown_mode_enabled", 'B'), // 2 calls: 1 cbz, 0 cmp/tbz, 1 saved; x86 mov al, byte ptr [mem]
+    ("os_log_shim_legacy_logging_enabled", 'B'), // 3750 calls: 3744 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("os_log_type_enabled", 'B'), // 206549 calls: 198747 cbz, 557 cmp/tbz, 260 saved; x86 and al, 0x1
+    ("os_signpost_enabled", 'B'), // 1205 calls: 1200 cbz, 1 cmp/tbz, 0 saved; x86 shr al, 0x2
+    ("os_unfair_lock_trylock", 'B'), // 5 calls: 1 cbz, 0 cmp/tbz, 2 saved; x86 sete al
+    ("os_variant_has_factory_content", 'B'), // 6 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("os_variant_is_darwinos", 'B'), // 31 calls: 9 cbz, 3 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("xcselect_get_developer_dir_path", 'B'), // 3 calls: 3 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("xpc_array_apply", 'B'), // 67 calls: 4 cbz, 0 cmp/tbz, 2 saved; x86 mov al, 0x1
+];
+
 fn ret_ext(name: &str) -> Option<char> {
     if SWIFT_BOOL.binary_search(&name).is_ok() {
         return Some('B');
+    }
+    if let Ok(i) = NARROW_RET.binary_search_by(|e| e.0.cmp(name)) {
+        return Some(NARROW_RET[i].1);
     }
     let db = crate::csig_db::RET_EXT_DB;
     db.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| db[i].1)
@@ -335,6 +497,9 @@ pub fn classify(name: &str) -> Kind {
     }
     if name == "__tlv_bootstrap" {
         return Kind::Tlv;
+    }
+    if let Some(r) = reg_arg(name) {
+        return Kind::RegArg(r);
     }
     if returns_string(name) {
         return Kind::SretX8;
@@ -439,6 +604,9 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             }
             Kind::Tlv => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ aot_tlv(c); }}");
+            }
+            Kind::RegArg(r) => {
+                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ {} }}", regarg_call(&format!("f_{i}"), &r));
             }
             Kind::Generic => {
                 let _ = writeln!(
@@ -548,6 +716,35 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
     (s, c)
 }
 
+/// The statement that calls the plain x86_64 function of `r` with xN as its argument. `f` names the declaration, which
+/// has file scope whatever block it sits in, so each call site needs a name of its own.
+fn regarg_call(f: &str, r: &RegArg) -> String {
+    let (ret, set) = if r.ret { ("u64", format!("c->x[0] = {f}")) } else { ("void", f.to_string()) };
+    format!("extern {ret} {f}(u64) __asm__(\"_{}\"); {set}(c->x[{}]);", r.func, r.reg)
+}
+
+/// The register-argument entry points among `names` (every import of the binary, not only the ones lifted code calls:
+/// the arm GOT slots of its stubs bind them too, and those binds would be strong imports no x86_64 library satisfies).
+/// Returns (asm, c): a definition for each, so the link step points the binds at it, and `aot_regarg_call`, which the
+/// runtime asks before calling a function pointer (aot_icall) so that a pointer taken from such a slot still works.
+/// The definitions are never run: they only give each name its own address.
+pub fn emit_regarg(names: &[&str]) -> (String, String) {
+    let found: std::collections::BTreeMap<&str, RegArg> = names.iter().filter_map(|&n| reg_arg(n).map(|r| (n, r))).collect();
+    let mut s = String::new();
+    let mut c = String::from("int aot_regarg_call(cpu_t *c, u64 target) {\n");
+    for (k, (name, r)) in found.iter().enumerate() {
+        let _ = writeln!(s, "\t.globl {name}\n\t.p2align 4\n{name}:\n\tud2");
+        let _ = writeln!(
+            c,
+            "  {{ extern char a_{k}[] __asm__({}); if (target == (u64)a_{k}) {{ {} return 1; }} }}",
+            quote(name),
+            regarg_call(&format!("rf_{k}"), r)
+        );
+    }
+    c.push_str("  return 0;\n}\n");
+    (s, c)
+}
+
 #[cfg(test)]
 mod csig_db_tests {
     #[test]
@@ -557,6 +754,23 @@ mod csig_db_tests {
         assert!(db.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(matches!(super::classify("_swift_dynamicCast"), super::Kind::RetExt('B')));
         assert!(matches!(super::classify("_CFEqual"), super::Kind::RetExt('C')));
+    }
+    #[test]
+    fn narrow_ret() {
+        assert!(super::NARROW_RET.windows(2).all(|w| w[0].0 < w[1].0));
+        // nothing is listed twice: RET_EXT_DB (SDK headers) and SWIFT_BOOL come first
+        let db = crate::csig_db::RET_EXT_DB;
+        assert!(super::NARROW_RET.iter().all(|e| db.binary_search_by(|d| d.0.cmp(e.0)).is_err()));
+        assert!(super::NARROW_RET.iter().all(|e| super::SWIFT_BOOL.binary_search(&e.0).is_err()));
+        // Mach-O symbol __ISProcessIsRoot: x86 returns the bool in al only, the arm64 caller does `cbz w0`
+        assert!(matches!(super::classify("__ISProcessIsRoot"), super::Kind::RetExt('B')));
+        assert!(matches!(super::classify("_os_log_type_enabled"), super::Kind::RetExt('B')));
+        assert!(matches!(super::classify("__ZNSt3__15mutex8try_lockEv"), super::Kind::RetExt('B')));
+        // the bridge zero-extends the low byte into a clean 32-bit w0
+        let c = super::emit(&[(0, "__ISProcessIsRoot".into())]).1;
+        assert!(c.contains("aot_call_generic(c, (u64)t_0); c->x[0] = (u64)(u8)c->x[0];"), "{c}");
+        // an unlisted private function with a similar name stays a plain call
+        assert!(matches!(super::classify("__ISProcessIsRootX"), super::Kind::Generic));
     }
     #[test]
     fn node_query() {
@@ -592,6 +806,58 @@ mod csig_db_tests {
             assert!(pk.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 + w[0].2 <= w[1].1), "{n}");
             assert!(matches!(super::classify(&format!("_{n}")), super::Kind::SwiftPk(_)));
         }
+    }
+}
+
+#[cfg(test)]
+mod regarg_tests {
+    use super::*;
+    #[test]
+    fn names() {
+        assert_eq!(reg_arg("_objc_release_x8"), Some(RegArg { func: "objc_release", reg: 8, ret: false }));
+        assert_eq!(reg_arg("_objc_retain_x28"), Some(RegArg { func: "objc_retain", reg: 28, ret: true }));
+        assert_eq!(reg_arg("_swift_release_x19"), Some(RegArg { func: "swift_release", reg: 19, ret: false }));
+        assert_eq!(reg_arg("_swift_bridgeObjectRetain_x2"), Some(RegArg { func: "swift_bridgeObjectRetain", reg: 2, ret: true }));
+        // every name the 27.3 libobjc (x0-x15, x19-x28) and libswiftCore (the same without x0) export
+        for r in (0..16).chain(19..29) {
+            for f in ["objc_retain", "objc_release", "swift_retain", "swift_release", "swift_bridgeObjectRetain", "swift_bridgeObjectRelease"] {
+                assert_eq!(reg_arg(&format!("_{f}_x{r}")).map(|a| (a.func, a.reg)), Some((f, r)));
+            }
+        }
+        // not Apple's: x16-x18 and above x28, leading zeros, other functions, a variant suffix, the plain functions
+        for n in [
+            "_objc_release_x16", "_objc_release_x17", "_objc_release_x18", "_objc_release_x29", "_objc_release_x08", "_objc_release_x",
+            "_objc_release_x99", "_objc_release", "_objc_retain", "_swift_release", "_objc_autorelease_x8", "_objc_release_x8$stub",
+            "_objc_retainBlock_x8", "_foo_x8", "_x8",
+        ] {
+            assert!(reg_arg(n).is_none(), "{n}");
+        }
+    }
+    #[test]
+    fn bridged_to_the_plain_function() {
+        let Kind::RegArg(r) = classify("_objc_release_x20") else { panic!("not a register-argument call") };
+        assert_eq!((r.func, r.reg, r.ret), ("objc_release", 20, false));
+        // never the generic bridge (whose x8 handling would take the object for a result buffer)
+        assert!(!is_generic("_objc_release_x8"));
+        let c = emit(&[(0, "_objc_retain_x8".into()), (1, "_swift_release_x19".into()), (2, "_objc_release".into())]).1;
+        assert!(c.contains("void B_0(cpu_t *c) { extern u64 f_0(u64) __asm__(\"_objc_retain\"); c->x[0] = f_0(c->x[8]); }"), "{c}");
+        assert!(c.contains("void B_1(cpu_t *c) { extern void f_1(u64) __asm__(\"_swift_release\"); f_1(c->x[19]); }"), "{c}");
+        // the entry point itself is never referenced (no import for it); the plain function keeps its generic bridge
+        assert!(!c.contains("_x8\"") && !c.contains("_x19\""), "{c}");
+        assert!(matches!(classify("_objc_release"), Kind::Generic));
+    }
+    #[test]
+    fn definitions_and_pointer_calls() {
+        let (s, c) = emit_regarg(&["_memcpy", "_objc_release_x8", "_swift_retain_x2", "_objc_release_x8"]);
+        // each name once, as a global definition (the link step points the binds that name at it)
+        assert_eq!(s.matches(".globl _objc_release_x8\n").count(), 1, "{s}");
+        assert_eq!(s.matches("_objc_release_x8:\n").count(), 1, "{s}");
+        assert!(s.contains(".globl _swift_retain_x2\n") && !s.contains("_memcpy"), "{s}");
+        assert!(c.contains("if (target == (u64)a_0) { extern void rf_0(u64) __asm__(\"_objc_release\"); rf_0(c->x[8]); return 1; }"), "{c}");
+        assert!(c.contains("extern u64 rf_1(u64) __asm__(\"_swift_retain\"); c->x[0] = rf_1(c->x[2]);"), "{c}");
+        // a binary without any still gets the function the runtime calls
+        let (s, c) = emit_regarg(&["_memcpy"]);
+        assert!(s.is_empty() && c.contains("int aot_regarg_call(cpu_t *c, u64 target) {") && c.contains("return 0;"), "{c}");
     }
 }
 
