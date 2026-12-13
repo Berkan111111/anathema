@@ -9,6 +9,8 @@ extern "C" {
 #define O_RDWR 0x0002
 #define O_APPEND 0x0008
 #define O_CREAT 0x0200
+#define O_NOCTTY 0x20000
+#define O_CLOEXEC 0x1000000
 int open(const char *, int, ...);
 #ifdef __cplusplus
 }
