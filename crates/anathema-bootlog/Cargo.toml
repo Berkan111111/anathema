@@ -6,3 +6,4 @@ license = "MIT"
 
 [dependencies]
 crc32fast = "1"
+serde_json = "1"
