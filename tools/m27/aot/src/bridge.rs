@@ -58,6 +58,9 @@ const VA_INT: &[(&str, usize)] = &[
     ("MGIsDeviceOneOfType", 1),
     // private (libsandbox): sandbox_check(pid, operation, filter type, filter argument...)
     ("sandbox_check", 3),
+    // same shape (reference or unique id instead of the pid; by_uniqueid has one more fixed argument)
+    ("sandbox_check_by_reference", 3),
+    ("sandbox_check_by_uniqueid", 4),
 ];
 
 const RECT: &str = "{CGRect={CGPoint=dd}{CGSize=dd}}";
@@ -148,6 +151,16 @@ const CSIGS: &[(&str, &str)] = &[
     ("audit_token_to_egid", "IK"), ("audit_token_to_ruid", "IK"), ("audit_token_to_rgid", "IK"),
     ("audit_token_to_pid", "iK"), ("audit_token_to_asid", "iK"), ("audit_token_to_pidversion", "iK"),
     ("SecTaskCreateWithAuditToken", "^v^vK"),
+    // libsystem_sandbox: these take the audit token (32 bytes) BY VALUE as their last argument and read its pid and
+    // pidversion words from the x86_64 stack copy; on arm64 it is a pointer in the next register. Through the generic
+    // bridge the callee read stack garbage (sandbox_check_network faulted in launchd once a NIC existed). Argument
+    // shapes read from the 27.3 x86 libsystem_sandbox: (attr, operation, type, struct sockaddr *, token),
+    // (path, flags, token), (attr, mode, name, token), (attr, ?, flags, string, token), (attr, ?, flags, int, token)
+    ("sandbox_check_network", "i^v^ci^vK"),
+    ("sandbox_check_finder_automation_for_path", "i^ciK"),
+    ("sandbox_check_asr_parser", "i^vI^vK"),
+    ("sandbox_check_message_filter_string", "i^v^vi^vK"),
+    ("sandbox_check_message_filter_integer", "i^v^viIK"),
     // Swift explodes a uuid_t tuple into 16 UInt8 arguments: arm64 puts 8 in x0..x7 and packs the
     // other 8 into consecutive stack bytes, x86_64 gives 6 registers and 8-byte stack slots.
     // The 16-byte result is indirect: '>' passes arm x8 as the x86 swiftcc result register rax.
@@ -911,6 +924,14 @@ mod va_tests {
         assert!(matches!(classify("_sandbox_check"), Kind::VaInt(3)));
         let Kind::CsigVa(enc, 3) = classify("_sandbox_check_by_audit_token") else { panic!("not a typed variadic") };
         assert!(enc.starts_with("i{audit_token_t=[8I]}^ci^v"), "{enc}");
+        assert!(matches!(classify("_sandbox_check_by_reference"), Kind::VaInt(3)));
+        assert!(matches!(classify("_sandbox_check_by_uniqueid"), Kind::VaInt(4)));
+        // the audit token by value last: a typed call, not the generic bridge
+        for (n, pre) in [("network", "i^v^ci^v"), ("finder_automation_for_path", "i^ci"), ("asr_parser", "i^vI^v"),
+                         ("message_filter_string", "i^v^vi^v"), ("message_filter_integer", "i^v^viI")] {
+            let sig = csig(&format!("sandbox_check_{n}")).unwrap_or_else(|| panic!("{n} has no signature"));
+            assert!(sig.starts_with(pre) && sig.ends_with("{audit_token_t=[8I]}"), "{n}: {sig}");
+        }
         let c = emit(&[(0, "_sandbox_check_by_audit_token".into())]).1;
         assert!(c.contains("aot_call_csig_va(c, (u64)t_0, &cs_0, 3)"), "{c}");
     }
