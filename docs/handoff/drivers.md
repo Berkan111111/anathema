@@ -149,6 +149,16 @@ thread deadlock, root cause not found. Plan (coordinator tip): run QEMU with `-g
 with `gdb-remote` plus the 27.3 KDK kernel and its dSYM, and use xnu macros (`showallstacks`, `showallwaitq`) to find which thread everything is blocked
 on. The native Dell stays at `cpus=1`.
 
+**E2. SMP findings (2026-12-12 evening, drivers worker).** Kernel symbols for lldb: the 27.3 KDK pkg has `kernel.dSYM` (kernel plus DWARF, 90 MB) but NO lldb xnu macros;
+a copy of both is on debian in `/mnt/MediaLibrary/m27pipe/kdk-sym/` (kernel slide is 0, `_machine_idle` = ffffff8000402920). Method: run `vm-smp.sh boot full4smp N` with
+`M27_QEMU_EXTRA="-gdb tcp:127.0.0.1:1234"` and `SMP=2|4` under `slot`, `ssh -N -L 1234:127.0.0.1:1234 debian-lan`, `lldb kernel` then `gdb-remote 1234` (works).
+Results on the full4smp stick (no `cpus=1`): with SMP=2 the guest got further than the old notes (to launchd teardown, "Rebooting to device recovery environment" about 140 s in, after
+many process crashes). With SMP=4 all four cpus start (`Started cpu 1..3`, `4 CPUs, 24 I/O APIC inputs`) and **launchd itself crashes first**: `m27aot[launchd]: signal 11 at pc 0xffffffffffffffff`,
+fault frames `objc_destructInstance_nonnull_realized` <- `_objc_rootDealloc` <- `-[OS_xpc_object dealloc]` <- `xpc_create_from_plist_with_string_cache`, then SIGILL in `_sigtramp`; the kernel then panics
+(`thread_invoke: preemption_level 20`, page fault CR2 0x14 at ffffff8000af8e7b, recursive panics). So with more than one cpu the first failure here is in m27aot translated code running in parallel
+(a race or missing memory ordering in the AOT output, or a threading bug in the translator), not in the kernel's idle path. The earlier "all cpus idle in `_machine_idle`" hang may be a different
+symptom of the same lost wakeup or of a crashed daemon. Next: run the same plist parse with `m27aot` single threaded vs multi cpu, check atomics/fences in the aot code generator, resolve ffffff8000af8e7b.
+
 **F. Not verified at all:** login window with `anfb` in QEMU, anything on the real HD 4600, GbE or HDA on the Dell, Wi-Fi and Bluetooth, shutdown and
 system sleep, AMD hardware.
 
