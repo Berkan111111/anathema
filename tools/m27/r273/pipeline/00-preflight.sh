@@ -11,7 +11,7 @@ if [ "$(uname -s)" = Linux ]; then
 	[ "$FROM" -gt 50 ] || for t in clang zstd make git; do command -v $t >/dev/null || die "missing tool: $t"; done
 	[ "$FROM" -gt 05 ] || [ -f "${SRC_ROOT:-$WORK/root27}/.done" ] || [ -n "${M27_DMG:-}" ] || die "set M27_DMG (26C5056a SharedSupport.dmg, or apple) or SRC_ROOT"
 	[ "$FROM" -gt 10 ] || [ -n "$TAHOE" ] || [ -f "$WORK/tahoe/.done" ] || die "set TAHOE (25G342 installer, or apple)"
-	for k in k_26C5056a k_25G342; do [ -d "$KDK_DIR/$k/kdk_files/System/Library/Extensions" ] || die "missing KDK $KDK_DIR/$k (anathema-media kdk fetch/extract, see docs/m27-linux.md)"; done
+	require_target_kdk
 	command -v qemu-system-x86_64 >/dev/null && command -v socat >/dev/null || die "missing qemu-system-x86_64 or socat (boot test, step 90)"
 	command -v pnmtopng >/dev/null || command -v magick >/dev/null || command -v convert >/dev/null || die "missing pnmtopng (netpbm) or ImageMagick for the boot screenshots"
 	[ -r /dev/kvm ] && [ -w /dev/kvm ] || die "no access to /dev/kvm (step 90)"
@@ -35,7 +35,7 @@ O=${OPENSSL_PREFIX:-$(brew --prefix openssl@3 2>/dev/null || true)}; [ -s "$O/li
 xcrun --show-sdk-path >/dev/null 2>&1 || die "no macOS SDK (install Xcode or the command line tools)"
 [ -f "$AOT_DIR/Cargo.toml" ] || die "m27aot not found at AOT_DIR=$AOT_DIR"
 [ -n "$TAHOE" ] || [ -f "$WORK/tahoe/.done" ] || die "set TAHOE to the Tahoe 26.7.3 (25G342) installer"
-for k in k_26C5056a k_25G342; do [ -d "$KDK_DIR/$k/kdk_files/System/Library/Extensions" ] || die "missing KDK $KDK_DIR/$k"; done
+require_target_kdk
 avail=$(df -k "$WORK" | awk 'NR==2{print int($4/1048576)}')
 [ "$avail" -ge 30 ] || die "only $avail GB free under $WORK (needs ~30, or ~50 when TAHOE is a .pkg or URL)"
 ssh -o BatchMode=yes "$DEB" "command -v qemu-system-x86_64 socat pnmtopng zstd >/dev/null && test -f /usr/share/OVMF/OVMF_CODE_4M.fd && mkdir -p $DEBDIR && test -f $DEBM27/ws_inst.img && test -f $DEBM27/stick_inst.img && df -BG --output=avail $DEBDIR | tail -1" \

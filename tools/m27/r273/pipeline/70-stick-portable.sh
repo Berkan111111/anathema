@@ -17,7 +17,6 @@ export PATH=$PATH:/usr/sbin:/sbin
 export MTOOLS_SKIP_CHECK=1
 
 S=$WORK/stick
-KDK273=$KDK_DIR/k_26C5056a/kdk_files/System/Library
 ASSETS=$REPO/crates/anathema-setup/assets
 IMG_BYTES=209715200
 PLACEHOLDER_UUID=00000000-0000-0000-0000-000000000000
@@ -85,9 +84,7 @@ esac; }
 # ---- preflight
 need python3 mkfs.vfat mmd mcopy mdir
 command -v md5sum >/dev/null || command -v md5 >/dev/null || die "missing tool: md5sum"
-for d in "$KDK273/Kernels/kernel" "$KDK273/Extensions"; do
-  [ -e "$d" ] || die "missing $d: put KDK 26C5056a under $KDK_DIR (k_26C5056a/kdk_files)"
-done
+require_target_kdk
 if [ -f "$WORK/target_uuid" ]; then
   BOOT_UUID=$(head -n1 "$WORK/target_uuid" | tr -d '[:space:]')
   [[ $BOOT_UUID =~ $UUID_RE ]] || die "$WORK/target_uuid does not hold a uuid: '$BOOT_UUID'"

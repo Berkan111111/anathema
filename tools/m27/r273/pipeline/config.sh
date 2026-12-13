@@ -19,11 +19,18 @@ else
 fi
 : "${DEBM27:=\$HOME/m27}"                                   # its m27 dir (OVMF vars, install helper images)
 : "${NAME:=pipe273}"                                        # name of the images made on the QEMU host
-: "${KDK_DIR:=$WORK/kdk}"                                   # KDKs: $KDK_DIR/k_26C5056a and k_25G342 (kdk_files/...)
+: "${KDK_DIR:=$WORK/kdk}"
+KDK273=$KDK_DIR/k_26C5056a/kdk_files/System/Library
 export WORK AOT_DIR JOBS M27_USER TAHOE DEB DEBDIR NAME KDK_DIR INSTALL
 mkdir -p "$WORK"
 log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+# Step 70 can also run directly, without run.sh's preflight.
+require_target_kdk() {
+	local kernel=$KDK273/Kernels/kernel
+	[ -f "$kernel" ] && [ -s "$kernel" ] || die "missing or empty kernel at $kernel (extract KDK 26C5056a)"
+	[ -d "$KDK273/Extensions" ] || die "missing extensions directory at $KDK273/Extensions (extract KDK 26C5056a)"
+}
 # media_bin: path of anathema-media (ANATHEMA_MEDIA, else the repo build, else PATH; built with cargo when missing)
 media_bin() {
 	local b=${ANATHEMA_MEDIA:-$REPO/target/release/anathema-media}

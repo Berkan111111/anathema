@@ -9,7 +9,6 @@ set -euo pipefail
 . "$(dirname "$0")/config.sh"
 
 S=$WORK/stick
-KDK273=$KDK_DIR/k_26C5056a/kdk_files/System/Library
 ASSETS=$REPO/crates/anathema-setup/assets
 IMG_BYTES=209715200
 
@@ -28,9 +27,7 @@ known() { case $1 in
 esac; }
 
 # ---- preflight
-for d in "$KDK273/Kernels/kernel" "$KDK273/Extensions"; do
-  [ -e "$d" ] || die "missing $d: download KDK 26C5056a into $KDK_DIR (k_26C5056a/kdk_files); the repo's crates/anathema-media can fetch the pinned ones"
-done
+require_target_kdk
 [ -f "$WORK/target_uuid" ] || die "missing $WORK/target_uuid (the target volume's boot UUID, written by an earlier pipeline step)"
 BOOT_UUID=$(head -n1 "$WORK/target_uuid" | tr -d '[:space:]')
 [ -n "$BOOT_UUID" ] || die "$WORK/target_uuid is empty"
