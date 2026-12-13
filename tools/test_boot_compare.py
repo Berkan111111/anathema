@@ -59,11 +59,24 @@ class BootComparison(unittest.TestCase):
 
     def test_old_header_and_truncated_log(self):
         old = "# Anathema boot report\n## How the previous run ended\nLast checkpoint entered: _old"
+        self.assertIn("Missing settings", compare(BASE, TRIAL, old))
         output = compare(BASE, TRIAL.split("TEST BOOT")[0], old)
         self.assertIn("incomplete", output)
         self.assertIn("Cannot verify", output)
         self.assertNotIn("_old", output)
         self.assertRegex(output, r"xkc-try\s+no -> unknown")
+
+    def test_disabled_logging_cannot_confirm_a_checkpoint(self):
+        trial = TRIAL.replace("TEST BOOT:", "LOG AREA OFF: no kernel log\nTEST BOOT:")
+        output = compare(BASE, trial, REPORT)
+        self.assertIn("checkpoints and reset hooks disabled", output)
+        self.assertNotIn("_i386_init", output)
+
+    def test_numeric_options_respect_the_kernel_buffer(self):
+        command = "cpus=000000000004 cpus=4294967296 " + "x" * 1024 + " cpus=8"
+        output = compare(BASE, BASE.replace("cpus=1", command))
+        self.assertRegex(output, r"cpus\s+1 -> 4")
+        self.assertIn("command line truncated", output)
 
     def test_direct_video_and_no_checkpoint(self):
         trial = TRIAL.replace("800x600 BltOnly, no direct framebuffer for kernel", VIDEO + " (passed to kernel)")

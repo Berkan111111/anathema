@@ -15,8 +15,10 @@ def numeric_args(command):
     values = dict.fromkeys(("cpus", "anfb", "serial"), "unset" if command is not None else "unknown")
     for token in (command or "").split():
         key, _, value = token.partition("=")
-        if key in values and re.fullmatch(r"\+?[0-9]{1,10}", value) and int(value) <= 0xffffffff:
-            values[key] = str(int(value))
+        if key in values and re.fullmatch(r"\+?[0-9]+", value):
+            digits = value.lstrip("+0") or "0"
+            if len(digits) <= 10 and int(digits) <= 0xffffffff:
+                values[key] = digits
     return values
 
 
@@ -38,7 +40,9 @@ def read_boot(text):
     complete = lines[-1] == "leaving boot services next"
     command = field(lines, "command line:")
     video = field(lines, "framebuffer:")
-    settings = numeric_args(command)
+    # The loader logs the whole string but boot_args has 1023 bytes plus a terminator.
+    saved = None if command is None else command.encode()[:1023].split(b"\0", 1)[0].decode(errors="replace")
+    settings = numeric_args(saved)
     settings["-v"] = "unknown" if command is None else ("yes" if "-v" in command.split() else "no")
     settings["framebuffer"] = framebuffer(video)
     warnings = []
@@ -46,8 +50,11 @@ def read_boot(text):
         warnings.append("missing final loader line, log may be incomplete")
     if "BltOnly" in (video or ""):
         warnings.append("BltOnly mode, no direct framebuffer for early kernel text")
-    if field(lines, "LOG AREA OFF:") is not None:
+    log_disabled = field(lines, "LOG AREA OFF:") is not None
+    if log_disabled:
         warnings.append("kernel log, checkpoints and reset hooks disabled")
+    if saved != command:
+        warnings.append("kernel command line truncated")
     # The kext collection path names the stable file even when the trial was used.
     for name in ("xargs-try.txt", "xkc-try.bin"):
         path = "\\anathema\\" + name
@@ -55,7 +62,7 @@ def read_boot(text):
         settings[name.split(".")[0]] = "yes" if used else ("no" if complete else "unknown")
         if field(lines, "test boot: " + path + " NOT used") is not None:
             warnings.append(name + " was rejected, stable file used")
-    return settings, warnings
+    return settings, warnings, complete and not log_disabled
 
 
 def report_summary(text, trial):
@@ -99,15 +106,17 @@ def report_summary(text, trial):
 
 
 def compare(baseline, trial, report=None):
-    before, first_notes = read_boot(baseline)
-    after, second_notes = read_boot(trial)
+    before, first_notes, _ = read_boot(baseline)
+    after, second_notes, can_check = read_boot(trial)
     rows = ["Setting       Baseline -> Trial"]
     for key, old in before.items():
         new = after[key]
         rows.append(f"{key:<13} {old} -> {new}" if old != new else f"{key:<13} {old} (both)")
     for label, notes in (("Baseline", first_notes), ("Trial", second_notes)):
         rows.extend(f"{label} warning: {note}" for note in notes)
-    if report is not None:
+    if report is not None and not can_check:
+        rows.append("Cannot verify report against trial. Check the trial warnings.")
+    elif report is not None:
         rows.extend(report_summary(report, after))
     return "\n".join(rows)
 

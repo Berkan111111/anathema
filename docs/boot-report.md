@@ -60,6 +60,24 @@ A `BltOnly` entry in the list of available modes alone does not mean that mode w
 Keep the full boot logs private because they can include the volume UUID and other command-line values.
 If the loader says it could not save `report.txt`, an existing file may be stale.
 
+## Compare saved boots offline
+
+Copy the logs to your computer. From the repository root, run this with Python 3 and the paths to your copies.
+
+```sh
+python3 tools/boot_compare.py boot.log boot-try.log --report report.txt
+```
+
+On Windows you can use `py -3` in place of `python3`. The first log is your reference. After a trial and a
+stable restart, that is usually the newer `boot.log`. The second log describes the trial. Omit `--report report.txt`
+if you only have the loader logs. The tool reads local files and prints a comparison without the raw command lines.
+
+Check `xargs-try` and `xkc-try` to see which trial files the loader actually used. The comparison includes
+`cpus`, `anfb`, `serial`, verbose mode and the framebuffer. The optional report must come from the restart
+immediately after the trial. The tool withholds the last checkpoint if the saved settings disagree, are missing,
+or the trial log is incomplete or says logging was disabled. Matching settings can recur on different boots.
+A checkpoint records entry into a function and cannot establish the cause of a failure.
+
 ## For debugging: `\anathema\xstop`
 
 Whitespace-separated tokens, kernel VAs in hex:
