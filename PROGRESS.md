@@ -38,7 +38,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-13
 
-- [Single-stick diagnostic logs](docs/boot-report.md#persistent-single-stick-logs) are opt-in for the r273 pipeline. Four host tests and a synthetic Windows GPT export covered torn writes, corruption and disk selection. No physical USB write or boot test.
+- [Single-stick diagnostic logs](docs/boot-report.md#persistent-single-stick-logs) are opt-in for the r273 pipeline. Linux image creation and synthetic Windows recovery passed, including a torn save. Staging now checks the Mach-O header because `file` described the same Intel CI binary in different word orders. Opt-in and opt-out passed with the artifact. No physical USB write or boot test.
 - [Boot log comparison](docs/boot-report.md#compare-saved-boots-offline) now checks selected trial settings against an optional warm-reset report before showing its checkpoint. Seven synthetic tests passed and a Windows CLI check left all three input files unchanged. No hardware boot.
 - xboot called UEFI's framebuffer accessor in `BltOnly` mode, which triggers an assertion. It now skips the video handoff and [logs the active mode](docs/boot-report.md). The UEFI release built and 84 xboot host tests passed. No QEMU or hardware boot.
 - [Warm-reset reports](docs/boot-report.md) used the next boot's framebuffer and arguments after one-time trials. xboot now records the previous handoff and selected options in the log header. The UEFI release built and 82 host tests passed, including simulated trial boots. No physical reset or QEMU boot tested.

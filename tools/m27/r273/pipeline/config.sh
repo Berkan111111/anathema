@@ -31,7 +31,13 @@ stage_bootlog() {
 	local dir=$1 bin=$WORK/prebuilt/anathema-bootlog
 	rm -f "$dir/anathema-bootlog" "$dir/com.anathema.bootlog.plist"
 	[ "${M27_BOOTLOG:-0}" = 1 ] || return 0
-	[ -s "$bin" ] && file "$bin" | grep -q 'Mach-O 64-bit executable x86_64' ||
+	# Check MH_MAGIC_64, CPU_TYPE_X86_64 and MH_EXECUTE independent of file(1)'s wording.
+	[ -s "$bin" ] && python3 -I -c '
+import struct, sys
+with open(sys.argv[1], "rb") as f:
+    magic, cpu, subtype, kind = struct.unpack("<4I", f.read(16))
+sys.exit((magic, cpu, kind) != (0xfeedfacf, 0x01000007, 2))
+' "$bin" ||
 		die "M27_BOOTLOG=1 needs an Intel macOS executable at $bin"
 	cp "$bin" "$dir/anathema-bootlog"
 	cp "$P/guest/com.anathema.bootlog.plist" "$dir/"

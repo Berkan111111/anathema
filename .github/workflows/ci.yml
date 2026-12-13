@@ -74,6 +74,16 @@ jobs:
           rustup target add x86_64-apple-darwin
           cargo build --release --locked -p anathema-bootlog --target x86_64-apple-darwin
           codesign -s - -f target/x86_64-apple-darwin/release/anathema-bootlog
+          export WORK="$RUNNER_TEMP/bootlog-staging"
+          . tools/m27/r273/pipeline/config.sh
+          mkdir -p "$WORK/prebuilt" "$WORK/payload"
+          cp target/x86_64-apple-darwin/release/anathema-bootlog "$WORK/prebuilt/"
+          M27_BOOTLOG=1 stage_bootlog "$WORK/payload"
+          cmp "$WORK/prebuilt/anathema-bootlog" "$WORK/payload/anathema-bootlog"
+          plutil -lint "$WORK/payload/com.anathema.bootlog.plist"
+          M27_BOOTLOG=0 stage_bootlog "$WORK/payload"
+          test ! -e "$WORK/payload/anathema-bootlog"
+          test ! -e "$WORK/payload/com.anathema.bootlog.plist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'macOS'
         with:
