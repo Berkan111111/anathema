@@ -56,7 +56,7 @@ def snapshot(f, number, data, complete=True):
         f.write(stamp)
 
 
-def test(exe, real):
+def check_recovery(exe, real):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "test stick.img"
         image(path, real)
@@ -78,4 +78,4 @@ def test(exe, real):
 
 
 if __name__ == "__main__":
-    test(sys.argv[1], "--with-sgdisk" in sys.argv)
+    check_recovery(sys.argv[1], "--with-sgdisk" in sys.argv)

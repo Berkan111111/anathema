@@ -40,7 +40,7 @@ fn sample(mut read: impl FnMut(&str, &[&str]) -> io::Result<Vec<u8>>) -> String 
     for (program, args) in [
         ("/sbin/dmesg", &[][..]),
         ("/usr/bin/uptime", &[]),
-        ("/bin/ps", &["-arc", "-o", "pid,pcpu,comm"]),
+        ("/bin/ps", &["-A", "-r", "-c", "-o", "pid,pcpu,comm"]),
         ("/bin/launchctl", &["list"]),
         ("/usr/bin/log", &["show", "--last", "20s", "--style", "compact", "--predicate",
             "process IN {'kernel','launchd','WindowServer','loginwindow','Dock'} OR eventMessage CONTAINS 'm27aot-crash['"]),

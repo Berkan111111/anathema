@@ -37,7 +37,11 @@ pub fn recover(disk: &mut (impl Read + Seek)) -> io::Result<Option<Snapshot>> {
     if crc32fast::hash(&entries) != u32_at(&header, 88) {
         return Err(invalid());
     }
-    let mut logs = entries.chunks_exact(128).filter(|p| &p[..16] == TYPE);
+    let mut logs = entries
+        .as_chunks::<128>()
+        .0
+        .iter()
+        .filter(|p| &p[..16] == TYPE);
     let entry = logs.next().ok_or_else(invalid)?;
     let start = u64_at(entry, 32);
     let end = u64_at(entry, 40);
