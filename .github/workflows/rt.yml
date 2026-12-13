@@ -1,0 +1,23 @@
+name: runtime objects
+
+# The runtime that m27aot links into every recompiled binary must be built on macOS with the real SDK; the installer
+# ships exactly these files (rt.manifest pins them to the commit) and anathema-core refuses any other build.
+on:
+  push:
+    branches: [main]
+    paths: ["tools/m27/aot/**", "tools/m27/rt-manifest.sh"]
+  workflow_dispatch:
+
+jobs:
+  rt:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and pin the runtime objects
+        run: tools/m27/rt-manifest.sh "$RUNNER_TEMP/rt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m27aot-rt-${{ github.sha }}
+          path: ${{ runner.temp }}/rt
+          if-no-files-found: error

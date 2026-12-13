@@ -7,6 +7,21 @@ use std::time::{Duration, Instant};
 
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
+/// Where events go when a program uses anathema-core as a library instead of reading its stdout.
+type Sink = Box<dyn Fn(&Value) + Send + Sync>;
+static SINK: Mutex<Option<Sink>> = Mutex::new(None);
+
+/// Sends every event to `f` instead of stdout. The events are the JSON objects of docs/installer-spec.md.
+/// `f` runs on whichever thread emitted the event, so it must be quick and must not call back into this crate.
+pub fn set_sink(f: impl Fn(&Value) + Send + Sync + 'static) {
+    *SINK.lock().unwrap() = Some(Box::new(f));
+}
+
+/// Back to stdout.
+pub fn clear_sink() {
+    *SINK.lock().unwrap() = None;
+}
+
 /// Also appends every event to `path` (the build log that `report` collects).
 pub fn log_to(path: &std::path::Path) {
     if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
@@ -16,10 +31,15 @@ pub fn log_to(path: &std::path::Path) {
 
 pub fn emit(v: Value) {
     let line = v.to_string();
-    let mut out = std::io::stdout().lock();
-    // a front end that went away must not abort a half written stick
-    let _ = writeln!(out, "{line}");
-    let _ = out.flush();
+    match SINK.lock().unwrap().as_ref() {
+        Some(sink) => sink(&v),
+        None => {
+            let mut out = std::io::stdout().lock();
+            // a front end that went away must not abort a half written stick
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
+        }
+    }
     if let Some(f) = LOG.lock().unwrap().as_mut() {
         let _ = writeln!(f, "{line}");
     }

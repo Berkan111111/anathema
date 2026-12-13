@@ -48,9 +48,22 @@ Error codes: `license`, `fetch`, `assets`, `space`, `platform`, `args`, `confirm
 | `BOOTX64.EFI` | `cargo build --release --target x86_64-unknown-uefi -p anathema-xboot` |
 | `AnathemaAccel.kext/` | `tools/m27/kext/AnathemaAccel/build.sh`, once per source change, on a Mac |
 | `m27aot` | `cargo build --release` in `tools/m27/aot` |
-| `rt/` | `m27aot --build-rt rt --sdkfree` |
+| `rt/` | `tools/m27/rt-manifest.sh rt`, on macOS only (the CI job `runtime objects` builds and uploads it) |
+
+`build` refuses an `rt/` without a valid `rt.manifest` (format, `built macos-sdk`, pinned commit, checksums of the five files): the same sources built on Linux without the Apple SDK produced a system that never got past launchd's early boot. `--allow-dev-rt` only downgrades that to a warning for development builds. Never build the runtime on the user's machine.
 
 `build` also needs `clang` 17 or newer on the build machine (m27aot compiles the lifted code with it).
+
+## Using it as a library
+
+The crate is a library with a thin binary on top. A front end written in Rust (the Windows installer) calls
+`anathema_core::{check, disks, fetch, build, write_stick, report}`, passing typed options (`FetchOptions`,
+`BuildOptions::new(cache, out, password)`, `WriteStickOptions`, `ReportOptions`), and gets the same JSON events as the
+binary through `anathema_core::set_event_sink(|event: &serde_json::Value| ...)` instead of stdout. The functions return
+`Err` where the binary prints an `error` event (`err.downcast_ref::<anathema_core::Fail>()` gives its `code` and `hint`)
+and never emit `done`/`error` themselves; `fetch` returns 3 when the license was not accepted, like the binary's exit
+code. The password goes in `BuildOptions`, not through stdin. `build` and `write_stick` block for a long time: run them
+on a worker thread.
 
 ## Build steps
 

@@ -87,12 +87,18 @@ pub fn run(a: &Args) -> Result<()> {
     if !["all", "minimal", "none"].contains(&aot_mode.as_str()) {
         return fail("args", "--aot is all, minimal or none", "");
     }
-    // asked for before hours of work; read from stdin so it never shows in the process list
-    if !a.flag("password-stdin") {
-        return fail("args", "--password-stdin is required: the account gets the password its owner chose", "write the password and a newline to standard input");
-    }
+    // asked for before hours of work; a library caller hands it over, the program reads it from stdin so it never shows
+    // in the process list
     let mut password = String::new();
-    std::io::stdin().read_line(&mut password).context("reading the password")?;
+    match a.secret() {
+        Some(p) => password = p.to_string(),
+        None => {
+            if !a.flag("password-stdin") {
+                return fail("args", "--password-stdin is required: the account gets the password its owner chose", "write the password and a newline to standard input");
+            }
+            std::io::stdin().read_line(&mut password).context("reading the password")?;
+        }
+    }
     let password = password.trim_end_matches(['\r', '\n']);
     let user = a.opt("user").unwrap_or("anathema").to_string();
     let account = ctx.out.join("creds");
@@ -119,7 +125,8 @@ pub fn run(a: &Args) -> Result<()> {
     need(ctx.assets.join("AnathemaACPIPlatform.kext/Contents/Info.plist"), "the prebuilt AnathemaACPIPlatform.kext (the platform driver)")?;
     if aot_mode != "none" {
         need(ctx.assets.join(executable("m27aot")), "the m27aot recompiler")?;
-        need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects (m27aot --build-rt)")?;
+        need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects, built on macOS (tools/m27/rt-manifest.sh)")?;
+        crate::rt::verify(&ctx.assets.join("rt"), a.flag("allow-dev-rt"))?;
     }
     std::fs::create_dir_all(ctx.out.join(".done"))?;
     ev::log_to(&ctx.out.join("build.log"));
