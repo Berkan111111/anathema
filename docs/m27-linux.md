@@ -75,15 +75,15 @@ Then, in every shell: `export WORK=/data/m27` (the steps find `config.local.sh` 
 - 27.3 and Tahoe installers: steps 05 and 10 fetch them with `M27_DMG=apple` / `TAHOE=apple` (18.7 GB and 18.4 GB,
   from Apple's software update servers, after the license prompt). Or fetch them first:
   `python3 fetch_apple.py 26C5056a --dest $WORK/dl27` and `python3 fetch_apple.py 25G342 --dest $WORK/dl`.
-- Kernel Debug Kits 26C5056a and 25G342 (1.2 GB each, unpacked ~1 GB each):
+- The target needs only KDK 26C5056a. Run this from the repository root with `WORK` set. If you configured a custom `KDK_DIR`, export it in this shell too.
 
   ```
-  cargo build --release -p anathema-media          # from the repo root
+  cargo build --release -p anathema-media
   M=target/release/anathema-media
-  for b in 26C5056a 25G342; do
-      dmg=$($M kdk fetch $b --out $WORK/kdk)
-      $M kdk extract "$dmg" $WORK/kdk/k_$b/kdk_files
-  done
+  KDK_DIR=${KDK_DIR:-"${WORK:?set WORK first}/kdk"}
+  dmg=$("$M" kdk fetch 26C5056a --out "$KDK_DIR")
+  "$M" kdk extract "$dmg" "$KDK_DIR/k_26C5056a/kdk_files"
+  cd tools/m27/r273/pipeline
   ```
 
 ## 3. Steps 05-70
@@ -123,11 +123,11 @@ No step uses ssh or a toolbox VM (`DEB=local` and `DEBDIR=$WORK/deb` are the Lin
 - 90 boots stick + qcow2 (snapshot=on). `vm.sh` takes `MEM` (8G), `VNC` (display 1), `CPU` (`EPYC-Rome,kvm=on` on AMD),
   finds Arch's OVMF itself and converts screenshots with ImageMagick when `pnmtopng` is missing.
 - `00-preflight.sh` (Linux branch) checks tools (python3, cargo, clang, zstd, qemu-img, qemu-system-x86_64, socat, mkfs.vfat,
-  mtools), anathema-media, KDKs, `/dev/kvm`, OVMF, and free space for the step you start from.
+  mtools), anathema-media, the 26C5056a kernel and extensions, `/dev/kvm`, OVMF, and free space for the step you start from.
 
 Space (host path, measured on btrfs with zstd): tree ~28 GB + container ~28 GB (41 GB on disk together), then the qcow2 ~28 GB.
 Short of disk: `TREE=/dev/shm/tree273 ./81-install-host.sh` (tmpfs, 32 GB), and `DELETE_CONTAINER=1 ./82-disk-host.sh`
-(the peak of 82 is container + qcow2). From scratch (05 on): 2 SharedSupport.dmg + KDKs 42 GB, root27 39 GiB, 16 GiB for
+(the peak of 82 is container + qcow2). From scratch (05 on): two SharedSupport images and one KDK, root27 39 GiB, 16 GiB for
 the stand-ins/payload, inst.img 35 GiB, then 81/82 as above: about 150 GB (delete root27 after 50, and the Tahoe/dmg files after 10/05, to get under ~100 GB).
 
 Known gaps: `config/KerberosKDC.plist` and `config/shadowhash.plist` are missing without `DONOR_DSLOCAL` (it booted to the autologin
@@ -190,7 +190,7 @@ It runs with `-smp 1` (27.3 panics with more CPUs here). On an AMD host `CPU=EPY
 
 | what | size |
 |---|---|
-| downloads: two SharedSupport.dmg, two KDKs (+ unpacked) | 37 GB + 4.5 GB |
+| downloads: two SharedSupport images and the 26C5056a KDK | 37 GB + 1.26 GB before KDK extraction |
 | `$WORK/root27` (step 05; delete after step 50) | 39 GiB |
 | `$WORK/tahoe_x86*`, exports, aot, payload dir, `payload.tar` | ~16 GiB |
 | `$DEBDIR`: `inst.img` (35 GiB) + `overlay`/`signed` tars | ~36 GiB |

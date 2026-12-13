@@ -77,6 +77,8 @@ jobs:
             "$shell" -n "$f" || fail=1
           done < <(git ls-files -z '*.sh')
           exit "$fail"
+      - name: Target KDK preflight
+        run: bash tools/m27/r273/pipeline/test-kdk.sh
       - name: python scripts
         shell: python
         run: |

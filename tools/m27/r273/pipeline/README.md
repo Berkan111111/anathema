@@ -10,8 +10,7 @@
 - **This Mac:** Apple Silicon, macOS 27.3 (26C5056a) exactly, with Rosetta installed. The 27.3 system, its data
   template and the Rosetta x86_64 dyld cache are the source of the root. The recompiler processes the paths in `aot_targets.txt`. The Mac steps use Xcode (clang, ld, codesign, SDK), Rust from rustup with the `x86_64-unknown-uefi` target, python3 and zstd.
 - **Legacy extraction.** Step 10 still fills the old stand-in directories using the 25G342 manifests. The root builders skip stand-ins for the paths handled by step 40.
-- **KDKs** 26C5056a and 25G342 under `$KDK_DIR/k_<build>/kdk_files` (default `$WORK/kdk`) (`crates/anathema-media` fetches the pinned
-  ones).
+- **Target KDK.** Extract 26C5056a under `$KDK_DIR/k_26C5056a/kdk_files` (`KDK_DIR` defaults to `$WORK/kdk`). Preflight and both step 70 scripts check for a nonempty `System/Library/Kernels/kernel` file and a `System/Library/Extensions` directory. See [KDK preparation](../../../../docs/m27-linux.md#2-apple-inputs).
 - **m27aot** (`AOT_DIR`, default `tools/m27/aot` in this repo), the arm64e -> x86_64 recompiler with
   the 27.3 runtime fixes (sret, TLV, typed send, HFA, indirect sret).
 - **A QEMU/KVM host** (`DEB`, default `debian-lan`, work dir `DEBDIR`, ~70 GB): qemu-system-x86_64, OVMF, socat,
