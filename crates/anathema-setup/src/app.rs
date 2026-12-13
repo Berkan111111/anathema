@@ -196,7 +196,7 @@ fn run_install(
     // the kernel files take the first 60% of the bar, writing the stick the rest
     let kernel = if dry_run {
         log(format!(
-            "Would download about {:.1} GB of Kernel Debug Kits from dortania's GitHub releases and build the kernel files",
+            "Would download the macOS 27.3 Kernel Debug Kit ({:.1} GB) from dortania's GitHub releases and build the kernel files",
             kernel_files::DOWNLOAD_BYTES as f64 / 1e9
         ));
         KernelFiles { xkernel: Vec::new(), xkc: Vec::new() }

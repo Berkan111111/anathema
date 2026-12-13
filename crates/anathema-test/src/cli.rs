@@ -72,7 +72,7 @@ usage: anathema-test [OPTIONS]
 
 One-command runner that:
   1. builds the anathema-xboot UEFI loader
-  2. downloads & unpacks pinned Apple KDKs, links xkc.bin, and builds esp.img
+  2. downloads & unpacks the pinned 27.3 KDK, links xkc.bin, and builds esp.img
   3. runs all available Rust unit/integration test suites
   4. boots esp.img (or --disk IMAGE) in QEMU (single or parallel matrix) and reads serial + debug buffer
   5. writes a Markdown test report

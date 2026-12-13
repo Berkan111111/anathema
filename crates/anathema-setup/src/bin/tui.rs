@@ -158,7 +158,7 @@ fn run_install(disk: &DiskEntry, tx: &mpsc::Sender<InstallMsg>) -> Result<(), St
 fn run_install(disk: &DiskEntry, tx: &mpsc::Sender<InstallMsg>) -> Result<(), String> {
     let stages = [
         (0.15, "Preview mode (non-Windows host): no disk writes"),
-        (0.40, "Downloading Kernel Debug Kits..."),
+        (0.40, "Downloading the macOS 27.3 Kernel Debug Kit..."),
         (0.70, "Linking xkc.bin with anathema-kc..."),
         (1.00, "Writing 200 MiB FAT32 ESP + exFAT..."),
     ];

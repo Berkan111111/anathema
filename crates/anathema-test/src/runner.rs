@@ -156,7 +156,7 @@ pub fn prepare_esp_image(
     ];
     // `anathema-setup/build.rs` requires `ANATHEMA_EFI` on Windows builds.
     let step = run_command_step(
-        "prepare KDKs & build ESP image",
+        "prepare KDK & build ESP image",
         "cargo",
         &args,
         repo_root,
