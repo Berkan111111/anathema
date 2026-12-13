@@ -37,7 +37,7 @@ mod uefi_app {
     use anathema_xboot::report::{
         after_call_tramp, checkpoint_site, checkpoint_tramp, prologue_len, reset_tramp, sanitize, tail_lines, CHECKPOINTS, HDR_COUNTS, HDR_HOOKED,
         HDR_RING, HDR_SEQ, HDR_TRAMPS, HDR_WATCHDOG_DEADLINE, HDR_WATCHDOG_MSG, MAX_CHECKPOINTS, RESET_HOOKS, RING_LEN,
-        watchdog, WATCHDOG_MSG,
+        boot_context, previous_context, HDR_CONTEXT, watchdog, WATCHDOG_MSG,
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
@@ -973,21 +973,24 @@ mod uefi_app {
     }
 
     /// The shareable report about the previous run, sanitized.
-    fn build_report(prev: &PrevRun, cp_status: &[&str], extra_names: &[String], reset_names: &[String], args: &str, fb_note: &str) -> String {
+    fn build_report(prev: &PrevRun, cp_status: &[&str], extra_names: &[String], reset_names: &[String]) -> String {
         let mut r = String::new();
         let rd32 = |o: u64| u32::from_le_bytes(prev.hdr[o as usize..o as usize + 4].try_into().unwrap());
         let _ = writeln!(r, "# Anathema boot report");
         let _ = writeln!(r, "Written by anathema-xboot {} at the start after the run it describes.", env!("CARGO_PKG_VERSION"));
         let _ = writeln!(r, "Network hardware addresses and unique IDs are replaced, lines naming device numbers are dropped.\n");
-        let _ = writeln!(r, "## Machine");
+        let _ = writeln!(r, "## Machine (observed at report time)");
         let _ = writeln!(r, "cpu: {}", cpu_summary());
         let _ = writeln!(r, "firmware: {} revision {:#x}, UEFI {}", uefi::system::firmware_vendor(), uefi::system::firmware_revision(), uefi::system::uefi_revision());
         if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
             let pages: u64 = mm.entries().filter(|e| matches!(e.ty.0, 1..=7)).map(|e| e.page_count).sum();
             let _ = writeln!(r, "memory: {} MiB usable", pages * 4096 >> 20);
         }
-        let _ = writeln!(r, "{}", fb_note);
-        let _ = writeln!(r, "boot args: {}\n", args);
+        let _ = writeln!(r, "\n## Previous boot settings");
+        match previous_context(&prev.hdr) {
+            Some(note) => { let _ = writeln!(r, "{note}\n"); }
+            None => r.push_str("Unavailable in the saved log header.\n\n"),
+        }
 
         let _ = writeln!(r, "## How the previous run ended");
         let hook = prev.hdr[16] as usize;
@@ -1191,7 +1194,8 @@ mod uefi_app {
         if !try_note.is_empty() {
             println!("{}", try_note.trim_end());
         }
-        let test_boot = kc_try.is_some() || args_try.is_some();
+        let (trial_args, trial_kc) = (args_try.is_some(), kc_try.is_some());
+        let test_boot = trial_args || trial_kc;
         let args: String = match args_try.map(Ok).unwrap_or_else(|| fs.read(cstr16!("\\anathema\\xargs.txt"))) {
             Ok(d) => String::from_utf8_lossy(&d).trim().into(),
             Err(_) => String::from(DEFAULT_ARGS),
@@ -1927,10 +1931,13 @@ mod uefi_app {
             }
         }
         hw.push_str(poweroff_note);
+        let context = boot_context(&ba, trial_args, trial_kc);
         if let Some(p) = prev.as_ref() {
-            let report = build_report(p, &cp_status, &extra_names, &reset_names, &args, &fb_note);
-            let _ = fs.write(cstr16!("\\anathema\\report.txt"), report.as_bytes());
-            println!("report about the previous run: \\anathema\\report.txt ({} bytes)", report.len());
+            let report = build_report(p, &cp_status, &extra_names, &reset_names);
+            match fs.write(cstr16!("\\anathema\\report.txt"), report.as_bytes()) {
+                Ok(()) => println!("report about the previous run: \\anathema\\report.txt ({} bytes)", report.len()),
+                Err(e) => println!("could not save \\anathema\\report.txt: {:?}", e),
+            }
         }
         // take the usb controllers from the firmware's smm legacy support, like OpenCore's ReleaseUsbOwnership
         if fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
@@ -2168,6 +2175,7 @@ mod uefi_app {
             unsafe {
                 let r32 = |pa: u64| core::ptr::read_volatile(pa as *const u32);
                 core::ptr::write_bytes(LOG_AREA_PA as *mut u8, 0, LOG_AREA_LEN as usize);
+                core::ptr::copy_nonoverlapping(context.as_ptr(), (LOG_AREA_PA as *mut u8).add(HDR_CONTEXT), context.len());
                 core::ptr::copy_nonoverlapping(LOG_AREA_MAGIC.as_ptr(), LOG_AREA_PA as *mut u8, 8);
                 // never (u64::MAX) unless armed: the trampoline only compares
                 let deadline = match watchdog_secs {

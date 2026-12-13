@@ -74,6 +74,23 @@ fn warm_reset_keeps_the_trial_display_and_only_diagnostic_args() {
 }
 
 #[test]
+fn trial_kc_without_a_framebuffer_reports_only_effective_options() {
+    use anathema_xboot::boot_data::init_boot_args;
+    use anathema_xboot::report::{boot_context, previous_context, HDR_CONTEXT, HDR_TRAMPS};
+
+    let ba = init_boot_args("anfb=0 serial=3 cpus=bad\0 cpus=8", 0, 0, 0, 0, 0, 0);
+    let mut header = vec![0; HDR_TRAMPS as usize];
+    let saved = boot_context(&ba, false, true);
+    header[HDR_CONTEXT..HDR_CONTEXT + saved.len()].copy_from_slice(&saved);
+    let note = previous_context(&header).unwrap();
+    assert!(note.contains("xargs-try: no") && note.contains("xkc-try: yes"), "{note}");
+    assert!(note.contains("none passed to kernel"), "{note}");
+    assert!(note.contains("anfb=0 serial=3") && !note.contains("cpus="), "{note}");
+    header[HDR_CONTEXT] ^= 1;
+    assert!(previous_context(&header).is_none());
+}
+
+#[test]
 fn finds_symbols_in_a_symtab() {
     // mach-o header (ncmds=1) + LC_SYMTAB + 2 nlist_64 + strings
     let mut k = vec![0u8; 32 + 24];

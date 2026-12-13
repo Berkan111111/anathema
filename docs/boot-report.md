@@ -17,7 +17,8 @@ stops at `kdp_core zlib memory`).
 
 ## What the report contains
 
-- CPU model, family and x2APIC state, firmware vendor and revision, RAM size, framebuffer, boot args.
+- CPU model, family and x2APIC state, firmware vendor and revision, and RAM size observed when writing the report.
+- **Previous boot settings** come from the saved RAM header. They include the framebuffer address, resolution and stride passed to the kernel, whether the loader selected trial arguments or a trial kext collection, and decimal `cpus`, `anfb` and `serial` options when present. An older header shows these settings as unavailable. The loader never substitutes the next boot's settings.
 - How the run ended: which reset hook ran (a panic exit) or none (the machine reset itself, often a triple fault).
 - About 110 checkpoints: the kernel's boot path from `i386_init` into IOKit (the direct callees of the early boot
   functions, listed with `tools/callgraph.py`) plus the trap, interrupt and machine-check entries. For each: reached
@@ -50,6 +51,11 @@ Put the candidate next to the stable files as `\anathema\xkc-try.bin` and/or `\a
 start renames each to `xkc-tried.bin` / `xargs-tried.txt` before the kernel runs and boots with it, so whatever
 happens, the start after that is back on `xkc.bin` and `xargs.txt`. That boot's `boot.log` is also kept as
 `boot-try.log`. If a try file cannot be renamed (ESP full, read-only), the loader boots the stable files and leaves it.
+
+For a black screen after a trial, compare the previous boot settings in `report.txt` with the local `boot-try.log`.
+The framebuffer entry describes the firmware handoff. It cannot tell you whether a graphics driver later lit the display.
+Keep the full boot logs private because they can include the volume UUID and other command-line values.
+If the loader says it could not save `report.txt`, an existing file may be stale.
 
 ## For debugging: `\anathema\xstop`
 
