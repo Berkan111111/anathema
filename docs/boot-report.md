@@ -54,6 +54,9 @@ happens, the start after that is back on `xkc.bin` and `xargs.txt`. That boot's 
 
 For a black screen after a trial, compare the previous boot settings in `report.txt` with the local `boot-try.log`.
 The framebuffer entry describes the firmware handoff. It cannot tell you whether a graphics driver later lit the display.
+If the `framebuffer:` line in `boot.log` or `boot-try.log` says `BltOnly`, the active firmware mode offers no
+direct framebuffer. The loader skips the video handoff, so early kernel text may be invisible even with `-v`.
+A `BltOnly` entry in the list of available modes alone does not mean that mode was active.
 Keep the full boot logs private because they can include the volume UUID and other command-line values.
 If the loader says it could not save `report.txt`, an existing file may be stale.
 
