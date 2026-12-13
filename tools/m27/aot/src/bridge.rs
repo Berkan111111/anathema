@@ -58,6 +58,9 @@ const VA_INT: &[(&str, usize)] = &[
     ("MGIsDeviceOneOfType", 1),
     // private (libsandbox): sandbox_check(pid, operation, filter type, filter argument...)
     ("sandbox_check", 3),
+    // same shape (reference or unique id instead of the pid; by_uniqueid has one more fixed argument)
+    ("sandbox_check_by_reference", 3),
+    ("sandbox_check_by_uniqueid", 4),
 ];
 
 const RECT: &str = "{CGRect={CGPoint=dd}{CGSize=dd}}";
@@ -148,6 +151,42 @@ const CSIGS: &[(&str, &str)] = &[
     ("audit_token_to_egid", "IK"), ("audit_token_to_ruid", "IK"), ("audit_token_to_rgid", "IK"),
     ("audit_token_to_pid", "iK"), ("audit_token_to_asid", "iK"), ("audit_token_to_pidversion", "iK"),
     ("SecTaskCreateWithAuditToken", "^v^vK"),
+    // TCC.framework (27.3 x86 TCC): (service, options, token) as the x86 callee sees it, the token again a stack copy
+    // read from [rbp+0x10], on arm64 a pointer in x1 that the generic bridge handed over as the options dictionary
+    // (mds crashed in TCCAccessCheckAuditToken+0x66 calling CFDictionaryGetValue on it).
+    ("TCCAccessCheckAuditToken", "B^vK^v"),
+    ("TCCAccessPreflightWithAuditToken", "i^vK^v"),
+    ("TCCCreateIndirectObjectIdentityFromAuditToken", "^vK"),
+    // found by find_byvalue.py (x86 callee reads a by-value aggregate from [rbp+0x10]; argument shapes read from the
+    // x86 code and, for the proc_* pair, the arm64 libsystem_kernel: x0/x1 point at the two tokens, w2 is the signal
+    // or the result pointer). launchd calls the proc_* pair.
+    ("proc_signal_delegate", "iKKi"),
+    ("proc_terminate_delegate", "iKK^v"),
+    ("CAColorMatrixConcat", "MMM"),
+    ("tcc_credential_create_for_process_with_audit_token", "^vK"),
+    ("MSVBundleIDForAuditToken", "^vK"),
+    ("CP_GetPathForAuditToken", "^vK"),
+    ("CPCopyBundleIdentifierAndTeamFromAuditToken", "B^v^vK"),
+    ("TCCAccessResetForBundleIdWithAuditToken", "B^v^vK"),
+    ("IOHIDAccessCheckAuditToken", "BiK"),
+    // SkyLight (WindowManager, ControlCenter): the transaction setters take their matrix or rect by value, a memory-class
+    // copy on the x86_64 stack (6 doubles, 16 doubles, 4 doubles) but a pointer (CGAffineTransform, CATransform3D) or
+    // d0..d3 (CGRect, an HFA) on arm64. Shapes from the 27.3 x86 SkyLight: (txn, int window, int, int, affine),
+    // (txn, uint64 space, int, affine), (txn, int window, transform3d), (txn, int window, int, rect); all return void.
+    ("SLSTransactionSetWindowTransform", "v^viiiA"),
+    ("SLSTransactionSetSpaceTransform", "v^vqiA"),
+    ("SLSTransactionSetWindowTransform3D", "v^viT"),
+    ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^viiR"),
+    // libsystem_sandbox: these take the audit token (32 bytes) BY VALUE as their last argument and read its pid and
+    // pidversion words from the x86_64 stack copy; on arm64 it is a pointer in the next register. Through the generic
+    // bridge the callee read stack garbage (sandbox_check_network faulted in launchd once a NIC existed). Argument
+    // shapes read from the 27.3 x86 libsystem_sandbox: (attr, operation, type, struct sockaddr *, token),
+    // (path, flags, token), (attr, mode, name, token), (attr, ?, flags, string, token), (attr, ?, flags, int, token)
+    ("sandbox_check_network", "i^v^ci^vK"),
+    ("sandbox_check_finder_automation_for_path", "i^ciK"),
+    ("sandbox_check_asr_parser", "i^vI^vK"),
+    ("sandbox_check_message_filter_string", "i^v^vi^vK"),
+    ("sandbox_check_message_filter_integer", "i^v^viIK"),
     // Swift explodes a uuid_t tuple into 16 UInt8 arguments: arm64 puts 8 in x0..x7 and packs the
     // other 8 into consecutive stack bytes, x86_64 gives 6 registers and 8-byte stack slots.
     // The 16-byte result is indirect: '>' passes arm x8 as the x86 swiftcc result register rax.
@@ -911,6 +950,26 @@ mod va_tests {
         assert!(matches!(classify("_sandbox_check"), Kind::VaInt(3)));
         let Kind::CsigVa(enc, 3) = classify("_sandbox_check_by_audit_token") else { panic!("not a typed variadic") };
         assert!(enc.starts_with("i{audit_token_t=[8I]}^ci^v"), "{enc}");
+        assert!(matches!(classify("_sandbox_check_by_reference"), Kind::VaInt(3)));
+        assert!(matches!(classify("_sandbox_check_by_uniqueid"), Kind::VaInt(4)));
+        // the audit token by value last: a typed call, not the generic bridge
+        for (n, pre) in [("network", "i^v^ci^v"), ("finder_automation_for_path", "i^ci"), ("asr_parser", "i^vI^v"),
+                         ("message_filter_string", "i^v^vi^v"), ("message_filter_integer", "i^v^viI")] {
+            let sig = csig(&format!("sandbox_check_{n}")).unwrap_or_else(|| panic!("{n} has no signature"));
+            assert!(sig.starts_with(pre) && sig.ends_with("{audit_token_t=[8I]}"), "{n}: {sig}");
+        }
+        for (n, pre) in [("TCCAccessCheckAuditToken", "B^v{audit_token_t=[8I]}^v"), ("TCCAccessPreflightWithAuditToken", "i^v{audit_token_t=[8I]}^v")] {
+            let sig = csig(n).unwrap_or_else(|| panic!("{n} has no signature"));
+            assert_eq!(sig, pre, "{n}");
+        }
+        let k = "{audit_token_t=[8I]}";
+        for (n, sig) in [("SLSTransactionSetWindowTransform", "v^viii"), ("SLSTransactionSetSpaceTransform", "v^vqi"),
+                         ("SLSTransactionSetWindowTransform3D", "v^vi"), ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^vii")] {
+            assert!(csig(n).unwrap().starts_with(sig), "{n}");
+        }
+        assert_eq!(csig("proc_signal_delegate").unwrap(), format!("i{k}{k}i"));
+        assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
+        assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
         let c = emit(&[(0, "_sandbox_check_by_audit_token".into())]).1;
         assert!(c.contains("aot_call_csig_va(c, (u64)t_0, &cs_0, 3)"), "{c}");
     }
