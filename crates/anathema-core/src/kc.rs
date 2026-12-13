@@ -59,7 +59,7 @@ const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 3;
+const LINK_REV: u32 = 4;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
@@ -255,6 +255,9 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     let mut shim: Vec<&str> = Vec::new();
     if net {
         shim.push("com.apple.iokit.IONetworkingFamily");
+    }
+    if have.iter().any(|(_, id)| id.ends_with(".hda")) {
+        shim.push(AUDIO_ROOT);
     }
     let ov = overrides(&ext27, &work.join("overrides"), &shim)?;
 
