@@ -152,6 +152,12 @@ on. The native Dell stays at `cpus=1`.
 **F. Not verified at all:** login window with `anfb` in QEMU, anything on the real HD 4600, GbE or HDA on the Dell, Wi-Fi and Bluetooth, shutdown and
 system sleep, AMD hardware.
 
+**G. Open AMD items (audit 2026-12-12, nothing hard-blocks AMD, none verified on hardware).**
+1. HDA snoop/TC: `AnathemaHDA.cpp` writes the traffic class and no-snoop bits (config 0x44, 0x78) only when the controller is vendor 8086. AMD controllers (1022:1457, 1022:15e3) get no such setup. Check what AMD/ATI controllers need for coherent DMA (spec from a Linux reference read, written in your own words) before the first Ryzen boot.
+2. ACPI platform: `anacpi.h` caps I/O APIC global system interrupts at 0x30. AMD boards may expose more inputs. Count them on a B550 MADT and raise the cap if needed.
+3. USB map: xboot reads `_UPC`/`_PLD` only for controllers on the first MCFG bus (`crates/anathema-xboot/src/main.rs` near line 1572). Controllers on other buses skip the connectable/visible filters. Fine on the Dell, check on B550.
+Fixed already: `AnathemaHDA` now skips GPU HDMI audio functions (vendors 10de and 1002) so it only binds onboard HDA (b83ab44).
+
 ## 7. WIP in this commit
 
 `tools/m27/kext/AnathemaAccel/AnathemaGA.cpp`, committed as WIP, built with 0 errors but NEVER exercised at run time:
