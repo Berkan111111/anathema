@@ -309,7 +309,10 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
 
   NSTextField *title = Label(@"Install macOS 27 (anathema beta)", 22, YES, nil);
   NSTextField *warn = Label(@"Warning: this erases the selected disk completely. Everything on it is lost. "
-                            @"The system you booted from this USB stick is copied onto it.", 13, NO, [NSColor systemRedColor]);
+                            @"The system you booted from this USB stick is copied onto it.\n"
+                            @"This is the live installer. It runs from the stick and isn't meant for daily use. "
+                            @"Install to your disk, then restart and remove the stick. It is slow here, and that is expected. "
+                            @"There may be no Wi-Fi: use Ethernet if you can. The install does not need the internet.", 13, NO, [NSColor systemRedColor]);
   NSTextField *pick = Label(@"Choose the disk to install onto:", 13, YES, nil);
 
   _table = [NSTableView new];
@@ -592,7 +595,7 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   [self setBusy:NO];
   if (rc == 0) {
     _status.stringValue = gDry ? @"Dry run finished: nothing was changed." :
-      @"Done. Remove the USB stick and restart; pick the internal disk in your firmware boot menu.";
+      @"Done. Restart now, and remove the stick when the screen goes dark. If the PC starts the stick again, pick the disk you installed onto in your firmware boot menu.";
     _status.textColor = [NSColor systemGreenColor];
     _restart.hidden = NO;
     _refresh.enabled = NO; _table.enabled = NO;

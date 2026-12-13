@@ -1,8 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/anathema-core",
     "crates/anathema-kc",
     "crates/anathema-media",
+    "crates/anathema-rootapply",
     "crates/anathema-setup",
     "crates/anathema-test",
     "crates/anathema-xboot",
