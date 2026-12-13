@@ -6,6 +6,7 @@ mod check;
 mod disks;
 mod ev;
 mod fetch;
+mod importcheck;
 mod kc;
 mod payload;
 mod report;

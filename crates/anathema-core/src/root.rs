@@ -331,6 +331,15 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         }
     }
     ev::log(format!("{} recompiled, {} left out", queue.len() - failed.len(), failed.len()));
+    // the x86 cache the root ships lacks some of what the builds import: weaken those (importcheck)
+    let inputs = ctx.out.join("inputs");
+    let inp = crate::importcheck::Inputs {
+        cache_dirs: vec![inputs.join("cryptex-rosetta/System/x86Support/System/Library/dyld")],
+        layers: vec![inputs.join("system")],
+        aot_paths: queue.iter().filter(|(r, _)| !failed.contains(r)).map(|(r, _)| r.clone()).collect(),
+        m27aot: tool.clone(),
+    };
+    crate::importcheck::run(out, &inp)?;
     Ok(())
 }
 
