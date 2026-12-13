@@ -39,6 +39,8 @@ Notes:
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
 - 2026-12-12 no-tahoe: the translated 27.3 launchd now runs as pid 1 and about 150 processes come up with all translations (WindowServer, loginwindow, logd, configd), and the login window appears. Fixed six m27aot bugs on the way: va_list and variadic bridges, comm page reads, sandbox_check, mach_vm_map int packing, GOT tracking at branch targets, lazy-load linkedit. Plus an xboot patch for the inlined lockdown-mode wait. Not at the desktop yet with the full set (securityd needs the 26C5056a cache exports checked). Main keeps the 20 verified builds, the full list is on agent/no-tahoe.
+- 2026-12-13 no-tahoe: full5, a clean pipeline run on current main (all 1,008 m27aot builds with the bool-return zero-extension, afscexpand dropped, `/usr` allowlist), has 0 Tahoe stand-ins and boots in QEMU (one CPU) to the full desktop with the Dock icons now drawn, no panic and no dyld error. The only translator fault on serial is the known `init_featureflags` signal 6. Also fixed publish-order races in the m27aot runtime's lazy function-pointer caches (`aot_msgsend`, `call_va`) with release/acquire, found while reading code for the SMP hang (ccb18a4).
+
 ### 2026-12-12
 
 - Native Dell 9020: the refreshed 27.3 stick boots from the internal disk to the login window, the password unlocks it, and the full desktop and installer sheet come up. USB keyboard and mouse work. Slow with no graphics acceleration.
