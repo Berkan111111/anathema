@@ -169,6 +169,14 @@ const CSIGS: &[(&str, &str)] = &[
     ("CPCopyBundleIdentifierAndTeamFromAuditToken", "B^v^vK"),
     ("TCCAccessResetForBundleIdWithAuditToken", "B^v^vK"),
     ("IOHIDAccessCheckAuditToken", "BiK"),
+    // SkyLight (WindowManager, ControlCenter): the transaction setters take their matrix or rect by value, a memory-class
+    // copy on the x86_64 stack (6 doubles, 16 doubles, 4 doubles) but a pointer (CGAffineTransform, CATransform3D) or
+    // d0..d3 (CGRect, an HFA) on arm64. Shapes from the 27.3 x86 SkyLight: (txn, int window, int, int, affine),
+    // (txn, uint64 space, int, affine), (txn, int window, transform3d), (txn, int window, int, rect); all return void.
+    ("SLSTransactionSetWindowTransform", "v^viiiA"),
+    ("SLSTransactionSetSpaceTransform", "v^vqiA"),
+    ("SLSTransactionSetWindowTransform3D", "v^viT"),
+    ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^viiR"),
     // libsystem_sandbox: these take the audit token (32 bytes) BY VALUE as their last argument and read its pid and
     // pidversion words from the x86_64 stack copy; on arm64 it is a pointer in the next register. Through the generic
     // bridge the callee read stack garbage (sandbox_check_network faulted in launchd once a NIC existed). Argument
@@ -955,6 +963,10 @@ mod va_tests {
             assert_eq!(sig, pre, "{n}");
         }
         let k = "{audit_token_t=[8I]}";
+        for (n, sig) in [("SLSTransactionSetWindowTransform", "v^viii"), ("SLSTransactionSetSpaceTransform", "v^vqi"),
+                         ("SLSTransactionSetWindowTransform3D", "v^vi"), ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^vii")] {
+            assert!(csig(n).unwrap().starts_with(sig), "{n}");
+        }
         assert_eq!(csig("proc_signal_delegate").unwrap(), format!("i{k}{k}i"));
         assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
         assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
