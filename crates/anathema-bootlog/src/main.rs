@@ -1,4 +1,6 @@
 #[cfg(any(target_os = "macos", test))]
+mod collect;
+#[cfg(any(target_os = "macos", test))]
 mod device;
 
 use std::fs::File;
@@ -11,6 +13,12 @@ fn main() -> io::Result<()> {
         args.next(),
         args.next(),
     ) {
+        #[cfg(target_os = "macos")]
+        (Some("record"), None, None) => {
+            let mut file = device::open()?;
+            anathema_bootlog::latest(&mut file)?;
+            collect::run(&mut file)
+        }
         (Some("recover"), Some(path), None) => {
             let mut file = File::open(path)?;
             if file.metadata()?.is_file()
