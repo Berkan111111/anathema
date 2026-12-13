@@ -1,46 +1,51 @@
 # Progress
 
-The one place for Anathema's live status. The README and the website ([anathema.summyt.net](https://anathema.summyt.net)) read their status from this file, so update it here and nowhere else.
+The one place for Anathema's live status. Keep the status table here so that the [README](README.md) and [website](https://anathema.summyt.net) can refer to the same results.
 
 Anyone, human or agent, may commit changes to this file directly to `main`, with no branch or pull request. Keep it honest: only mark something as working once you have booted it and seen it.
 
 ## Where it stands
 
-Updated 2026-12-12.
+Updated 2026-12-13.
 
 Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
 
 | | QEMU | Dell OptiPlex 9020 (Haswell) | HP ProDesk 400 G5 (Coffee Lake) |
 |---|---|---|---|
 | Loader and macOS 27 kernel | ✅ | ✅ | ✅ |
-| Login window and password unlock | ✅ | untested | ❌ |
-| Full desktop (menu bar, Finder, Dock) | ✅ | ✅ | ❌ |
-| USB keyboard and mouse | ✅ | untested | ✅ |
+| Login window and password unlock | ✅ | ✅ | untested |
+| Full desktop (menu bar, Finder, Dock) | ✅ | ✅ | untested |
+| USB keyboard and mouse | ✅ | ✅ | ✅ |
 | Ethernet and internet | ✅ | untested | ✅ |
 | Audio | 🟡 | untested | untested |
 | Sleep and wake | 🟡 | untested | untested |
 | Graphics acceleration (Metal) | ❌ | untested | 🟡 |
-| Multi-core | untested | untested | ✅ |
+| Multi-core | ❌ | untested | ✅ |
 | Wi-Fi | ➖ | ➖ | untested |
 | Zero Tahoe (macOS 26) kexts | ✅ | ❌ | ❌ |
-| Zero Tahoe userspace | 🟡 | ❌ | ❌ |
+| Zero Tahoe userspace | ✅ | ❌ | ❌ |
 
-Notes:
+### Reading the results
 
-- QEMU audio plays correctly but can take up to about two minutes to start.
-- Zero Tahoe userspace: m27aot translates all 1,008 former Tahoe stand-ins, and a clean install with the full set reaches the desktop in QEMU (menu bar, Finder, Dock). The Dock shows no app icons yet and `mds` still crashes.
-- The Dell reached the desktop with autologin. Password login and the other rows have not been checked natively yet.
-- The Dell boots the 27.3 stick, which still uses the older kext collection. The new zero-Tahoe collection has not been booted on real hardware yet.
-- The HP ProDesk results come from the Coffee Lake work (pull request #57): macOS recovery on the 27 kernel with Metal on the UHD 630, not yet the 27.3 desktop.
-- A Ryzen B550 desktop (real hardware) starts WindowServer, which runs about 90 seconds and exits before the desktop.
+- **QEMU** combines results from several runs. The single-CPU `full5` image reached Finder and drew Dock icons with all [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt) and no Tahoe stand-ins. The last two rows track what the image contains, independently of app stability. Spotlight's `mds` still crashed. Audio can take about two minutes to start.
+- **Dell** results come from an older 27.3 image on internal SATA with `cpus=1` and software rendering. A tester entered a password, used a USB keyboard and mouse and saw the installer agreement. This leaves the new 27-only image and a complete native installation unverified.
+- **HP** results cover [Coffee Lake recovery (PR #57)](https://github.com/summythq/anathema/pull/57), including partial Metal on UHD 630. Desktop login and the 27-only build were outside that test.
+- **Ryzen B550** reached WindowServer on an earlier image. It exited after about 90 seconds. See [hardware reports](docs/hardware.md#tested-machines) for the scope of each test.
 
 ## Log
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
-- 2026-12-12 no-tahoe: the translated 27.3 launchd now runs as pid 1 and about 150 processes come up with all translations (WindowServer, loginwindow, logd, configd), and the login window appears. Fixed six m27aot bugs on the way: va_list and variadic bridges, comm page reads, sandbox_check, mach_vm_map int packing, GOT tracking at branch targets, lazy-load linkedit. Plus an xboot patch for the inlined lockdown-mode wait. Not at the desktop yet with the full set (securityd needs the 26C5056a cache exports checked). Main keeps the 20 verified builds, the full list is on agent/no-tahoe.
+### 2026-12-13
+
+- Documentation review. Reconciled the Dell and QEMU reports and documented the two different [stick images](docs/install.md#building-the-stick). The UEFI loader built on Windows. One archive test required symlink privileges. No new boot test.
+- QEMU, one CPU, `full5` (hub #593–594, [build notes](https://github.com/summythq/anathema/blob/2460b14d6d2d32d1f767585e772bda568e7f1ffb/PROGRESS.md)). The Dock drew icons and WindowManager ran. System Settings stayed alive but its window was absent from the capture. The later `full6` bridge changes still need a boot test.
+- QEMU, `full4` ([driver investigation](https://github.com/summythq/anathema/blob/05e10424b56005ad8664b04f101681c031f9402e/docs/handoff/drivers.md), hub #588). Two and four vCPUs failed to reach the desktop. With four, all CPUs started before recompiled `launchd` crashed. The cause is still open.
+- Linux installer experiment (hub #580, #592). Boot 7 reached the desktop with a Mac-built runtime. Boot 8 with the SDK-free runtime stalled before login. The [installer branch](https://github.com/summythq/anathema/tree/3278b2a170e7afa8a0272833c212b701c7f0242b/crates/anathema-core) now requires a runtime manifest.
+
 ### 2026-12-12
 
+- Earlier translation milestone. Recompiled `launchd` ran as PID 1 and reached the login window after fixes to variadic calls, commpage reads, `sandbox_check`, `mach_vm_map`, GOT tracking and lazy loading.
 - Native Dell 9020: the refreshed 27.3 stick boots from the internal disk to the login window, the password unlocks it, and the full desktop and installer sheet come up. USB keyboard and mouse work. Slow with no graphics acceleration.
 - m27aot: the register-argument entry points of the arm64 libobjc and libswiftCore (`objc_release_x8`, `swift_retain_x19` ... 90 builds, 3,518 imports importcheck had to leave NULL) are now translated to the plain x86_64 function, and a rebuilt binary no longer imports them. Checked with small ObjC and Swift programs (translated output equals native under Rosetta) and two rebuilt 27.3 extensions; not booted yet.
 - Zero Tahoe userspace: a clean install with all 1,008 m27aot translations (launchd included) and no hand-made fixes boots to the desktop in QEMU (the test harness sends a key every 20 seconds to wake the display). A new pipeline step (`importcheck`) weakens imports and libraries the shipped x86 cache lacks. Open: the Dock draws no app icons, and `mds` crashes.

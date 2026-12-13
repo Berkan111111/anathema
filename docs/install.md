@@ -1,60 +1,42 @@
 # Install guide for testers
 
-This is how installing works today. It is for testers who are comfortable building things, not a polished installer. There is no one-click download yet.
+Use this guide to identify an image and decide what you can test. The [Dell report](hardware.md#tested-machines) covers password login and the installer agreement on an older image. A complete install and reboot on the current 27-only build still need verification.
 
-What to expect: in QEMU, the stick boots to a macOS 27.3 desktop and the installer has been run there. On real hardware, the one PC tried so far (see [docs/hardware.md](hardware.md)) got through the loader and then hit a kernel panic. Installing on a real PC has not been shown to work.
-
-## Requirements
-
-* **A Mac running macOS 27.3 (build 26C5056a).** The pipeline reads Apple's files from the Mac that runs it, so it must be exactly that build. The repository itself contains no Apple software.
-* **A Linux machine with QEMU/KVM** to run the pipeline's virtual machine steps.
-* **A USB stick** at least as big as the installed target image (the image is written 1:1), and a target PC with an internal disk of **64 GB or more**.
-* A PC with UEFI firmware. See [docs/hardware.md](hardware.md) for what has been tried.
+> [!WARNING]
+> Writing the USB image overwrites the entire USB device. Running the installer can then erase a second disk or partition. Back up first and disconnect drives you need to protect. The image [relaxes security checks](../ARCHITECTURE.md#security-limitations). Use a disposable test machine.
 
 ## Building the stick
 
-The pipeline is in [`tools/m27/r273/`](https://github.com/summythq/anathema/tree/m27-273/tools/m27/r273) on the `m27-273` branch. It is **not merged into `main` yet**, so check out that branch to follow along. Its README and `usb/README.md` are the full reference. In short:
+The [27.3 pipeline](../tools/m27/r273/pipeline/) lives on `main`. Identify your output by its producer and partition layout before using it.
 
-1. **Build the root.** From the 27.3 Mac, the pipeline builds the macOS 27.3 root (x86_64 code thinned from the install, Tahoe stand-ins where no x86_64 build exists, a patched dyld shared cache) and streams it to the Linux host.
-2. **Populate a blank target.** A blank APFS volume named `M27` is converted to a disk image, the root is unpacked onto it in a recovery VM, and a series of fix passes is applied (about 45 so far).
-3. **Run the install pipeline** (`pipeline/80-install.sh`) to produce the target disk image.
-4. **Add the installer app.** `fix-usb/build.sh` builds the installer app and scripts, and `build_stick.sh` applies them to an overlay of the target and produces `stick.img`: a GPT disk with an EFI partition holding the Anathema loader, kernel and kext collection, plus an APFS volume with the full root.
-5. **Write the stick.** `write_stick.sh stick.img /dev/sdX` refuses unless the device is a USB disk of the model and size you pass, is not mounted, and you type the device name to confirm. Check the device carefully: the command overwrites it.
+| Producer | Output | What it can test |
+| --- | --- | --- |
+| `cargo build` for `anathema-xboot` | UEFI executable | Loader compilation. No kernel or root filesystem is included. |
+| `anathema-setup` / `anathema-esp` | EFI partition or GPT image, depending on options | Media preparation. The desktop root is a separate input. |
+| [Pipeline step 70](../tools/m27/r273/pipeline/70-stick.sh) | `$WORK/stick/stick.img`, a FAT32 EFI image | QEMU with a separate APFS target disk. The loader's `boot-uuid` must match that volume. |
+| [USB packaging](../tools/m27/r273/usb/build_stick.sh) | `stick-out/stick.img` by default, a whole GPT disk | UEFI boot test with both the ESP and the APFS root on the same device. |
 
-The stick build, the installer's real (non-dry) run on real hardware, and the installer inside the recovery VM are listed as untested in the pipeline's own notes. Expect rough edges.
+**Check the inputs first.** The project targets macOS 27.3 (26C5056a) throughout. [Preflight](../tools/m27/r273/pipeline/00-preflight.sh) still checks for the older 25G342 KDK and [run.sh](../tools/m27/r273/pipeline/run.sh) still schedules a Tahoe extraction step. The original guest helper also uses 26.x. The reported 27-only desktop describes what ran in the target. A fresh checkout does not yet provide a single command that builds it entirely from 27-only inputs.
 
-## BIOS settings
-
-* **UEFI mode**, with **Secure Boot off** and **CSM (legacy boot) off**.
-* **SATA mode:** AHCI or RAID both work. Controllers left in RAID mode (PCI class 0x0104) are handled by a driver override built into the stick.
-* Boot from the stick using the firmware's boot menu.
+* **Mac pipeline.** The [pipeline notes](../tools/m27/r273/pipeline/README.md) describe the matching Mac, Rosetta cache, Xcode tools and Linux QEMU/KVM host. Step 80 populates the target in a helper VM.
+* **Linux pipeline.** The [portable scripts](m27-linux.md) can take the 27.3 installer as source. The default host path builds APFS and wraps the disk in steps 81 and 82 before step 70. The [installer core and runtime validation](../ARCHITECTURE.md#work-on-other-branches) are separate branch work.
+* **USB packaging.** The [USB flow](../tools/m27/r273/usb/README.md#flow) adds the installer app and marker to an overlay of a populated target. `make_stick.sh` assembles the whole disk. The USB device must fit the full raw image. The Linux [writer](../tools/m27/r273/usb/write_stick.sh) requires the expected model and size and asks you to confirm the device name. Verify all three before writing.
 
 ## Booting the stick
 
-Boot the PC from the stick. The loader starts the kernel, and on the stick the installer app comes up in the desktop session (the stick logs in automatically). Boot text appears first, and a cold boot can take several minutes.
+Use the firmware's UEFI boot menu to select the test device. The loader expects UEFI mode with Secure Boot off. Check the [storage notes](hardware.md#sata-ahci-and-raid-mode) before changing any firmware settings. The Dell result only covers specific Intel controllers.
 
-If you only want to test whether your PC boots, you can stop here and report the result. See [reporting](#when-it-fails).
+**For a boot test, stop at the login screen, desktop or installer agreement.** Record the last visible stage and whether the keyboard and mouse respond. You can file a report without selecting an installation target.
 
 ## The installer app
 
-The app lists candidate disks: physical disks of at least 64 GB, never the disk the stick is running from. Then:
+The [app](../tools/m27/r273/usb/app/M27Installer.m) and [copy script](../tools/m27/r273/usb/agent/install-to-disk.sh) check for an x86_64 27.3 system, build 26C5056a, root volume `M27` and the installer marker. The app asks for a target identifier and a second confirmation. The minimum target size is 64 GB.
 
-1. You pick a disk and **type its id** to confirm.
-2. A second alert asks for confirmation.
-3. The installer **erases the chosen target disk** (an APFS volume named `M27` on a new GPT), copies the system onto it, and copies the stick's EFI partition to the target's EFI partition with the boot volume UUID updated. A copy takes a long time (about 51 minutes in QEMU) and the app shows progress.
-4. When it finishes, restart without the stick.
+* **Whole disk** erases every partition and creates a new GPT, EFI partition and APFS container.
+* **Partition** erases the selected partition and **overwrites the EFI partition immediately before it**. This can replace another system's boot files even if its data partition survives.
 
-**Everything on the chosen disk is lost.** Back up first, and unplug disks you do not want to risk. The installer can also target a single partition (the partition is erased, and the EFI partition right before it becomes the target's), which lets the stick and the install share one disk. Target partitions should have a plain data partition type.
-
-The installer refuses to run unless it is on the stick (x86_64, macOS 27.3 build 26C5056a, root volume named `M27`, installer marker present).
+The script copies the running root and writes the loader with the destination volume UUID. A completed copy and a successful boot from the destination without the USB device are separate milestones. Record both.
 
 ## When it fails
 
-After a failed boot, the loader writes a report about that run to `\anathema\report.txt` on the stick's EFI partition, including the kernel's own log. It survives a warm reset. The installer logs to `/var/log/m27-install.log` on the stick.
-
-Attach `report.txt` to a report, with your CPU, board, GPU and storage mode:
-
-* `#hardware-support` on Discord, for help.
-* `#hardware-reports` on Discord, for a structured report (its button files a GitHub issue).
-
-See [reporting your hardware](hardware.md#reporting-your-hardware).
+The installer writes `/var/log/m27-install.log`. For a kernel panic, [enable boot reporting](boot-report.md) before the test, then restart the loader after a warm reset. A power-off can lose the previous log. Photograph hangs and [report your hardware](hardware.md#reporting-your-hardware) with the last visible message.

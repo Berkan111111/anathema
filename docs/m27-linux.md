@@ -1,9 +1,9 @@
 # Building the macOS 27.3 target and boot stick on Linux
 
-The m27 pipeline (`tools/m27/r273/pipeline`, see its `README.md`) reads the 27.3 system from a running Apple Silicon
-Mac on macOS 27.3. This page builds the same outputs on an x86_64 Linux host: the 27.3 system comes from Apple's own
-installer (`SharedSupport.dmg`) instead of the Mac. No Apple file is in this repository; every script runs against
-downloads you make yourself.
+The [portable pipeline](../tools/m27/r273/pipeline/) reads a 26C5056a installer on an x86_64 Linux host. Steps 81 and 82 can create a target disk without a guest. The EFI image built by step 70 still needs that disk.
+
+> [!WARNING]
+> The commands below document the original pipeline for maintainers. Its preflight and step 10 still require Tahoe inputs. They do not reproduce a build from 27-only inputs. The [separate installer branch](../ARCHITECTURE.md#work-on-other-branches) requires a runtime built with the macOS SDK after an SDK-free build stalled before login. See [the two QEMU runs](../PROGRESS.md#2026-12-13).
 
 What runs on Linux, and what still needs something else:
 
@@ -20,10 +20,6 @@ What runs on Linux, and what still needs something else:
 | 81 + 82 | `81-install-host.sh`, `82-disk-host.sh` | yes, **default**: replaces 60 and 80, no macOS guest (see "Host path") |
 | 60 / 80 | install | only with `INSTALL=guest`: needs a macOS guest that runs `guest/inst.sh` (see step 80) |
 | 90 | `90-boot.sh` | yes, with `DEB=local` |
-
-On an 8-core desktop with an NVMe disk, steps 05-70 take about 10 minutes (plus the downloads and the first cargo
-builds), step 80 5-30 minutes, step 90 3-12 minutes to the desktop. The outputs match the Mac pipeline's except
-for the few differences under Limits.
 
 ## Licenses
 
@@ -99,25 +95,18 @@ Then, in every shell: `export WORK=/data/m27` (the steps find `config.local.sh` 
 ./30-root-portable.sh       # $DEBDIR/pipe273.inst.img (27 GiB root) + overlay + signed     ~2 min
 ```
 
-Step 40 needs m27aot's runtime objects once, built without the macOS SDK (`tools/m27/aot/rt/sdkfree/README`):
+Step 40 reads runtime objects from `AOT_RT_OBJS` (default `$WORK/prebuilt/rt`). Use objects built with the macOS SDK. [40-aot-portable.sh](../tools/m27/r273/pipeline/40-aot-portable.sh) checks for the object files. The separate installer branch also verifies a runtime manifest.
 
 ```
-(cd ../../aot && CARGO_TARGET_DIR=$WORK/aot-target cargo build --release)
-bash ../../aot/rt/sdkfree/fetch-libcxx.sh $WORK/prebuilt/libcxx          # LLVM's libc++ headers (Finder needs them)
-M27AOT_LIBCXX_INC=$WORK/prebuilt/libcxx/v1 $WORK/aot-target/release/m27aot --build-rt $WORK/prebuilt/rt --sdkfree
-export M27AOT=$WORK/aot-target/release/m27aot
-```
-
-```
-./40-aot-portable.sh        # 8 arm64e -> x86_64 recompiles                                 ~2 min
+./40-aot-portable.sh        # recompile the paths in aot_targets.txt
 ./50-payload-portable.sh    # $WORK/payload.tar (6.7 GiB)                                   ~15 s
 ./60-target-portable.sh     # blank target qcow2 + the full install image                   ~15 s
 ACCEL_KEXT=/path/AnathemaAccel.kext ./70-stick-portable.sh   # $WORK/stick/stick.img        ~10 s
 ```
 
-The stick is not bootable yet: its `boot-uuid` is set after step 80.
+Steps 60 and 70 above show the guest workflow. That path sets `boot-uuid` after step 80. The default host path skips step 60 and runs 70 after 82.
 
-## Host path (default, no Mac, no macOS VM)
+## Host path (default, no guest VM for disk assembly)
 
 `./run.sh` on Linux runs `00-preflight, 05, 10, 20, 30, 40, 50, 81-install-host, 82-disk-host, 70-stick-portable, 90-boot`
 (`INSTALL=host`, the default; `INSTALL=guest` runs the old 60/80 way of section 4). `./run.sh 81` restarts at the install.

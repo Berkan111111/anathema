@@ -1,12 +1,14 @@
 # Anathema product plan (draft, 2026-12-10)
 
-Goal: anyone with a supported PC goes from "found anathema" to a booted macOS 27 desktop without building
+**Implementation note, December 13.** This draft records the options considered on December 10. Linux now has a [host-side APFS path](m27-linux.md), and the [installer core prototype](../ARCHITECTURE.md#work-on-other-branches) is on a separate branch. Use the [tester guide](install.md) for current prerequisites.
+
+The goal is that anyone with a supported PC goes from "found anathema" to a booted macOS 27 desktop without building
 anything, and gets updates from anathema afterwards. This covers everything around the OS itself.
 
 ## The decision everything hangs on: how a user gets the macOS bits
 
-Anathema cannot host macOS. Today a working stick only comes out of the r273 pipeline, which needs a Mac
-(Rosetta cache, `lipo`, `codesign`) and a Linux/KVM box. That leaves three options:
+Anathema cannot host macOS. The original r273 pipeline required a Mac
+(Rosetta cache, `lipo`, `codesign`) and a Linux/KVM box. The team considered three options.
 
 1. **Build on the user's machine.** The installer downloads Apple's own installer from Apple (license shown, the user
    types AGREE, as `10-tahoe.sh` does), then runs the pipeline steps locally. The pipeline has to become

@@ -1,22 +1,15 @@
 # m27 pipeline: macOS 27.3 x86_64 for QEMU, from the user's own Apple media
 
-One ordered set of scripts that builds the 27.3 x86_64 target disk and its boot stick from scratch. It replaces the
-hand-run fix images (about 45 passes applied to `target.qcow2` one at a time, see `../INSTALLER_INVENTORY.md`). No
-Apple binaries are in the repo: everything Apple comes from the user's Mac, the user's Tahoe installer and the KDKs,
-and is recompiled or patched locally.
+[run.sh](run.sh) assembles a target disk and a separate EFI image for QEMU. The [USB packaging step](../usb/README.md) creates a whole disk with both partitions. Both the EFI image and the whole disk can be named `stick.img`.
+
+> [!IMPORTANT]
+> The 27-only target and the build dependencies are at different stages. The [target list](aot_targets.txt) includes 1,008 programs, including `launchd`, and step 70 links 27.3 kexts. The scripts still check for legacy inputs in [preflight](00-preflight.sh), step 10 and the guest helper. The input list below documents those dependencies for maintainers. Do not introduce Tahoe binaries into new builds. See [current results](../../../../PROGRESS.md) and the [migration notes](../NO_TAHOE.md).
 
 ## Inputs
 
 - **This Mac:** Apple Silicon, macOS 27.3 (26C5056a) exactly, with Rosetta installed. The 27.3 system, its data
-  template and the Rosetta x86_64 dyld cache are the source of the root. The 8 arm64e-only desktop binaries are
-  recompiled from it. Needs Xcode (clang, ld, codesign, SDK), Rust >= 1.88 from rustup, not a distro package (cargo, `x86_64-unknown-uefi` target),
-  python3, zstd.
-- **Tahoe 26.7.3 (25G342) installer** (`TAHOE=`): `apple` (fetched from Apple's software update catalog by
-  `fetch_apple.py`, see below), `Install macOS Tahoe.app`, its `InstallAssistant.pkg`, the `SharedSupport.dmg`, or
-  Apple's https URL of the pkg (then only SharedSupport.dmg is fetched, 18.4 GB). It
-  supplies the 1,085 x86_64 stand-ins for executables 27 ships arm64e-only (launchd, loginwindow, logind, ...).
-  `manifests/*.sha256` list the exact paths and hashes. The extraction is checked against them, so any other
-  Tahoe build is refused.
+  template and the Rosetta x86_64 dyld cache are the source of the root. The recompiler processes the paths in `aot_targets.txt`. The Mac steps use Xcode (clang, ld, codesign, SDK), Rust from rustup with the `x86_64-unknown-uefi` target, python3 and zstd.
+- **Legacy extraction.** Step 10 still fills the old stand-in directories using the 25G342 manifests. The root builders skip stand-ins for the paths handled by step 40.
 - **KDKs** 26C5056a and 25G342 under `$KDK_DIR/k_<build>/kdk_files` (default `$WORK/kdk`) (`crates/anathema-media` fetches the pinned
   ones).
 - **m27aot** (`AOT_DIR`, default `tools/m27/aot` in this repo), the arm64e -> x86_64 recompiler with
@@ -37,16 +30,13 @@ runs by someone who has already read and accepted it. It needs only python3 and 
 Note: 26C5056a's license is Apple's *pre-release seed* agreement (confidential beta software), not the release
 SLA. Tahoe 25G342's is the normal macOS SLA.
 
-## Run
+## Step order
 
-```
-TAHOE="/Applications/Install macOS Tahoe.app" tools/m27/r273/pipeline/run.sh      # or ./run.sh 50 to restart at a step
-```
+The table below follows the Mac workflow. On [Linux](../../../../docs/m27-linux.md), the default `INSTALL=host` path inserts step 05, uses the portable scripts, and replaces 60/80 with 81/82 before building the EFI image in step 70. Step 90 boots the two disks together.
 
 Settings are in `config.sh`, and any of them can be overridden from the environment: `WORK` (host work dir, default
 `~/m27pipe`), `NAME` (image names on the QEMU host, default `pipe273`), `M27_USER` (login user, default
-`anathema`), `JOBS`. The login password is generated (`$WORK/credentials/password`) and never leaves the Mac. The
-target only gets its PBKDF2 hash and the autologin kcpassword.
+`anathema`), `JOBS`. The workflow stores the login password in `$WORK/credentials/password` and prints it when `run.sh` finishes. Keep build logs and autologin images private.
 
 | step | what | output |
 |---|---|---|
@@ -57,7 +47,7 @@ target only gets its PBKDF2 hash and the autologin kcpassword.
 | 40-aot | m27aot builds of every path in `aot_targets.txt` (Dock, Finder, SystemUIServer, WallpaperAgent + its 2 appexes, WindowManager, MenuBarAgent (+ its bundle resources), and the former Tahoe stand-ins converted so far, see `../NO_TAHOE.md`); `build_root.py` puts no stand-in at those paths. The builds get the same cache check (`$WORK/aot/importcheck.log`) | `$WORK/aot` |
 | 50-payload | `gen_cache.py` (12 dyld cache patches + 4 KiB re-sign), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
 | 60-target | blank APFS volume `M27` (fresh UUID) -> `$NAME.target.qcow2`; `debian/assemble_inst.sh` lays out the install image | `$WORK/target_uuid` |
-| 70-stick | xkernel (`kpatch_csvalid.py`), xkc.bin (kcbuild + `gen_kext_overrides.py` + AnathemaAccel + IONDRV timing patch), loader, xcp/xmark, xargs with the new boot-uuid | `$WORK/stick/stick.img` |
+| 70-stick | xkernel (`kpatch_csvalid.py`), xkc.bin (kcbuild + 27.3 KDK + AnathemaACPIPlatform + selected drivers), loader, xcp/xmark, xargs with the new boot-uuid | `$WORK/stick/stick.img` |
 | 80-install | install helper boots with the install image: untar root + overlays, then `apply.sh` (the folded fix passes) | populated `$NAME.target.qcow2` |
 | 90-boot | boots the new stick + target (snapshot=on), screenshots every 20 s | `$WORK/shots/$NAME-boot` |
 

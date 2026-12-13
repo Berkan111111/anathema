@@ -25,7 +25,9 @@ The Rust build reads `tools/kc-roots.txt`, so these stay at the top of `tools/`.
 - `kdk_xar_extract.py` / `kdk_pbzx.py` / `kdk_cpio_extract.py` — Extract `.xar`, `pbzx` and `cpio` payloads from Apple KDK packages.
 
 ## `m27/`: the macOS 27.3 build
-- `r273/pipeline/` — The ordered build pipeline, see its README. `r273/README.md` has the notes on the native-boot work and `r273/RELEASE-NOTES.md` the release notes.
+- [r273/pipeline/](m27/r273/pipeline/README.md) — Builds separate EFI and APFS images for QEMU. Check its legacy input dependencies before using the scripts.
+- [r273/usb/](m27/r273/usb/README.md) — Packages a full installer disk. See [image types](../docs/install.md#building-the-stick) before writing media.
+- [drivers/](m27/drivers/) — Hardware design notes and test checklists, including the [OptiPlex 9020](m27/drivers/OPTIPLEX-9020.md).
 - `aot/` — `m27aot`, the arm64e to x86_64 recompiler (its own Cargo workspace).
 - `kext/` — Our own kext sources and third-party driver patches.
 - `fixes/` — Patch scripts that the pipeline calls for individual binaries.

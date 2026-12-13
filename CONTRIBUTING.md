@@ -1,27 +1,36 @@
 # Contributing to Anathema
 
-Anathema boots macOS 27 on PCs with its own loader. Come say hi in the Discord first: https://discord.gg/ZSQxYC8RT7
+Anathema targets macOS 27.3 on x86_64 PCs. Join the [Discord](https://discord.gg/ZSQxYC8RT7) to coordinate tests.
 
 ## Ways to help
-- **Test on real hardware.** Read [docs/install.md](docs/install.md) and [docs/hardware.md](docs/hardware.md), then tell us your CPU, board, GPU and what happens. Ask for help in `#hardware-support` and file structured reports in `#hardware-reports` (attach `\anathema\report.txt` from the stick's EFI partition). Photos of the boot screen are gold.
+- **Test on real hardware.** Read [docs/install.md](docs/install.md) and [docs/hardware.md](docs/hardware.md), then tell us your CPU, board, GPU and what happens. Ask for help in `#hardware-support` and file structured reports in `#hardware-reports` with a reviewed [boot report](docs/boot-report.md) when available. Photos of the boot screen are gold.
 - **Pick something from [PROGRESS.md](PROGRESS.md).** Say in `dev-talk` which one you take so nobody doubles up.
 - **Report bugs.** Use `bug-reports` with the exact boot text and your hardware.
 - **Suggest ideas** in `ideas`.
 
 ## Working on the code
 - `crates/anathema-xboot` is the UEFI loader that starts the kernel. `tools/` has the scripts that build the kext collection, the root image and the test disks (see [tools/README.md](tools/README.md)).
-- Test in an emulator first (QEMU). See `tools/qemu/xrun_esp.sh`. A boot takes several minutes in the emulator, so run several at once.
+- Test in QEMU before requesting a hardware test. `tools/qemu/xrun_esp.sh` exercises the loader. A desktop test needs a root disk too. The shared Debian host has one QEMU slot. Check for an existing VM first and leave other contributors' runs alone.
+- Record the commit, build inputs, CPU count, boot arguments, last visible milestone and what you actually tested in [PROGRESS.md](PROGRESS.md). Label results from other branches. Include a regression test or a log line with a fix.
+- Use only macOS 27 inputs for new builds. See the [pipeline limitations](docs/install.md#building-the-stick) before reusing older scripts. Disclose changes to signature, entitlement, sandbox or quarantine checks in the commit and progress log.
 - Keep changes small and focused, one idea per pull request.
 - Commit messages: short and lowercase, for example `xboot: fix tsc ratio on zen`.
-- Please don't add Apple binaries or keys to the repo. The build tools fetch what they need.
+- Keep Apple binaries, keys, credentials and private paths out of commits and reports.
 
 ## Quick start
-The Rust toolchain is pinned in `rust-toolchain.toml`.
+The Rust toolchain is pinned in `rust-toolchain.toml`. On Windows, the [archive extraction test](crates/anathema-media/src/m27_apply.rs) creates a symbolic link. If `untar_puts_owner_and_mode_in_meta` fails with OS error 1314, run it in an environment with symlink support, such as a Windows development machine with Developer Mode enabled.
 
 Run host unit tests (no Apple binaries or QEMU needed):
 ```sh
 cargo test -p anathema-media
 cargo test -p anathema-kc
+cargo test -p anathema-xboot
+cargo test -p anathema-test
+cargo test -p anathema-setup --lib
+cargo check -p anathema-setup --bin anathema-setup --bin anathema-esp
+
+# m27aot has its own Cargo workspace
+cargo test --manifest-path tools/m27/aot/Cargo.toml
 ```
 
 Build the native UEFI loader:
@@ -30,12 +39,7 @@ rustup target add x86_64-unknown-uefi
 cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
 ```
 
-### Crates overview
-- `anathema-xboot` — UEFI bootloader for the macOS 27 Intel kernel.
-- `anathema-kc` — Links Intel kexts from a KDK into `xkc.bin` (Rust port of `tools/kcbuild.py`).
-- `anathema-media` — Parsers and unpackers (plist, zip, IM4P/DER, LZSS, device tree, KDK).
-- `anathema-setup` — Prepares KDKs, `xkc.bin`, and the `anathema-xboot` ESP (`anathema-esp` CLI and Windows GUI).
-- `anathema-test` — Automated test, setup, QEMU boot, and report runner.
+The [architecture guide](ARCHITECTURE.md#crates) maps the crates to build stages. [CI](.github/workflows/ci.yml) runs the root workspace checks above. Run the separate m27aot suite for recompiler changes.
 
 ## Branches
 Main is the trunk. Docs and PROGRESS.md can be committed straight to main.

@@ -1,6 +1,6 @@
 # m27 USB installer
 
-A bootable stick that installs macOS 27.3 (x86_64, anathema loader) onto a PC's internal disk.
+This directory packages an installed target as a USB installer. See the [tester guide](../../../../docs/install.md) for the two different `stick.img` files, destructive operations and the limits of the recorded boots.
 
 ## Design
 
@@ -10,9 +10,7 @@ container with one volume `M27` (the full root). `xargs.txt` carries `boot-uuid=
 
 When `/usr/local/m27/installer-mode` exists on the root, the LaunchDaemon `m27.installer` runs
 `m27-installer-agent.sh`: it waits for the autologin console user (anathema, uid 501) plus Finder/Dock, then
-starts `M27Installer.app` in that GUI session as root. The app lists candidate disks (physical, >= 64 GB, never the
-disk backing `/`), makes the user type the disk id, confirms in an alert, and runs
-`/bin/sh /usr/local/m27/install-to-disk.sh diskN`, which:
+starts `M27Installer.app` in that GUI session as root. The app lists eligible disks and partitions of at least 64 GB, asks for the exact identifier and confirms the erase in an alert. A whole-disk install excludes the disk backing `/`. Partition mode can use another partition on that same disk and overwrites the preceding EFI partition. The following sequence describes whole-disk mode in [install-to-disk.sh](agent/install-to-disk.sh).
 
 1. re-validates the target, `diskutil eraseDisk APFS M27 GPT`, resolves the new volume by device id, adds a VM-role
    volume to the new container (like the stick's)
@@ -30,6 +28,8 @@ Logs: `/var/log/m27-install.log`. The app creates `/var/run/m27-install-started`
 the agent only relaunches the app (once) if it died before the install began.
 
 ## Flow
+
+The original helper VM used 26.x recovery. This describes the packaging process for reference. Check [pipeline dependencies](../../../../docs/install.md#building-the-stick) before attempting a new build.
 
 1. pipeline install in the VM (`pipeline/80-install.sh`) produces the target disk image
 2. `fix-usb/build.sh` writes `fix-usb/out/fix-usb.img` (installer app, scripts, plist, marker; `pay/apply.sh`)
@@ -55,12 +55,6 @@ Both the app (`GateFailure`, called first in `applicationDidFinishLaunching`) an
 is shown flagged instead of hidden) and runs the script with `--dry-run`, which only prints commands.
 
 
-## Untested
+## Verification
 
-- the whole thing on real hardware, and the fix-usb pass inside the recovery VM
-- a real (non-dry) run of `install-to-disk.sh`: eraseDisk/APFS volume lookup via `diskutil list -plist`, the tar
-  copy of a live root (sealed/snapshot volumes, SIP flags, compressed files get expanded), ESP mount and format paths
-- the app running as root under `launchctl asuser` at the 27.3 autologin session, and the click-through UI
-- whether the target image from the pipeline has an ESP (`make_stick.sh --add-esp` otherwise), and whether the
-  loader accepts an upper-case `boot-uuid` as written by diskutil
-- `write_stick.sh` write path (only the refusals were exercised)
+The [Dell report](../../../../PROGRESS.md#2026-12-12) covers the agreement sheet on an older image. For a fresh test, report image creation, USB write and readback, installer launch, target copy and boot from the new disk separately. A dry run exercises no disk writes.

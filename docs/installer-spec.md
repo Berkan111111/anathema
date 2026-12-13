@@ -1,6 +1,8 @@
 # Anathema installer spec (draft, 2026-12-10)
 
-One behaviour, four front ends: Windows (C#, WinUI 3), macOS (Swift, SwiftUI), Linux (native GTK4/libadwaita),
+**Implementation note, December 13.** This is a design draft. The [prototype at 3278b2a](https://github.com/summythq/anathema/tree/3278b2a170e7afa8a0272833c212b701c7f0242b/crates/anathema-core) exposes both a Rust library and a CLI on a separate branch. Its CLI takes `--password-stdin` for `build` and `--out DIR` for `write-stick`. The builder checks the runtime manifest. See the [tester guide](install.md) for the tools in this checkout.
+
+The four proposed front ends are Windows (C#, WinUI 3), macOS (Swift, SwiftUI), Linux (native GTK4/libadwaita),
 and a cross-platform TUI (Rust, ratatui). Each front end is a thin shell over one core binary, `anathema-core`
 (Rust). The front ends never touch disks or Apple files directly: they run core subcommands and read the JSON
 progress events it prints. Each front end is written natively for its platform. Only the core is shared.
