@@ -25,6 +25,17 @@ export WORK AOT_DIR JOBS M27_USER TAHOE DEB DEBDIR NAME KDK_DIR INSTALL
 mkdir -p "$WORK"
 log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+
+# Step 50 reuses the payload directory. Never carry a diagnostic daemon into an ordinary build.
+stage_bootlog() {
+	local dir=$1 bin=$WORK/prebuilt/anathema-bootlog
+	rm -f "$dir/anathema-bootlog" "$dir/com.anathema.bootlog.plist"
+	[ "${M27_BOOTLOG:-0}" = 1 ] || return 0
+	[ -s "$bin" ] && file "$bin" | grep -q 'Mach-O 64-bit executable x86_64' ||
+		die "M27_BOOTLOG=1 needs an Intel macOS executable at $bin"
+	cp "$bin" "$dir/anathema-bootlog"
+	cp "$P/guest/com.anathema.bootlog.plist" "$dir/"
+}
 # Step 70 can also run directly, without run.sh's preflight.
 require_target_kdk() {
 	local kernel=$KDK273/Kernels/kernel
