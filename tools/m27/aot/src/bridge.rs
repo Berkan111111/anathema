@@ -157,6 +157,18 @@ const CSIGS: &[(&str, &str)] = &[
     ("TCCAccessCheckAuditToken", "B^vK^v"),
     ("TCCAccessPreflightWithAuditToken", "i^vK^v"),
     ("TCCCreateIndirectObjectIdentityFromAuditToken", "^vK"),
+    // found by find_byvalue.py (x86 callee reads a by-value aggregate from [rbp+0x10]; argument shapes read from the
+    // x86 code and, for the proc_* pair, the arm64 libsystem_kernel: x0/x1 point at the two tokens, w2 is the signal
+    // or the result pointer). launchd calls the proc_* pair.
+    ("proc_signal_delegate", "iKKi"),
+    ("proc_terminate_delegate", "iKK^v"),
+    ("CAColorMatrixConcat", "MMM"),
+    ("tcc_credential_create_for_process_with_audit_token", "^vK"),
+    ("MSVBundleIDForAuditToken", "^vK"),
+    ("CP_GetPathForAuditToken", "^vK"),
+    ("CPCopyBundleIdentifierAndTeamFromAuditToken", "B^v^vK"),
+    ("TCCAccessResetForBundleIdWithAuditToken", "B^v^vK"),
+    ("IOHIDAccessCheckAuditToken", "BiK"),
     // libsystem_sandbox: these take the audit token (32 bytes) BY VALUE as their last argument and read its pid and
     // pidversion words from the x86_64 stack copy; on arm64 it is a pointer in the next register. Through the generic
     // bridge the callee read stack garbage (sandbox_check_network faulted in launchd once a NIC existed). Argument
@@ -942,6 +954,10 @@ mod va_tests {
             let sig = csig(n).unwrap_or_else(|| panic!("{n} has no signature"));
             assert_eq!(sig, pre, "{n}");
         }
+        let k = "{audit_token_t=[8I]}";
+        assert_eq!(csig("proc_signal_delegate").unwrap(), format!("i{k}{k}i"));
+        assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
+        assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
         let c = emit(&[(0, "_sandbox_check_by_audit_token".into())]).1;
         assert!(c.contains("aot_call_csig_va(c, (u64)t_0, &cs_0, 3)"), "{c}");
     }
