@@ -53,6 +53,27 @@ fn sanitizes_identifiers() {
 }
 
 #[test]
+fn warm_reset_keeps_the_trial_display_and_only_diagnostic_args() {
+    use anathema_xboot::boot_data::{init_boot_args, set_boot_args_video};
+    use anathema_xboot::report::{boot_context, previous_context, HDR_CONTEXT, HDR_TRAMPS};
+
+    let args = "-v cpus=1 anfb=5 boot-uuid=12345678-9abc-def0-1234-56789abcdef0 private=secret";
+    let mut ba = init_boot_args(args, 0, 0, 0, 0, 0, 0);
+    assert!(set_boot_args_video(&mut ba, 0x1_2345_0000, 2048, 1920, 1080, true));
+    let mut header = vec![0; HDR_TRAMPS as usize];
+    let saved = boot_context(&ba, true, false);
+    header[HDR_CONTEXT..HDR_CONTEXT + saved.len()].copy_from_slice(&saved);
+
+    let note = previous_context(&header).unwrap();
+    assert!(note.contains("1920x1080 stride 2048 at 0x123450000"), "{note}");
+    assert!(note.contains("xargs-try: yes") && note.contains("xkc-try: no"), "{note}");
+    assert!(note.contains("cpus=1") && note.contains("anfb=5"), "{note}");
+    assert!(!note.contains("secret") && !note.contains("12345678"));
+    assert!(previous_context(&header[..HDR_CONTEXT + saved.len() - 1]).is_none());
+    assert!(previous_context(&vec![0; HDR_TRAMPS as usize]).is_none());
+}
+
+#[test]
 fn finds_symbols_in_a_symtab() {
     // mach-o header (ncmds=1) + LC_SYMTAB + 2 nlist_64 + strings
     let mut k = vec![0u8; 32 + 24];
