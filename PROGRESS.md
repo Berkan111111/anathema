@@ -36,7 +36,6 @@ Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not worki
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
-<<<<<<< HEAD
 ### 2026-12-13
 
 - The Mac and Linux shell pipelines now check only KDK 26C5056a for the target. A synthetic tree passed without a second kit and failed as expected for a missing or empty kernel and a missing extensions directory. Step 10 still expects the older installer. No boot test.
@@ -45,12 +44,11 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 - QEMU, one CPU, `full5` (hub #593–594, [build notes](https://github.com/summythq/anathema/blob/2460b14d6d2d32d1f767585e772bda568e7f1ffb/PROGRESS.md)). The Dock drew icons and WindowManager ran. System Settings stayed alive but its window was absent from the capture. The later `full6` bridge changes still need a boot test.
 - QEMU, `full4` ([driver investigation](https://github.com/summythq/anathema/blob/05e10424b56005ad8664b04f101681c031f9402e/docs/handoff/drivers.md), hub #588). Two and four vCPUs failed to reach the desktop. With four, all CPUs started before recompiled `launchd` crashed. The cause is still open.
 - Linux installer experiment (hub #580, #592). Boot 7 reached the desktop with a Mac-built runtime. Boot 8 with the SDK-free runtime stalled before login. The [installer branch](https://github.com/summythq/anathema/tree/3278b2a170e7afa8a0272833c212b701c7f0242b/crates/anathema-core) now requires a runtime manifest.
-=======
+
 - 2026-12-12 no-tahoe: the translated 27.3 launchd now runs as pid 1 and about 150 processes come up with all translations (WindowServer, loginwindow, logd, configd), and the login window appears. Fixed six m27aot bugs on the way: va_list and variadic bridges, comm page reads, sandbox_check, mach_vm_map int packing, GOT tracking at branch targets, lazy-load linkedit. Plus an xboot patch for the inlined lockdown-mode wait. Not at the desktop yet with the full set (securityd needs the 26C5056a cache exports checked). Main keeps the 20 verified builds, the full list is on agent/no-tahoe.
 - 2026-12-13 no-tahoe: full5, a clean pipeline run on current main (all 1,008 m27aot builds with the bool-return zero-extension, afscexpand dropped, `/usr` allowlist), has 0 Tahoe stand-ins and boots in QEMU (one CPU) to the full desktop with the Dock icons now drawn, no panic and no dyld error. The only translator fault on serial is the known `init_featureflags` signal 6. Also fixed publish-order races in the m27aot runtime's lazy function-pointer caches (`aot_msgsend`, `call_va`) with release/acquire, found while reading code for the SMP hang (ccb18a4).
 
 - 2026-12-13 no-tahoe: found a whole class of m27aot bridge bugs: an x86 callee that takes an audit_token_t (32 bytes) or another large struct by value reads it from the stack, arm64 passes a pointer, so the generic bridge fed it garbage. Fixed as typed calls: `sandbox_check_network` (launchd segfault once a NIC exists), `TCCAccessCheckAuditToken` (mds crash loop), `proc_signal_delegate`/`proc_terminate_delegate`, the SkyLight transaction setters (WindowManager), `CAColorMatrixConcat` and a dozen audit-token siblings (db2422f, 3617d1d, 8072306, 9d77d5b). `tools/m27/aot/find_byvalue.py` scans every import of the 1,008 targets for more (230 candidates in `byvalue_candidates.tsv`, none further boot-critical). Baseline aot set full6 (all 1,008 at 8072306) plus a 7-binary overlay at 9d77d5b are on debian under `baseline/`. Not booted yet.
->>>>>>> origin/agent/no-tahoe
 
 ### 2026-12-12
 
