@@ -151,6 +151,12 @@ const CSIGS: &[(&str, &str)] = &[
     ("audit_token_to_egid", "IK"), ("audit_token_to_ruid", "IK"), ("audit_token_to_rgid", "IK"),
     ("audit_token_to_pid", "iK"), ("audit_token_to_asid", "iK"), ("audit_token_to_pidversion", "iK"),
     ("SecTaskCreateWithAuditToken", "^v^vK"),
+    // TCC.framework (27.3 x86 TCC): (service, options, token) as the x86 callee sees it, the token again a stack copy
+    // read from [rbp+0x10], on arm64 a pointer in x1 that the generic bridge handed over as the options dictionary
+    // (mds crashed in TCCAccessCheckAuditToken+0x66 calling CFDictionaryGetValue on it).
+    ("TCCAccessCheckAuditToken", "B^vK^v"),
+    ("TCCAccessPreflightWithAuditToken", "i^vK^v"),
+    ("TCCCreateIndirectObjectIdentityFromAuditToken", "^vK"),
     // libsystem_sandbox: these take the audit token (32 bytes) BY VALUE as their last argument and read its pid and
     // pidversion words from the x86_64 stack copy; on arm64 it is a pointer in the next register. Through the generic
     // bridge the callee read stack garbage (sandbox_check_network faulted in launchd once a NIC existed). Argument
@@ -931,6 +937,10 @@ mod va_tests {
                          ("message_filter_string", "i^v^vi^v"), ("message_filter_integer", "i^v^viI")] {
             let sig = csig(&format!("sandbox_check_{n}")).unwrap_or_else(|| panic!("{n} has no signature"));
             assert!(sig.starts_with(pre) && sig.ends_with("{audit_token_t=[8I]}"), "{n}: {sig}");
+        }
+        for (n, pre) in [("TCCAccessCheckAuditToken", "B^v{audit_token_t=[8I]}^v"), ("TCCAccessPreflightWithAuditToken", "i^v{audit_token_t=[8I]}^v")] {
+            let sig = csig(n).unwrap_or_else(|| panic!("{n} has no signature"));
+            assert_eq!(sig, pre, "{n}");
         }
         let c = emit(&[(0, "_sandbox_check_by_audit_token".into())]).1;
         assert!(c.contains("aot_call_csig_va(c, (u64)t_0, &cs_0, 3)"), "{c}");
