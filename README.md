@@ -107,4 +107,4 @@ See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY.md). Stela 
 </p>
 
 
-| rift was here
+wow you see that huge jump ^^^? thats all cuz of r/hackintosh!! wow!!
