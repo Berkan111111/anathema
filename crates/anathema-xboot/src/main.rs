@@ -699,6 +699,30 @@ mod uefi_app {
         com1("anathema-xboot: early markers installed\n");
     }
 
+    // Optional local 128x128 grayscale boot graphic. GOP does the drawing,
+    // including on displays with no directly accessible linear framebuffer.
+    fn show_boot_graphic(mask: &[u8]) -> bool {
+        use uefi::proto::console::gop::{BltOp, BltPixel, BltRegion, GraphicsOutput};
+        const SIDE: usize = 128;
+        if mask.len() != SIDE * SIDE || mask.iter().all(|&v| v == 0) {
+            return false;
+        }
+        let Ok(handle) = boot::get_handle_for_protocol::<GraphicsOutput>() else { return false };
+        let params = boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
+        let Ok(mut gop) = (unsafe {
+            boot::open_protocol::<GraphicsOutput>(params, boot::OpenProtocolAttributes::GetProtocol)
+        }) else { return false };
+        let (w, h) = gop.current_mode_info().resolution();
+        if w < SIDE || h < SIDE { return false; }
+        let pixels: Vec<_> = mask.iter().map(|&v| BltPixel::new(v, v, v)).collect();
+        gop.blt(BltOp::VideoFill {
+            color: BltPixel::new(0, 0, 0), dest: (0, 0), dims: (w, h),
+        }).is_ok() && gop.blt(BltOp::BufferToVideo {
+            buffer: &pixels, src: BltRegion::Full,
+            dest: ((w - SIDE) / 2, (h - SIDE) / 2), dims: (SIDE, SIDE),
+        }).is_ok()
+    }
+
     unsafe fn paint_band(row: u64, color: u32) {
         if FB_BASE == 0 {
             return;
@@ -2016,6 +2040,16 @@ mod uefi_app {
             let _ = fs.write(cstr16!("\\anathema\\boot-try.log"), blog.as_bytes());
         }
         println!("leaving boot services (pausing 4 s)");
+        if !args.split_whitespace().any(|arg| arg == "-v") {
+            if let Ok(mask) = fs.read(cstr16!("\\anathema\\xlogo.raw")) {
+                if show_boot_graphic(&mask) {
+                    // Suppress only drawing markers. Keep the kernel's Video
+                    // description and serial diagnostics intact.
+                    unsafe { FB_BASE = 0; }
+                    com1("anathema-xboot: custom boot graphic displayed\n");
+                }
+            }
+        }
         boot::stall(4_000_000);
         com1("anathema-xboot: exiting boot services\n");
 
