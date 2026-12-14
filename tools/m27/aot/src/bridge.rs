@@ -167,6 +167,15 @@ const CSIGS: &[(&str, &str)] = &[
     ("NodeCreateSemanticNodeQuery", "^v^v^v^v^v^v{NodeClientContext=^v^v^v}"),
 ];
 
+/// Private variadic Objective-C methods, missing from the SDK-generated variadic_db::OBJC_VARIADIC, in its
+/// layout (selector, fixed args after self/_cmd, 1-based format arg or 0, format kind: 1 C string, 2 NSString).
+/// Without an entry the generic bridge passes the arm64 stack slots of the variadic part in the wrong places.
+pub const OBJC_VARIADIC_PRIVATE: &[(&str, u8, u8, u8)] = &[
+    // LoggingSupport's OSLogTermDumper -format: (a C printf format); `log stream` and `log show` print their
+    // header through it and crashed in strlen on the first %-*s width
+    ("format:", 1, 1, 1),
+];
+
 /// Variadic C functions with a typed fixed part: name, fixed arg count, signature. The signature lists the
 /// fixed arguments, then the variadic slots as 8-byte integers (as many as the callee may read, at most the
 /// registers left): arm64 passes the variadic part on the stack, x86_64 in the next registers.
@@ -434,6 +443,7 @@ const NARROW_RET: &[(&str, char)] = &[
     ("_mthid_isPathCollection", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 setne al
     ("_mthid_pathIsTouching", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
     ("_mthid_pathWasRejected", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("_os_feature_enabled_impl", 'B'), // airportd, log, identityservicesd and ~93 more (identityservicesd deadlocked on a stale-true feature: dispatch_sync on its own queue); x86 setle al, rax upper = a pointer from an earlier call
     ("_os_trace_basesystem_storage_available", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("_os_trace_kic_mode", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("_os_trace_personas_in_oslog_enabled", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
