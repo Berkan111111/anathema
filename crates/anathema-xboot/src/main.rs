@@ -22,9 +22,10 @@ mod uefi_app {
         xsdt_block_len, xsdt_with_tables,
     };
     use anathema_xboot::boot_data::{
-        align_up, build_fake_system_table, finalize_boot_args_mmap, init_boot_args, pages,
+        align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
-        without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS, DEFAULT_ARGS,
+        with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS,
+        DEFAULT_ARGS,
     };
     use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, display_pci_path, usb_map_node};
     use anathema_xboot::usbmap;
@@ -37,7 +38,7 @@ mod uefi_app {
     use anathema_xboot::report::{
         after_call_tramp, checkpoint_site, checkpoint_tramp, prologue_len, reset_tramp, sanitize, tail_lines, CHECKPOINTS, HDR_COUNTS, HDR_HOOKED,
         HDR_RING, HDR_SEQ, HDR_TRAMPS, HDR_WATCHDOG_DEADLINE, HDR_WATCHDOG_MSG, MAX_CHECKPOINTS, RESET_HOOKS, RING_LEN,
-        watchdog, WATCHDOG_MSG,
+        boot_context, previous_context, HDR_CONTEXT, watchdog, WATCHDOG_MSG,
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
@@ -973,21 +974,24 @@ mod uefi_app {
     }
 
     /// The shareable report about the previous run, sanitized.
-    fn build_report(prev: &PrevRun, cp_status: &[&str], extra_names: &[String], reset_names: &[String], args: &str, fb_note: &str) -> String {
+    fn build_report(prev: &PrevRun, cp_status: &[&str], extra_names: &[String], reset_names: &[String]) -> String {
         let mut r = String::new();
         let rd32 = |o: u64| u32::from_le_bytes(prev.hdr[o as usize..o as usize + 4].try_into().unwrap());
         let _ = writeln!(r, "# Anathema boot report");
         let _ = writeln!(r, "Written by anathema-xboot {} at the start after the run it describes.", env!("CARGO_PKG_VERSION"));
         let _ = writeln!(r, "Network hardware addresses and unique IDs are replaced, lines naming device numbers are dropped.\n");
-        let _ = writeln!(r, "## Machine");
+        let _ = writeln!(r, "## Machine (observed at report time)");
         let _ = writeln!(r, "cpu: {}", cpu_summary());
         let _ = writeln!(r, "firmware: {} revision {:#x}, UEFI {}", uefi::system::firmware_vendor(), uefi::system::firmware_revision(), uefi::system::uefi_revision());
         if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
             let pages: u64 = mm.entries().filter(|e| matches!(e.ty.0, 1..=7)).map(|e| e.page_count).sum();
             let _ = writeln!(r, "memory: {} MiB usable", pages * 4096 >> 20);
         }
-        let _ = writeln!(r, "{}", fb_note);
-        let _ = writeln!(r, "boot args: {}\n", args);
+        let _ = writeln!(r, "\n## Previous boot settings");
+        match previous_context(&prev.hdr) {
+            Some(note) => { let _ = writeln!(r, "{note}\n"); }
+            None => r.push_str("Unavailable in the saved log header.\n\n"),
+        }
 
         let _ = writeln!(r, "## How the previous run ended");
         let hook = prev.hdr[16] as usize;
@@ -1191,7 +1195,8 @@ mod uefi_app {
         if !try_note.is_empty() {
             println!("{}", try_note.trim_end());
         }
-        let test_boot = kc_try.is_some() || args_try.is_some();
+        let (trial_args, trial_kc) = (args_try.is_some(), kc_try.is_some());
+        let test_boot = trial_args || trial_kc;
         let args: String = match args_try.map(Ok).unwrap_or_else(|| fs.read(cstr16!("\\anathema\\xargs.txt"))) {
             Ok(d) => String::from_utf8_lossy(&d).trim().into(),
             Err(_) => String::from(DEFAULT_ARGS),
@@ -1204,6 +1209,14 @@ mod uefi_app {
         } else {
             args
         };
+        // the kernel can't see the hypervisor bit (xmark's cpuid cave clears it), so it would keep its bare-metal
+        // 0.5 s lock and TLB-shootdown timeouts in a VM and panic whenever the host holds up a vcpu that long
+        #[allow(unused_unsafe)]
+        let hypervisor = unsafe { core::arch::x86_64::__cpuid(1) }.ecx & (1 << 31) != 0;
+        let args = with_vm_lock_timeout(&args, hypervisor);
+        if hypervisor {
+            println!("hypervisor: kernel lock and tlb shootdown timeouts at the kernel's own vm value (slto_us)");
+        }
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
@@ -1783,7 +1796,8 @@ mod uefi_app {
                 let info = gop.current_mode_info();
                 let (w, hgt) = info.resolution();
                 let stride = info.stride();
-                let fb = gop.frame_buffer().as_mut_ptr() as u64;
+                let blt_only = info.pixel_format() == uefi::proto::console::gop::PixelFormat::BltOnly;
+                let fb = gop_framebuffer_base(blt_only, || gop.frame_buffer().as_mut_ptr() as u64);
                 if set_boot_args_video(
                     &mut ba,
                     fb,
@@ -1807,6 +1821,9 @@ mod uefi_app {
                         stride,
                         fb
                     );
+                } else if blt_only {
+                    fb_note = alloc::format!("framebuffer: {}x{} BltOnly, no direct framebuffer for kernel", w, hgt);
+                    println!("{}", fb_note);
                 } else {
                     println!("framebuffer missing, not passed ({:#x})", fb);
                     fb_note = alloc::format!(
@@ -1927,10 +1944,13 @@ mod uefi_app {
             }
         }
         hw.push_str(poweroff_note);
+        let context = boot_context(&ba, trial_args, trial_kc);
         if let Some(p) = prev.as_ref() {
-            let report = build_report(p, &cp_status, &extra_names, &reset_names, &args, &fb_note);
-            let _ = fs.write(cstr16!("\\anathema\\report.txt"), report.as_bytes());
-            println!("report about the previous run: \\anathema\\report.txt ({} bytes)", report.len());
+            let report = build_report(p, &cp_status, &extra_names, &reset_names);
+            match fs.write(cstr16!("\\anathema\\report.txt"), report.as_bytes()) {
+                Ok(()) => println!("report about the previous run: \\anathema\\report.txt ({} bytes)", report.len()),
+                Err(e) => println!("could not save \\anathema\\report.txt: {:?}", e),
+            }
         }
         // take the usb controllers from the firmware's smm legacy support, like OpenCore's ReleaseUsbOwnership
         if fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
@@ -2168,6 +2188,7 @@ mod uefi_app {
             unsafe {
                 let r32 = |pa: u64| core::ptr::read_volatile(pa as *const u32);
                 core::ptr::write_bytes(LOG_AREA_PA as *mut u8, 0, LOG_AREA_LEN as usize);
+                core::ptr::copy_nonoverlapping(context.as_ptr(), (LOG_AREA_PA as *mut u8).add(HDR_CONTEXT), context.len());
                 core::ptr::copy_nonoverlapping(LOG_AREA_MAGIC.as_ptr(), LOG_AREA_PA as *mut u8, 8);
                 // never (u64::MAX) unless armed: the trampoline only compares
                 let deadline = match watchdog_secs {

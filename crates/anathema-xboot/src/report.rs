@@ -145,6 +145,63 @@ pub const HDR_WATCHDOG_DEADLINE: u64 = 0x40; // u64: tsc value after which the w
 pub const HDR_WATCHDOG_MSG: u64 = 0x48; // the panic text, NUL-terminated, below HDR_RING
 pub const WATCHDOG_MSG: &[u8] = b"anathema watchdog: \\anathema\\xwatchdog ran out\0";
 
+// The stable boot that writes report.txt may have different GOP settings and no trial files.
+// Keep a versioned record in the gap after the checkpoint flags, without moving any hooks.
+pub const HDR_CONTEXT: usize = 0x700;
+const CONTEXT_LEN: usize = 48;
+const CONTEXT_MAGIC: &[u8; 8] = b"ANXBOOT1";
+const CONTEXT_ARGS: [&str; 3] = ["cpus", "anfb", "serial"];
+const _: () = assert!(HDR_HOOKED as usize + MAX_CHECKPOINTS <= HDR_CONTEXT);
+const _: () = assert!(HDR_CONTEXT + CONTEXT_LEN <= HDR_TRAMPS as usize);
+
+/// Snapshot boot_args.Video and selected numeric options. The raw command line can contain private IDs.
+pub fn boot_context(ba: &[u8], args_try: bool, kc_try: bool) -> [u8; CONTEXT_LEN] {
+    let mut out = [0; CONTEXT_LEN];
+    if ba.len() < 1248 {
+        return out;
+    }
+    out[..8].copy_from_slice(CONTEXT_MAGIC);
+    out[8] = args_try as u8;
+    out[9] = kc_try as u8;
+    out[12..24].copy_from_slice(&ba[1196..1208]); // row bytes, width, height
+    out[24..32].copy_from_slice(&ba[1240..1248]); // 64-bit video base
+    let line = ba[8..1032].split(|&b| b == 0).next().unwrap_or_default();
+    for token in line.split(u8::is_ascii_whitespace) {
+        let Ok(token) = core::str::from_utf8(token) else { continue };
+        let Some((key, value)) = token.split_once('=') else { continue };
+        let Some(i) = CONTEXT_ARGS.iter().position(|&k| k == key) else { continue };
+        if let Ok(n) = value.parse::<u32>() {
+            out[10] |= 1 << i;
+            out[32 + i * 4..36 + i * 4].copy_from_slice(&n.to_le_bytes());
+        }
+    }
+    out
+}
+
+pub fn previous_context(header: &[u8]) -> Option<String> {
+    use core::fmt::Write;
+    let data = header.get(HDR_CONTEXT..HDR_CONTEXT + CONTEXT_LEN)?;
+    if !data.starts_with(CONTEXT_MAGIC) {
+        return None;
+    }
+    let num = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
+    let base = u64::from_le_bytes(data[24..32].try_into().unwrap());
+    let yes = |b| if b == 1 { "yes" } else { "no" };
+    let mut note = alloc::format!("xargs-try: {}, xkc-try: {}\n", yes(data[8]), yes(data[9]));
+    if base == 0 {
+        note.push_str("framebuffer: none passed to kernel\n");
+    } else {
+        let _ = writeln!(note, "framebuffer: {}x{} stride {} at {base:#x}", num(16), num(20), num(12) / 4);
+    }
+    note.push_str("boot args (selected):");
+    for (i, key) in CONTEXT_ARGS.iter().enumerate() {
+        if data[10] & (1 << i) != 0 {
+            let _ = write!(note, " {key}={}", num(32 + i * 4));
+        }
+    }
+    Some(note)
+}
+
 /// Length of the whole instructions at a function start that can run elsewhere unchanged (or with a fixed-up call),
 /// covering at least 5 bytes for a `jmp rel32`. None if anything else (rip-relative data access, branches) comes first.
 pub fn prologue_len(code: &[u8]) -> Option<usize> {

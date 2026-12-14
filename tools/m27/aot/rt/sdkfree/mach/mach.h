@@ -25,5 +25,8 @@ kern_return_t vm_deallocate(mach_port_t, vm_address_t, vm_size_t);
 kern_return_t thread_suspend(mach_port_t);
 kern_return_t thread_resume(mach_port_t);
 kern_return_t thread_get_state(mach_port_t, thread_state_flavor_t, thread_state_t, mach_msg_type_number_t *);
+kern_return_t task_threads(mach_port_t, thread_act_array_t *, mach_msg_type_number_t *);
+kern_return_t mach_port_deallocate(mach_port_t, mach_port_t);
+kern_return_t vm_deallocate(mach_port_t, vm_address_t, vm_size_t);
 kern_return_t vm_read_overwrite(mach_port_t, vm_address_t, vm_size_t, vm_address_t, vm_size_t *);
 #endif

@@ -11,13 +11,66 @@ One failed boot is usually enough.
    You can switch the PC off after that.
 4. Attach `report.txt` to your issue.
 
-A hang without a panic does not restart the PC, and switching it off clears the RAM, so there is no report for it.
+A hang without a panic does not restart the PC, and switching it off clears the RAM used for this report.
+For hangs after userspace starts, a diagnostic build can also [save snapshots on the boot USB](#persistent-single-stick-logs).
 Take a photo of the screen instead (with `-v`, and without `serial=` on a PC that has no COM1 port, or the screen
 stops at `kdp_core zlib memory`).
 
+## Persistent single-stick logs
+
+This experimental 27.3 option starts at launchd. It cannot capture a freeze before the daemon starts.
+Keep using the ESP's `xreport` and loader logs for early failures. No second drive is needed.
+
+### Build the diagnostic image
+
+1. Put the Intel macOS executable from the CI artifact `intel-bootlog` at
+   `$WORK/prebuilt/anathema-bootlog`. CI builds it from `crates/anathema-bootlog` and signs it ad hoc.
+2. Export `M27_BOOTLOG=1` in the build shell before step 50 of the r273 pipeline. Rebuild the payload
+   and target so the root contains the daemon. Both the host and guest apply paths install it.
+3. Keep that variable exported for `usb/make_stick.sh` (also used by `usb/build_stick.sh`).
+   Only the newly generated whole-disk image grows, to the next MiB boundary plus 65 MiB.
+   Check the final file size against the stick. The new partition holds 64 MiB, with room after it for the backup GPT.
+   The standalone ESP and the separate beta1 Windows image builder do not add this partition.
+
+Leave the variable unset for ordinary builds. Existing sticks, including older diagnostic layouts, are not upgraded
+in place. The USB installer excludes the logger and its LaunchDaemon when copying the root to a target.
+
+### Recover before booting the diagnostic stick again
+
+After a freeze, return to the host OS first. Another diagnostic boot can overwrite both saves.
+The reader opens the source read-only. Use a **new output filename** for each export. On Windows, get
+`anathema-bootlog.exe` from the `windows-bootlog` artifact. In an elevated PowerShell window, identify
+the USB by its size and model and substitute its number for `N`.
+
+    Get-Disk | Where-Object BusType -eq USB | Select-Object Number,FriendlyName,Size
+    .\anathema-bootlog.exe recover-disk \\.\PhysicalDriveN > bootlog.txt
+
+For a captured whole-disk image or a copy of just the diagnostic partition, use the corresponding command
+from the repository root on any host with Rust.
+
+    cargo run --quiet -p anathema-bootlog -- recover-disk stick-after-test.img > bootlog.txt
+    cargo run --quiet -p anathema-bootlog -- recover partition.img > bootlog.txt
+
+The exported text is **private**. Kernel and system logs can contain identifiers, process names and paths.
+Review and redact it before sharing. The daemon never uploads the log.
+
+### What survives
+
+The daemon looks for a single APFS physical store backing the running root on an external USB disk.
+It requires a unique 64 MiB sibling of GPT type `6E766C6F-672D-616E-6174-68656D613031` and both
+`ANATHEMA-BOOTLOG-V1` markers. Missing disk metadata or markers stop writes.
+Every 15 seconds it attempts a snapshot of up to 512 KiB of recent kernel and unified logs, failed launchd
+jobs, uptime and busy processes. A missing source is reported in the snapshot. Console-only output may be absent.
+
+The two 32 MiB slots alternate. Each starts with a reserved 4 KiB marker. The next 4 KiB and the last 4 KiB
+hold matching little-endian sequence, byte count and CRC32 fields. The daemon syncs the body before writing
+the final stamp and syncs again afterwards. Recovery selects the highest complete sequence with a valid checksum.
+An interrupted write can lose the newest sample. Flash or controller failures can still damage both slots.
+
 ## What the report contains
 
-- CPU model, family and x2APIC state, firmware vendor and revision, RAM size, framebuffer, boot args.
+- CPU model, family and x2APIC state, firmware vendor and revision, and RAM size observed when writing the report.
+- **Previous boot settings** come from the saved RAM header. They include the framebuffer address, resolution and stride passed to the kernel, whether the loader selected trial arguments or a trial kext collection, and decimal `cpus`, `anfb` and `serial` options when present. An older header shows these settings as unavailable. The loader never substitutes the next boot's settings.
 - How the run ended: which reset hook ran (a panic exit) or none (the machine reset itself, often a triple fault).
 - About 110 checkpoints: the kernel's boot path from `i386_init` into IOKit (the direct callees of the early boot
   functions, listed with `tools/callgraph.py`) plus the trap, interrupt and machine-check entries. For each: reached
@@ -50,6 +103,32 @@ Put the candidate next to the stable files as `\anathema\xkc-try.bin` and/or `\a
 start renames each to `xkc-tried.bin` / `xargs-tried.txt` before the kernel runs and boots with it, so whatever
 happens, the start after that is back on `xkc.bin` and `xargs.txt`. That boot's `boot.log` is also kept as
 `boot-try.log`. If a try file cannot be renamed (ESP full, read-only), the loader boots the stable files and leaves it.
+
+For a black screen after a trial, compare the previous boot settings in `report.txt` with the local `boot-try.log`.
+The framebuffer entry describes the firmware handoff. It cannot tell you whether a graphics driver later lit the display.
+If the `framebuffer:` line in `boot.log` or `boot-try.log` says `BltOnly`, the active firmware mode offers no
+direct framebuffer. The loader skips the video handoff, so early kernel text may be invisible even with `-v`.
+A `BltOnly` entry in the list of available modes alone does not mean that mode was active.
+Keep the full boot logs private because they can include the volume UUID and other command-line values.
+If the loader says it could not save `report.txt`, an existing file may be stale.
+
+## Compare saved boots offline
+
+Copy the logs to your computer. From the repository root, run this with Python 3 and the paths to your copies.
+
+```sh
+python3 tools/boot_compare.py boot.log boot-try.log --report report.txt
+```
+
+On Windows you can use `py -3` in place of `python3`. The first log is your reference. After a trial and a
+stable restart, that is usually the newer `boot.log`. The second log describes the trial. Omit `--report report.txt`
+if you only have the loader logs. The tool reads local files and prints a comparison without the raw command lines.
+
+Check `xargs-try` and `xkc-try` to see which trial files the loader actually used. The comparison includes
+`cpus`, `anfb`, `serial`, verbose mode and the framebuffer. The optional report must come from the restart
+immediately after the trial. The tool withholds the last checkpoint if the saved settings disagree, are missing,
+or the trial log is incomplete or says logging was disabled. Matching settings can recur on different boots.
+A checkpoint records entry into a function and cannot establish the cause of a failure.
 
 ## For debugging: `\anathema\xstop`
 
