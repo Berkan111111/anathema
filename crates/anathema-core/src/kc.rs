@@ -35,8 +35,7 @@ const UNDEFER: [&str; 4] = [
     "com.apple.iokit.IOHIDEventDriverSafeBoot",
 ];
 /// Overrides whose entitlement check import is renamed; all from the 27.3 KDK.
-const OVERRIDES: [&str; 7] = [
-    "com.apple.filesystems.lifs",
+const OVERRIDES: [&str; 6] = [
     "com.apple.iokit.CoreAnalyticsFamily",
     "com.apple.iokit.IOHIDFamily",
     "com.apple.iokit.IOGraphicsFamily",
