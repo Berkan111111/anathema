@@ -182,6 +182,7 @@ fn images(dir: &Path, mut old: Tree, new: Tree, keep: bool) -> Result<()> {
         case_sensitive: false,
         role: 0,
         gpt: false,
+        time: Some(crate::build::TEST_TIME_NS),
     };
     let mut sums = Vec::new();
     for (name, t) in [("old", &old), ("new", &new)] {

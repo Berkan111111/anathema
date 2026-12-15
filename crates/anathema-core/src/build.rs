@@ -257,6 +257,7 @@ pub fn run(a: &Args) -> Result<()> {
             case_sensitive: false,
             role: 0,
             gpt: false,
+            time: deterministic.then_some(TEST_TIME_NS),
         };
         let part = apfs.with_extension("img.part");
         let r = apfs_tree_write::write(&t, &part, &opts)?;

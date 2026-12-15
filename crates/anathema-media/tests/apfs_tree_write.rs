@@ -61,7 +61,7 @@ fn write_then_read_back() {
     let uuid = apfs_tree_write::parse_uuid("117AD55B-698C-4DC9-BD99-2B66D567A99E").unwrap();
     for gpt in [false, true] {
         let img = tmp(if gpt { "gpt.img" } else { "raw.img" });
-        let o = Opts { size: Some(64 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, gpt };
+        let o = Opts { size: Some(64 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, gpt, time: None };
         apfs_tree_write::write(&tree, &img, &o).unwrap();
         let c = if gpt { open_image(&img).unwrap() } else { Container::open(Box::new(FileAt::open(&img).unwrap())).unwrap() };
         let vols = c.volumes().unwrap();

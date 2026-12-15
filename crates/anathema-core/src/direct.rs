@@ -244,3 +244,370 @@ pub fn describe(t: &ATree) -> BTreeMap<String, (String, usize)> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anathema_media::m27::{blob_name, Store};
+    use sha2::{Digest, Sha256};
+
+    const T_IN: u64 = 1_700_000_000_123_456_789;
+    const T_BUILD: u64 = 1_796_594_400_000_000_000;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("anathema-direct-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn fat() -> Vec<u8> {
+        let mut v = vec![0u8; 0x3000];
+        let w = |v: &mut Vec<u8>, at: usize, x: u32| v[at..at + 4].copy_from_slice(&x.to_be_bytes());
+        w(&mut v, 0, 0xCAFE_BABE);
+        w(&mut v, 4, 2);
+        for (i, (cpu, off)) in [(0x0100_0007u32, 0x1000u32), (0x0100_000C, 0x2000)].into_iter().enumerate() {
+            let at = 8 + 20 * i;
+            w(&mut v, at, cpu);
+            w(&mut v, at + 8, off);
+            w(&mut v, at + 12, 16);
+            w(&mut v, at + 16, 12);
+        }
+        v[0x1000..0x1010].copy_from_slice(b"x86_64 slice!!!!");
+        v[0x2000..0x2010].copy_from_slice(b"arm64 slice.....");
+        v
+    }
+
+    const PLIST: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>x</string><key>_PanicOnCrash</key><true/></dict></plist>\n";
+    const ADMIN: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>name</key><array><string>admin</string></array></dict></plist>\n";
+
+    /// (path, type, mode, uid, gid, content or link target). Names a Windows host refuses, NFD, a path far past
+    /// 260 characters, hard links, symlinks (relative and absolute), a fat file, an arm64-only file, skipped folders.
+    fn system_rows() -> Vec<(String, char, u32, u32, u32, Vec<u8>)> {
+        let d = |p: &str| (p.to_string(), 'd', 0o755, 0, 0, vec![]);
+        let f = |p: &str, b: &[u8]| (p.to_string(), 'f', 0o644, 0, 0, b.to_vec());
+        let l = |p: &str, t: &str| (p.to_string(), 'l', 0o755, 0, 0, t.as_bytes().to_vec());
+        let mut v = vec![
+            f("/.file", b""),
+            d("/System"),
+            d("/System/Library"),
+            d("/System/Library/Templates"),
+            d("/System/Library/Templates/Data"),
+            d("/System/Library/Templates/Data/Library"),
+            d("/System/Library/Templates/Data/Library/Preferences"),
+            d("/System/Library/Templates/Data/private"),
+            d("/System/Library/Templates/Data/private/etc"),
+            d("/System/Library/Templates/Data/private/var"),
+            d("/System/Library/Templates/Data/private/var/db"),
+            d("/System/Library/Templates/Data/private/var/db/dslocal"),
+            d("/System/Library/Templates/Data/private/var/db/dslocal/nodes"),
+            d("/System/Library/Templates/Data/private/var/db/dslocal/nodes/Default"),
+            d("/System/Library/Templates/Data/private/var/db/dslocal/nodes/Default/groups"),
+            f("/System/Library/Templates/Data/private/var/db/dslocal/nodes/Default/groups/admin.plist", ADMIN),
+            d("/System/Library/Templates/Data/private/var/db/dslocal/nodes/Default/users"),
+            d("/System/Library/LaunchDaemons"),
+            f("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist", PLIST),
+            f("/System/Library/LaunchDaemons/com.apple.thing.plist", PLIST),
+            l("/System/Library/LaunchDaemons/com.apple.alias.plist", "/System/Library/LaunchDaemons/com.apple.thing.plist"),
+            d("/System/Library/CoreServices"),
+            d("/System/Library/CoreServices/MenuBarAgent.app"),
+            f("/System/Library/CoreServices/MenuBarAgent.app/Info.plist", PLIST),
+            d("/System/Library/Fonts"),
+            f("/System/Library/Fonts/\u{30d2}\u{30e9}\u{30ad}\u{3099}\u{30ce}\u{89d2}.ttc", b"nfd"),
+            f("/System/Library/Fonts/\u{30d2}\u{30e9}\u{30ae}\u{30ce}.ttc", b"nfc"),
+            d("/System/Library/Kernels"),
+            f("/System/Library/Kernels/kernel", b"skipped"),
+            d("/System/Volumes"),
+            d("/System/Volumes/Data"),
+            d("/bin"),
+            f("/bin/ls", b"ls"),
+            d("/usr"),
+            d("/usr/bin"),
+            f("/usr/bin/fat", &fat()),
+            f("/usr/bin/armonly", &[0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0, 0, 1, 0, 0, 0, 0]),
+            f("/usr/bin/plain", b"plain"),
+            ("/usr/bin/plainlink".to_string(), 'h', 0o644, 0, 0, b"/usr/bin/plain".to_vec()),
+            d("/usr/libexec"),
+            f("/usr/libexec/init_featureflags", b"featureflags"),
+            d("/usr/share"),
+            f("/usr/share/ttk::button.ntcl", b"colon"),
+            f("/usr/share/hash.", b"trailing dot"),
+            f("/usr/share/name ", b"trailing space"),
+            f("/usr/share/CON", b"reserved"),
+            f("/usr/share/a<b>c|d?e*f\"g", b"forbidden"),
+            // only one of Case/case: the volume is case-insensitive (the writer refuses both, as APFS would)
+            f("/usr/share/Case", b"upper"),
+            l("/var", "private/var"),
+            l("/etc", "private/etc"),
+            l("/tmp", "private/tmp"),
+            l("/System/Library/up", "../../usr/bin/plain"),
+        ];
+        let mut deep = String::from("/usr/share/deep");
+        v.push(d(&deep));
+        for i in 0..14 {
+            deep = format!("{deep}/{}", format!("level{i:02}-").repeat(3));
+            v.push(d(&deep));
+        }
+        v.push(f(&format!("{deep}/far.txt"), b"far away"));
+        v
+    }
+
+    fn rosetta_rows() -> Vec<(String, char, u32, u32, u32, Vec<u8>)> {
+        vec![
+            ("/System".into(), 'd', 0o755, 0, 0, vec![]),
+            ("/System/Library".into(), 'd', 0o755, 0, 0, vec![]),
+            ("/System/Library/dyld".into(), 'd', 0o755, 0, 0, vec![]),
+            ("/System/Library/dyld/dyld_shared_cache_x86_64".into(), 'f', 0o755, 0, 0, b"stock cache".to_vec()),
+            ("/System/Library/dyld/aot_shared_cache.0".into(), 'f', 0o755, 0, 0, b"aot".to_vec()),
+            ("/System/Library/Rosetta".into(), 'f', 0o755, 0, 80, b"rosetta only".to_vec()),
+        ]
+    }
+
+    /// Writes a part the way `m27-extract` does, in either store.
+    fn write_part(inputs: &Path, part: &str, rows: &[(String, char, u32, u32, u32, Vec<u8>)], store: Store) {
+        let dir = inputs.join(part);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut tsv = String::from("path\ttype\tmode\tuid\tgid\tflags\tsize\tsha256\ttarget\txattrs\tmtime\tblob\n");
+        let mut blobs: HashMap<String, String> = HashMap::new();
+        for (p, t, mode, uid, gid, data) in rows {
+            let rel = p.trim_start_matches('/');
+            let (size, target, blob) = match t {
+                'f' => {
+                    let blob = match store {
+                        Store::Tree => {
+                            let host = dir.join(rel);
+                            std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+                            std::fs::write(&host, data).unwrap();
+                            std::fs::File::options().write(true).open(&host).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(T_IN)).unwrap();
+                            String::new()
+                        }
+                        Store::Blobs => {
+                            let b = blob_name(blobs.len() as u64);
+                            let host = dir.join(&b);
+                            std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+                            std::fs::write(&host, data).unwrap();
+                            b
+                        }
+                    };
+                    blobs.insert(p.clone(), blob.clone());
+                    (data.len(), String::new(), blob)
+                }
+                'h' => {
+                    let first = String::from_utf8(data.clone()).unwrap();
+                    if store == Store::Tree {
+                        std::fs::hard_link(dir.join(first.trim_start_matches('/')), dir.join(rel)).unwrap();
+                    }
+                    (0, first.clone(), blobs[&first].clone())
+                }
+                'l' => {
+                    let t = String::from_utf8(data.clone()).unwrap();
+                    #[cfg(unix)]
+                    if store == Store::Tree {
+                        std::os::unix::fs::symlink(&t, dir.join(rel)).unwrap();
+                    }
+                    (0, t, String::new())
+                }
+                _ => {
+                    if store == Store::Tree {
+                        std::fs::create_dir_all(dir.join(rel)).unwrap();
+                    }
+                    (0, String::new(), String::new())
+                }
+            };
+            let sha = if *t == 'f' { format!("{:x}", Sha256::digest(data)) } else { String::new() };
+            tsv += &format!("{p}\t{t}\t{mode:o}\t{uid}\t{gid}\t0\t{size}\t{sha}\t{target}\t\t{T_IN}\t{blob}\n");
+        }
+        std::fs::write(inputs.join(format!("{part}.tsv")), tsv).unwrap();
+    }
+
+    fn inputs(dir: &Path, store: Store) -> (PathBuf, PathBuf) {
+        let inp = dir.join("inputs");
+        write_part(&inp, "system", &system_rows(), store);
+        write_part(&inp, "cryptex-rosetta", &rosetta_rows(), store);
+        let aot = dir.join("aot");
+        std::fs::create_dir_all(&aot).unwrap();
+        std::fs::write(aot.join("list.tsv"), "usr/bin/armonly\tusr_bin_armonly.x86\n").unwrap();
+        std::fs::write(aot.join("usr_bin_armonly.x86"), b"x86 build").unwrap();
+        (inp, aot)
+    }
+
+    fn payload(dir: &Path, aot: &Path) -> PathBuf {
+        let p = dir.join("payload");
+        let w = |rel: &str, b: &[u8]| {
+            let f = p.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b).unwrap();
+        };
+        w("creds/user", b"anathema\n");
+        w("creds/shd.b64", b"YWJj");
+        w("cache/System/Library/dyld/dyld_shared_cache_x86_64", b"patched cache");
+        w("aot/list.tsv", &std::fs::read(aot.join("list.tsv")).unwrap());
+        w("aot/usr_bin_armonly.x86", b"x86 build");
+        w("Index.plist", b"bplist00");
+        p
+    }
+
+    fn fixed() -> Fixed {
+        Fixed { uuid: Some("A1B2C3D4-0000-4000-8000-000000000001".into()), now: Some(1_796_594_400.0) }
+    }
+
+    fn content(t: &ATree, i: usize) -> Vec<u8> {
+        let ino = &t.inodes[i];
+        match &ino.data {
+            AData::Path(p) => std::fs::read(p).unwrap(),
+            AData::Slice(p, off) => std::fs::read(p).unwrap()[*off as usize..(*off + ino.size) as usize].to_vec(),
+            AData::Bytes(b) => b.clone(),
+            AData::None => vec![],
+        }
+    }
+
+    fn opts() -> anathema_media::apfs_tree_write::Opts {
+        anathema_media::apfs_tree_write::Opts { size: None, vol_uuid: [1; 16], nx_uuid: [2; 16], volname: "M27".into(), case_sensitive: false, role: 0, gpt: false, time: Some(T_BUILD) }
+    }
+
+    /// Every name in an image with kind, owner, mode, link target or content, read back with the APFS reader.
+    fn read_image(img: &Path) -> BTreeMap<String, String> {
+        let c = anathema_media::apfs::open_image(img).unwrap();
+        let v = c.open_volume(0).unwrap();
+        let mut out = BTreeMap::new();
+        let mut stack = vec![(String::new(), 2u64)];
+        while let Some((dir, id)) = stack.pop() {
+            for e in v.list_dir(id).unwrap() {
+                let p = format!("{dir}/{}", e.name);
+                let i = v.inode(e.id).unwrap();
+                let what = if i.is_dir() {
+                    stack.push((p.clone(), e.id));
+                    "d".to_string()
+                } else if i.is_symlink() {
+                    format!("l {}", v.readlink(&i).unwrap())
+                } else {
+                    format!("f {} n{}", String::from_utf8_lossy(&v.read_file(&i).unwrap()), i.nlink)
+                };
+                out.insert(p, format!("{what} {}:{} {:o}", i.uid, i.gid, i.mode & 0o7777));
+            }
+        }
+        out
+    }
+
+    /// The direct tree is the host tree's: names, owners, modes, links, contents, hard links, inode order and the
+    /// container size; with the build's times taken over, the two volumes are the same bytes.
+    #[cfg(unix)]
+    #[test]
+    fn direct_matches_the_host_tree() {
+        let d = tmp("cmp");
+        let (old_dir, new_dir) = (d.join("old"), d.join("new"));
+        let (inp_t, aot_t) = inputs(&old_dir, Store::Tree);
+        let (inp_b, aot_b) = inputs(&new_dir, Store::Blobs);
+        // the host path, as build.rs runs it
+        let tree = old_dir.join("tree");
+        let base = old_dir.join("base.jsonl");
+        crate::root::assemble(&inp_t, &aot_t, &tree, &base).unwrap();
+        let pay_t = payload(&old_dir, &aot_t);
+        let mut t = Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base).unwrap());
+        t.open_up().unwrap();
+        let t = anathema_rootapply::apply(t, &pay_t, None, true, &fixed()).unwrap();
+        let applied = old_dir.join("apply.jsonl");
+        t.write_manifest(&applied).unwrap();
+        let manifest = [std::fs::read_to_string(&base).unwrap(), std::fs::read_to_string(&applied).unwrap()].concat();
+        let (mut old, _) = anathema_media::apfs_tree::load(&tree, &anathema_media::apfs_tree::parse_manifest(&manifest).unwrap()).unwrap();
+        let old_bytes = crate::build::dir_bytes(&tree).unwrap();
+        // the direct path, from a blob store
+        let pay_b = payload(&new_dir, &aot_b);
+        let (new, new_bytes) = build(&inp_b, &aot_b, &pay_b, &fixed(), T_BUILD).unwrap();
+
+        let (a, b) = (describe(&old), describe(&new));
+        let names = |m: &BTreeMap<String, (String, usize)>| m.iter().map(|(k, v)| format!("{k} {}", v.0)).collect::<Vec<_>>();
+        assert_eq!(names(&a), names(&b));
+        assert_eq!(old.inodes.len(), new.inodes.len());
+        for (k, (_, i)) in &a {
+            assert_eq!(*i, b[k].1, "inode order at {k}");
+            if matches!(old.inodes[*i].kind, Kind::File) {
+                assert_eq!(content(&old, *i), content(&new, *i), "content of {k}");
+            }
+        }
+        assert_eq!(old_bytes, new_bytes);
+        // installer times come through; everything the build made has the build's time
+        let at = |p: &str| &new.inodes[b[p].1];
+        assert_eq!(at("/usr/bin/plain").mtime, T_IN);
+        assert_eq!(old.inodes[a["/usr/bin/plain"].1].mtime, T_IN);
+        assert_eq!(at("/usr/bin/fat").mtime, T_BUILD);
+        assert_eq!(at("/usr/bin").mtime, T_BUILD);
+        // the awkward cases are all there
+        assert!(b["/usr/bin/plainlink"].0.ends_with("= /usr/bin/plain"));
+        assert!(b["/usr/bin/fat"].0.starts_with("f 16 "));
+        assert!(!b.contains_key("/System/Library/Kernels/kernel"));
+        assert!(b["/usr/bin/armonly"].0.starts_with("f 9 "));
+        assert!(b.contains_key("/usr/share/ttk::button.ntcl") && b.contains_key("/usr/share/hash.") && b.contains_key("/usr/share/CON"));
+        assert!(b.keys().any(|k| k.len() > 300));
+        assert!(b.contains_key("/System/Library/Rosetta") && !b.contains_key("/System/Library/dyld/aot_shared_cache.0"));
+
+        // byte for byte, once the host tree's build-time stamps are the build's
+        for (o, n) in old.inodes.iter_mut().zip(&new.inodes) {
+            (o.mtime, o.ctime, o.btime, o.atime) = (n.mtime, n.ctime, n.btime, n.atime);
+        }
+        for (i, (o, n)) in old.inodes.iter().zip(&new.inodes).enumerate() {
+            let strip = |x: &Ino| {
+                let mut y = x.clone();
+                y.data = AData::None;
+                format!("{y:?}")
+            };
+            assert_eq!(strip(o), strip(n), "inode #{i}");
+        }
+        let ents = |t: &ATree| t.ents.iter().map(|e| format!("{} {} {}", e.parent, e.name, e.ino)).collect::<Vec<_>>();
+        assert_eq!(ents(&old), ents(&new));
+        let (ia, ib) = (d.join("old.img"), d.join("new.img"));
+        anathema_media::apfs_tree_write::write(&old, &ia, &opts()).unwrap();
+        anathema_media::apfs_tree_write::write(&new, &ib, &opts()).unwrap();
+        assert!(std::fs::read(&ia).unwrap() == std::fs::read(&ib).unwrap(), "the volumes differ");
+        let back = read_image(&ib);
+        assert!(back["/usr/bin/plain"].starts_with("f plain n2"));
+        assert_eq!(back["/usr/bin/fat"], "f x86_64 slice!!!! n1 0:0 644");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The direct path alone, as a Windows host runs it: nothing but blobs on the host, and the image holds every
+    /// name the host could not.
+    #[test]
+    fn direct_from_blobs_reads_back() {
+        let d = tmp("blobs");
+        let (inp, aot) = inputs(&d, Store::Blobs);
+        let pay = payload(&d, &aot);
+        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD).unwrap();
+        let img = d.join("v.img");
+        anathema_media::apfs_tree_write::write(&t, &img, &opts()).unwrap();
+        let back = read_image(&img);
+        let want = |p: &str, s: &str| assert!(back.get(p).is_some_and(|v| v.starts_with(s)), "{p}: {:?}", back.get(p));
+        want("/usr/share/ttk::button.ntcl", "f colon");
+        want("/usr/share/hash.", "f trailing dot");
+        want("/usr/share/name ", "f trailing space");
+        want("/usr/share/CON", "f reserved");
+        want("/usr/share/a<b>c|d?e*f\"g", "f forbidden");
+        want("/usr/share/Case", "f upper");
+        want("/System/Library/Fonts/\u{30d2}\u{30e9}\u{30ad}\u{3099}\u{30ce}\u{89d2}.ttc", "f nfd");
+        want("/System/Library/Fonts/\u{30d2}\u{30e9}\u{30ae}\u{30ce}.ttc", "f nfc");
+        want("/var", "l private/var");
+        want("/System/Library/up", "l ../../usr/bin/plain");
+        want("/usr/bin/plainlink", "f plain n2");
+        want("/usr/bin/fat", "f x86_64 slice!!!!");
+        want("/usr/bin/armonly", "f x86 build");
+        want("/usr/libexec/init_featureflags", "f #!/bin/sh");
+        want("/usr/libexec/init_featureflags.real", "f featureflags");
+        want("/System/Library/dyld/dyld_shared_cache_x86_64", "f patched cache");
+        want("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off", "f ");
+        want("/private/var/db/dslocal/nodes/Default/users/anathema.plist", "f ");
+        assert!(back.keys().any(|k| k.ends_with("/far.txt") && k.len() > 300));
+        // nothing named by Apple was written on the host: only the blobs and our own files
+        let mut stack = vec![inp.clone()];
+        while let Some(x) = stack.pop() {
+            for e in std::fs::read_dir(&x).unwrap() {
+                let e = e.unwrap();
+                let n = e.file_name().to_string_lossy().into_owned();
+                assert!(n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)), "{n}");
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(e.path());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

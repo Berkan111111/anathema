@@ -678,6 +678,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 case_sensitive: a.opt("case-sensitive").is_some_and(|v| v == "1"),
                 role,
                 gpt: !a.opt("container-only").is_some_and(|v| v == "1"),
+                time: None,
             };
             let r = apfs_tree_write::write(&tree, Path::new(outp), &opts)?;
             eprintln!("{} files, {} dirs, {} symlinks, {} other; {:.2} GB data ({:.2} GB sparse); {} of {} blocks used; {:.1}s",
