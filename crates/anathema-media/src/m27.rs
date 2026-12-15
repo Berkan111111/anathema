@@ -147,7 +147,83 @@ pub struct TreeReport {
     pub verified: u64,
 }
 
-const META_HEADER: &str = "path\ttype\tmode\tuid\tgid\tflags\tsize\tsha256\ttarget\txattrs\n";
+const META_HEADER: &str = "path\ttype\tmode\tuid\tgid\tflags\tsize\tsha256\ttarget\txattrs\tmtime\tblob\n";
+
+/// Where extracted file contents go. `Tree` writes every entry under its own name (symlinks, modes and hard links
+/// where the host has them). `Blobs` writes only file contents, one numbered file per inode under `b/`, and leaves
+/// names, links, modes, owners and times to the TSV: no Apple file name, symlink or mode ever has to exist on the
+/// host, which is what a Windows build needs (names with `:` or a trailing dot, 17,000 symlinks, paths past 260).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Store {
+    #[default]
+    Tree,
+    Blobs,
+}
+
+/// The blob column's file for blob number `n` (4096 per folder).
+pub fn blob_name(n: u64) -> String {
+    format!("b/{:03x}/{n:06x}", n >> 12)
+}
+
+struct Sink {
+    store: Store,
+    root: PathBuf,
+    next: u64,
+}
+
+impl Sink {
+    fn new(store: Store, root: &Path) -> Self {
+        Sink { store, root: root.to_path_buf(), next: 0 }
+    }
+
+    /// Where the content of a new file for `rel` goes: (host path, blob column).
+    fn file(&mut self, rel: &str) -> Result<(PathBuf, String)> {
+        match self.store {
+            Store::Tree => {
+                let p = self.root.join(rel);
+                if let Some(d) = p.parent() {
+                    std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+                }
+                if p.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+                    let _ = std::fs::remove_file(&p);
+                }
+                Ok((p, String::new()))
+            }
+            Store::Blobs => {
+                let n = self.next;
+                self.next += 1;
+                let b = blob_name(n);
+                let p = self.root.join(&b);
+                if n & 0xfff == 0 {
+                    let d = p.parent().expect("blob folder");
+                    std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+                }
+                Ok((p, b))
+            }
+        }
+    }
+
+    fn tree(&self) -> bool {
+        self.store == Store::Tree
+    }
+}
+
+fn ns(t: Option<std::time::SystemTime>) -> Option<u64> {
+    t.map(|t| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0))
+}
+
+/// The host file holding the content of `rel` (no leading slash) in an extracted part, whichever store wrote it.
+pub fn content_of(part_dir: &Path, tsv: &Path, rel: &str) -> Option<PathBuf> {
+    let named = part_dir.join(rel);
+    if named.is_file() {
+        return Some(named);
+    }
+    let want = format!("/{rel}");
+    let text = std::fs::read_to_string(tsv).ok()?;
+    let row: Vec<&str> = text.lines().find(|l| l.split('\t').next() == Some(want.as_str()))?.split('\t').collect();
+    let blob = row.get(11).filter(|b| !b.is_empty())?;
+    Some(part_dir.join(blob))
+}
 
 fn esc(s: &str) -> String {
     s.replace('\n', "\\n").replace('\t', "\\t")
@@ -155,8 +231,9 @@ fn esc(s: &str) -> String {
 
 /// One row of the meta TSV (without the trailing newline).
 #[allow(clippy::too_many_arguments)]
-fn meta_row(path: &str, ty: char, mode: u16, uid: u32, gid: u32, flags: u32, size: u64, sha: &str, target: &str, xattrs: &[String]) -> String {
-    format!("{}\t{ty}\t{:o}\t{uid}\t{gid}\t{flags:x}\t{size}\t{sha}\t{}\t{}", esc(path), mode & 0o7777, esc(target), esc(&xattrs.join(",")))
+fn meta_row(path: &str, ty: char, mode: u16, uid: u32, gid: u32, flags: u32, size: u64, sha: &str, target: &str, xattrs: &[String], mtime: Option<u64>, blob: &str) -> String {
+    let mtime = mtime.map(|t| t.to_string()).unwrap_or_default();
+    format!("{}\t{ty}\t{:o}\t{uid}\t{gid}\t{flags:x}\t{size}\t{sha}\t{}\t{}\t{mtime}\t{blob}", esc(path), mode & 0o7777, esc(target), esc(&xattrs.join(",")))
 }
 
 struct Tee<W: Write> {
@@ -189,13 +266,15 @@ fn set_mode(p: &Path, mode: u16) {
     let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode((mode & 0o7777) as u32));
 }
 
-/// Writes the whole volume under `out` and one meta row per entry to `meta`.
-pub fn write_tree(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going: bool) -> Result<TreeReport> {
+/// Writes the whole volume under `out` (as `store` says) and one meta row per entry to `meta`.
+pub fn write_tree(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going: bool, store: Store) -> Result<TreeReport> {
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     meta.write_all(META_HEADER.as_bytes())?;
+    let mut sink = Sink::new(store, out);
     let mut rep = TreeReport::default();
     let mut dirs: Vec<(PathBuf, u16, usize)> = Vec::new();
-    let mut links: HashMap<u64, String> = HashMap::new();
+    // inode -> (first name, its blob)
+    let mut links: HashMap<u64, (String, String)> = HashMap::new();
     let mut stack = vec![(String::new(), 2u64)];
     let mut last = std::time::Instant::now();
     while let Some((dir, id)) = stack.pop() {
@@ -203,32 +282,42 @@ pub fn write_tree(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going
             let rel = format!("{dir}/{}", d.name);
             let dest = out.join(rel.trim_start_matches('/'));
             let i = v.inode(d.id).with_context(|| format!("inode of {rel}"))?;
+            let mt = Some(i.mtime);
             if i.is_dir() {
-                std::fs::create_dir(&dest).with_context(|| format!("creating {}", dest.display()))?;
+                if sink.tree() {
+                    std::fs::create_dir(&dest).with_context(|| format!("creating {}", dest.display()))?;
+                    dirs.push((dest, i.mode, rel.matches('/').count()));
+                }
                 rep.dirs += 1;
-                dirs.push((dest, i.mode, rel.matches('/').count()));
-                writeln!(meta, "{}", meta_row(&rel, 'd', i.mode, i.uid, i.gid, i.bsd_flags, 0, "", "", &xattr_list(v, &i)))?;
+                writeln!(meta, "{}", meta_row(&rel, 'd', i.mode, i.uid, i.gid, i.bsd_flags, 0, "", "", &xattr_list(v, &i), mt, ""))?;
                 stack.push((rel, d.id));
             } else if i.is_symlink() {
                 let target = v.readlink(&i).with_context(|| format!("reading link {rel}"))?;
                 #[cfg(unix)]
-                std::os::unix::fs::symlink(&target, &dest).with_context(|| format!("creating link {}", dest.display()))?;
+                if sink.tree() {
+                    std::os::unix::fs::symlink(&target, &dest).with_context(|| format!("creating link {}", dest.display()))?;
+                }
                 rep.symlinks += 1;
-                writeln!(meta, "{}", meta_row(&rel, 'l', i.mode, i.uid, i.gid, i.bsd_flags, 0, "", &target, &xattr_list(v, &i)))?;
+                writeln!(meta, "{}", meta_row(&rel, 'l', i.mode, i.uid, i.gid, i.bsd_flags, 0, "", &target, &xattr_list(v, &i), mt, ""))?;
             } else if i.is_file() {
                 if i.nlink > 1 {
-                    if let Some(first) = links.get(&d.id) {
-                        let src = out.join(first.trim_start_matches('/'));
-                        if std::fs::hard_link(&src, &dest).is_err() {
-                            std::fs::copy(&src, &dest).with_context(|| format!("copying {} to {}", src.display(), dest.display()))?;
+                    if let Some((first, blob)) = links.get(&d.id) {
+                        if sink.tree() {
+                            let src = out.join(first.trim_start_matches('/'));
+                            if std::fs::hard_link(&src, &dest).is_err() {
+                                std::fs::copy(&src, &dest).with_context(|| format!("copying {} to {}", src.display(), dest.display()))?;
+                            }
                         }
                         rep.hardlinks += 1;
-                        writeln!(meta, "{}", meta_row(&rel, 'h', i.mode, i.uid, i.gid, i.bsd_flags, i.logical_size(), "", first, &xattr_list(v, &i)))?;
+                        writeln!(meta, "{}", meta_row(&rel, 'h', i.mode, i.uid, i.gid, i.bsd_flags, i.logical_size(), "", first, &xattr_list(v, &i), mt, blob))?;
                         continue;
                     }
-                    links.insert(d.id, rel.clone());
                 }
-                let f = std::fs::File::create(&dest).with_context(|| format!("creating {}", dest.display()))?;
+                let (path, blob) = sink.file(rel.trim_start_matches('/'))?;
+                if i.nlink > 1 {
+                    links.insert(d.id, (rel.clone(), blob.clone()));
+                }
+                let f = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
                 let mut tee = Tee { w: std::io::BufWriter::with_capacity(4 << 20, f), h: sha2::Sha256::new() };
                 let res = v.write_file(&i, &mut tee, &mut |_| {}).and_then(|n| {
                     tee.flush()?;
@@ -251,14 +340,16 @@ pub fn write_tree(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going
                     drop(f);
                 }
                 #[cfg(unix)]
-                set_mode(&dest, i.mode);
-                writeln!(meta, "{}", meta_row(&rel, 'f', i.mode, i.uid, i.gid, i.bsd_flags, i.logical_size(), &sha, "", &xattr_list(v, &i)))?;
+                if sink.tree() {
+                    set_mode(&path, i.mode);
+                }
+                writeln!(meta, "{}", meta_row(&rel, 'f', i.mode, i.uid, i.gid, i.bsd_flags, i.logical_size(), &sha, "", &xattr_list(v, &i), mt, &blob))?;
                 if last.elapsed() > std::time::Duration::from_secs(2) {
                     eprint!("\r  {} files {:.2} GB   ", rep.files, rep.bytes as f64 / 1e9);
                     last = std::time::Instant::now();
                 }
             } else {
-                writeln!(meta, "{}", meta_row(&rel, '?', i.mode, i.uid, i.gid, i.bsd_flags, 0, "", "", &[]))?;
+                writeln!(meta, "{}", meta_row(&rel, '?', i.mode, i.uid, i.gid, i.bsd_flags, 0, "", "", &[], mt, ""))?;
             }
         }
     }
@@ -375,10 +466,11 @@ impl ArchiveHash {
 /// and meta rows of [`write_tree`]. `filter` keeps only paths under its prefixes (the whole stream is
 /// still read). `links` makes the extra names of hard-linked files. When an entry carries a content
 /// digest it is checked; a mismatch is an error, or counted in `failed` with `keep_going`.
-pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, filter: &Filter, links: &HardLinks, keep_going: bool) -> Result<TreeReport> {
+pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, filter: &Filter, links: &HardLinks, keep_going: bool, store: Store) -> Result<TreeReport> {
     use crate::aa::Kind;
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     meta.write_all(META_HEADER.as_bytes())?;
+    let mut sink = Sink::new(store, out);
     let mut rep = TreeReport::default();
     // (path, mode, mtime, depth)
     let mut dirs: Vec<(PathBuf, u16, Option<std::time::SystemTime>, usize)> = Vec::new();
@@ -393,6 +485,7 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
         let rel = format!("/{path}");
         let mode = e.mode.unwrap_or(0) as u16;
         let (uid, gid, flags) = (e.uid.unwrap_or(0), e.gid.unwrap_or(0), e.flags.unwrap_or(0) as u32);
+        let mt = ns(aa_time(e.mtime));
         let dest = out.join(&path);
         let mkparent = |d: &Path| -> Result<()> {
             match d.parent() {
@@ -410,24 +503,28 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
                 if !(filter.under(&path) || filter.ancestor(&path)) {
                     continue;
                 }
-                std::fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
+                if sink.tree() {
+                    std::fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
+                    dirs.push((dest, mode, aa_time(e.mtime), path.matches('/').count()));
+                }
                 let x: Vec<String> = rd.xattrs()?.iter().map(|x| x.name.clone()).collect();
                 rep.dirs += 1;
-                dirs.push((dest, mode, aa_time(e.mtime), path.matches('/').count()));
-                writeln!(meta, "{}", meta_row(&rel, 'd', mode, uid, gid, flags, 0, "", "", &x))?;
+                writeln!(meta, "{}", meta_row(&rel, 'd', mode, uid, gid, flags, 0, "", "", &x, mt, ""))?;
             }
             Kind::Symlink => {
                 if !filter.under(&path) {
                     continue;
                 }
                 let target = e.link.clone().ok_or_else(|| anyhow!("{path}: symlink without a target"))?;
-                mkparent(&dest)?;
-                clear(&dest);
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(&target, &dest).with_context(|| format!("creating link {}", dest.display()))?;
+                if sink.tree() {
+                    mkparent(&dest)?;
+                    clear(&dest);
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(&target, &dest).with_context(|| format!("creating link {}", dest.display()))?;
+                }
                 let x: Vec<String> = rd.xattrs()?.iter().map(|x| x.name.clone()).collect();
                 rep.symlinks += 1;
-                writeln!(meta, "{}", meta_row(&rel, 'l', mode, uid, gid, flags, 0, "", &target, &x))?;
+                writeln!(meta, "{}", meta_row(&rel, 'l', mode, uid, gid, flags, 0, "", &target, &x, mt, ""))?;
             }
             Kind::File => {
                 // every wanted name of this file: its own path, then the hard links
@@ -443,9 +540,7 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
                 if names.is_empty() {
                     continue;
                 }
-                let first = out.join(names[0]);
-                mkparent(&first)?;
-                clear(&first);
+                let (first, blob) = sink.file(names[0])?;
                 let f = std::fs::File::create(&first).with_context(|| format!("creating {}", first.display()))?;
                 let mut w = std::io::BufWriter::with_capacity(4 << 20, f);
                 let mut h = sha2::Sha256::new();
@@ -498,17 +593,21 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
                     }
                 }
                 #[cfg(unix)]
-                set_mode(&first, mode);
-                writeln!(meta, "{}", meta_row(&format!("/{}", names[0]), 'f', mode, uid, gid, flags, e.data_len, &sha, "", &x))?;
+                if sink.tree() {
+                    set_mode(&first, mode);
+                }
+                writeln!(meta, "{}", meta_row(&format!("/{}", names[0]), 'f', mode, uid, gid, flags, e.data_len, &sha, "", &x, mt, &blob))?;
                 for l in &names[1..] {
-                    let d = out.join(l);
-                    mkparent(&d)?;
-                    clear(&d);
-                    if std::fs::hard_link(&first, &d).is_err() {
-                        std::fs::copy(&first, &d).with_context(|| format!("copying {} to {}", first.display(), d.display()))?;
+                    if sink.tree() {
+                        let d = out.join(l);
+                        mkparent(&d)?;
+                        clear(&d);
+                        if std::fs::hard_link(&first, &d).is_err() {
+                            std::fs::copy(&first, &d).with_context(|| format!("copying {} to {}", first.display(), d.display()))?;
+                        }
                     }
                     rep.hardlinks += 1;
-                    writeln!(meta, "{}", meta_row(&format!("/{l}"), 'h', mode, uid, gid, flags, e.data_len, "", &format!("/{}", names[0]), &x))?;
+                    writeln!(meta, "{}", meta_row(&format!("/{l}"), 'h', mode, uid, gid, flags, e.data_len, "", &format!("/{}", names[0]), &x, mt, &blob))?;
                 }
                 if last.elapsed() > std::time::Duration::from_secs(2) {
                     eprint!("\r  {} files {:.2} GB   ", rep.files, rep.bytes as f64 / 1e9);
@@ -518,7 +617,7 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
             Kind::Metadata => {}
             k => {
                 if filter.under(&path) {
-                    writeln!(meta, "{}", meta_row(&rel, '?', mode, uid, gid, flags, 0, "", &format!("{k:?}"), &[]))?;
+                    writeln!(meta, "{}", meta_row(&rel, '?', mode, uid, gid, flags, 0, "", &format!("{k:?}"), &[], mt, ""))?;
                 }
             }
         }
@@ -551,6 +650,8 @@ pub struct ExtractOpts {
     pub plan: bool,
     /// Installer sources: only paths under these prefixes (relative to the volume root) are written.
     pub filter: Vec<String>,
+    /// Named tree or content blobs (see [`Store`]).
+    pub store: Store,
 }
 
 const PARTS: [(&str, &str); 3] = [("system", "OS"), ("cryptex-os", "Cryptex1,SystemOS"), ("cryptex-rosetta", "Cryptex1,RosettaOS")];
@@ -678,7 +779,7 @@ struct PartResult {
     rep: TreeReport,
 }
 
-fn tree_part(c: &apfs::Container, part: &str, out: &Path, keep_going: bool) -> Result<(String, Option<String>, TreeReport)> {
+fn tree_part(c: &apfs::Container, part: &str, out: &Path, keep_going: bool, store: Store) -> Result<(String, Option<String>, TreeReport)> {
     let vols = c.volumes()?;
     let index = vols.iter().find(|v| v.role == 1).or(vols.first()).context("container has no volumes")?.index;
     let live = c.open_volume(index)?;
@@ -691,7 +792,7 @@ fn tree_part(c: &apfs::Container, part: &str, out: &Path, keep_going: bool) -> R
     eprintln!("{part}: volume {name:?} snapshot {snapshot:?}");
     let t = std::time::Instant::now();
     let mut meta = std::io::BufWriter::new(std::fs::File::create(out.join(format!("{part}.tsv")))?);
-    let rep = write_tree(&vol, &out.join(part), &mut meta, keep_going)?;
+    let rep = write_tree(&vol, &out.join(part), &mut meta, keep_going, store)?;
     meta.flush()?;
     eprintln!("{part}: done in {:.0}s", t.elapsed().as_secs_f64());
     Ok((name, snapshot, rep))
@@ -758,7 +859,7 @@ fn installer_system(src: &str, out: &Path, opts: &ExtractOpts) -> Result<(PartRe
     let filter = Filter::new(&opts.filter);
     let t = std::time::Instant::now();
     let mut meta = std::io::BufWriter::new(std::fs::File::create(out.join("system.tsv"))?);
-    let rep = write_aa_tree(std::io::BufReader::with_capacity(1 << 20, chain), &out.join("system"), &mut meta, &filter, &links, opts.keep_going)?;
+    let rep = write_aa_tree(std::io::BufReader::with_capacity(1 << 20, chain), &out.join("system"), &mut meta, &filter, &links, opts.keep_going, opts.store)?;
     meta.flush()?;
     let secs = t.elapsed().as_secs_f64();
     eprintln!("system: done in {secs:.0}s, {:.1} MB/s of installer payload", total as f64 / 1e6 / secs.max(0.001));
@@ -773,7 +874,8 @@ fn installer_system(src: &str, out: &Path, opts: &ExtractOpts) -> Result<(PartRe
     eprintln!("system: all {} payload members read to the end, {decoded} bytes decoded", got.len());
     // the build: the volume's own SystemVersion.plist when it was written, else the installer's boot manifest
     let (mut build, mut version) = (None, None);
-    if let Ok(text) = std::fs::read_to_string(out.join("system/System/Library/CoreServices/SystemVersion.plist")) {
+    let version_plist = content_of(&out.join("system"), &out.join("system.tsv"), "System/Library/CoreServices/SystemVersion.plist");
+    if let Some(text) = version_plist.and_then(|p| std::fs::read_to_string(p).ok()) {
         if let Ok(p) = plist::parse(&text) {
             build = p.get("ProductBuildVersion").and_then(plist::Value::as_str).map(str::to_string);
             version = p.get("ProductVersion").and_then(plist::Value::as_str).map(str::to_string);
@@ -851,7 +953,7 @@ fn installer(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, parts: &[St
             std::fs::write(&marker, b"")?;
         }
         let c = open_container(file_source(&img)?)?;
-        let (volume, snapshot, rep) = tree_part(&c, part, out, opts.keep_going)?;
+        let (volume, snapshot, rep) = tree_part(&c, part, out, opts.keep_going, opts.store)?;
         results.push(PartResult { part: part.to_string(), comp: component(part).ok(), member: Some(member.to_string()), volume, snapshot, rep });
     }
     Ok((results, build, version))
@@ -909,7 +1011,7 @@ pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
         };
         std::fs::create_dir_all(out)?;
         let c = open_container(img)?;
-        let (volume, snapshot, rep) = tree_part(&c, &part, out, opts.keep_going)?;
+        let (volume, snapshot, rep) = tree_part(&c, &part, out, opts.keep_going, opts.store)?;
         results.push(PartResult { part, comp: None, member: None, volume, snapshot, rep });
     } else {
         let z = zip::Zip::open(&*s).context("not an IPSW, an AEA archive or an APFS image")?;
@@ -946,7 +1048,7 @@ pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
                 file_source(&file)?
             };
             let c = open_container(img)?;
-            let (volume, snapshot, rep) = tree_part(&c, &p.part, out, opts.keep_going)?;
+            let (volume, snapshot, rep) = tree_part(&c, &p.part, out, opts.keep_going, opts.store)?;
             results.push(PartResult { part: p.part.clone(), comp: Some(p.comp), member: Some(p.member.clone()), volume, snapshot, rep });
         }
     }
@@ -988,9 +1090,10 @@ mod tests {
     #[test]
     fn meta_row_format() {
         let x = vec!["com.apple.quarantine".to_string(), "a".to_string()];
-        assert_eq!(meta_row("/usr/bin/ls", 'f', 0o100755, 0, 80, 0x20, 1234, "ab", "", &x), "/usr/bin/ls\tf\t755\t0\t80\t20\t1234\tab\t\tcom.apple.quarantine,a");
-        assert_eq!(meta_row("/bin/x", 'l', 0o120755, 501, 20, 0, 0, "", "../y", &[]), "/bin/x\tl\t755\t501\t20\t0\t0\t\t../y\t");
-        assert_eq!(meta_row("/a\tb", 'd', 0o41777, 0, 0, 0, 0, "", "", &[]), "/a\\tb\td\t1777\t0\t0\t0\t0\t\t\t");
+        assert_eq!(meta_row("/usr/bin/ls", 'f', 0o100755, 0, 80, 0x20, 1234, "ab", "", &x, Some(7), "b/000/000003"), "/usr/bin/ls\tf\t755\t0\t80\t20\t1234\tab\t\tcom.apple.quarantine,a\t7\tb/000/000003");
+        assert_eq!(meta_row("/bin/x", 'l', 0o120755, 501, 20, 0, 0, "", "../y", &[], None, ""), "/bin/x\tl\t755\t501\t20\t0\t0\t\t../y\t\t\t");
+        assert_eq!(meta_row("/a\tb", 'd', 0o41777, 0, 0, 0, 0, "", "", &[], Some(0), ""), "/a\\tb\td\t1777\t0\t0\t0\t0\t\t\t\t0\t");
+        assert_eq!(blob_name(0x1234), "b/001/001234");
     }
 
     #[test]
@@ -1087,7 +1190,7 @@ mod tests {
         let mut links = HardLinks::new();
         links.insert("usr/bin/tool".into(), vec!["usr/bin/tool2".into(), "var/tool3".into()]);
         let mut meta = Vec::new();
-        let rep = write_aa_tree(&sample_archive(false)[..], &out, &mut meta, &Filter::default(), &links, false).unwrap();
+        let rep = write_aa_tree(&sample_archive(false)[..], &out, &mut meta, &Filter::default(), &links, false, Store::Tree).unwrap();
         assert_eq!((rep.files, rep.dirs, rep.symlinks, rep.hardlinks, rep.bytes, rep.verified, rep.failed), (3, 3, 1, 2, 6, 1, 0));
         assert_eq!(std::fs::read(out.join("usr/bin/tool")).unwrap(), b"hello");
         assert_eq!(std::fs::read(out.join("usr/bin/tool2")).unwrap(), b"hello");
@@ -1096,8 +1199,8 @@ mod tests {
         let r = rows(&meta);
         let by = |p: &str| r.iter().find(|x| x[0] == p).unwrap_or_else(|| panic!("no row for {p}")).clone();
         let sha_hello = hash::hex(&sha2::Sha256::digest(b"hello"));
-        assert_eq!(by("/usr/bin/tool"), ["/usr/bin/tool", "f", "755", "0", "80", "20", "5", &sha_hello, "", "com.apple.test"]);
-        assert_eq!(by("/usr/bin/tool2"), ["/usr/bin/tool2", "h", "755", "0", "80", "20", "5", "", "/usr/bin/tool", "com.apple.test"]);
+        assert_eq!(by("/usr/bin/tool"), ["/usr/bin/tool", "f", "755", "0", "80", "20", "5", &sha_hello, "", "com.apple.test", "1700000000000000005", ""]);
+        assert_eq!(by("/usr/bin/tool2"), ["/usr/bin/tool2", "h", "755", "0", "80", "20", "5", "", "/usr/bin/tool", "com.apple.test", "1700000000000000005", ""]);
         assert_eq!(by("/var/tool3")[1], "h");
         assert_eq!(by("/usr/bin")[1..4], ["d", "555", "0"]);
         assert_eq!(by("/usr/bin/link")[1], "l");
@@ -1119,11 +1222,11 @@ mod tests {
     #[test]
     fn aa_tree_digest_mismatch() {
         let out = tmp("digest");
-        let err = write_aa_tree(&sample_archive(true)[..], &out, &mut Vec::new(), &Filter::default(), &HardLinks::new(), false).unwrap_err();
+        let err = write_aa_tree(&sample_archive(true)[..], &out, &mut Vec::new(), &Filter::default(), &HardLinks::new(), false, Store::Tree).unwrap_err();
         assert!(format!("{err:#}").contains("SH2 digest"), "{err:#}");
         let _ = std::fs::remove_dir_all(&out);
         let mut meta = Vec::new();
-        let rep = write_aa_tree(&sample_archive(true)[..], &out, &mut meta, &Filter::default(), &HardLinks::new(), true).unwrap();
+        let rep = write_aa_tree(&sample_archive(true)[..], &out, &mut meta, &Filter::default(), &HardLinks::new(), true, Store::Tree).unwrap();
         assert_eq!((rep.failed, rep.files, rep.verified), (1, 2, 0));
         assert!(rows(&meta).iter().any(|x| x[0] == "/usr/bin/tool" && x[7].starts_with("FAILED:")));
         #[cfg(unix)]
@@ -1141,7 +1244,7 @@ mod tests {
         links.insert("usr/bin/tool".into(), vec!["var/tool3".into()]);
         let mut meta = Vec::new();
         // var/tool3 is wanted but its data sits at an unwanted path: it becomes the file
-        write_aa_tree(&sample_archive(false)[..], &out, &mut meta, &Filter::new(&["var/tool3,usr/bin/empty".into(), "/usr/bin/link/".into()]), &links, false).unwrap();
+        write_aa_tree(&sample_archive(false)[..], &out, &mut meta, &Filter::new(&["var/tool3,usr/bin/empty".into(), "/usr/bin/link/".into()]), &links, false, Store::Tree).unwrap();
         let r = rows(&meta);
         let names: Vec<&str> = r.iter().map(|x| x[0].as_str()).collect();
         assert_eq!(names, ["/usr", "/usr/bin", "/var/tool3", "/usr/bin/empty", "/usr/bin/link", "/var"]);
@@ -1152,6 +1255,66 @@ mod tests {
         assert!(Filter::new(&["usr/bin".into()]).under("usr/bin/x") && !Filter::new(&["usr/bin".into()]).under("usr/binx"));
         assert!(Filter::new(&["/".into()]).under("anything"));
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// The blob store writes the same rows (blob column aside) and the same contents, and no name of the archive
+    /// reaches the host: only `b/NNN/NNNNNN` files.
+    #[test]
+    fn aa_blobs_match_the_tree() {
+        let mut links = HardLinks::new();
+        links.insert("usr/bin/tool".into(), vec!["usr/bin/tool2".into(), "var/tool3".into()]);
+        let (tree, blobs) = (tmp("cmp-tree"), tmp("cmp-blobs"));
+        let (mut mt, mut mb) = (Vec::new(), Vec::new());
+        let rt = write_aa_tree(&sample_archive(false)[..], &tree, &mut mt, &Filter::default(), &links, false, Store::Tree).unwrap();
+        let rb = write_aa_tree(&sample_archive(false)[..], &blobs, &mut mb, &Filter::default(), &links, false, Store::Blobs).unwrap();
+        assert_eq!(rt, rb);
+        let (rt, rb) = (rows(&mt), rows(&mb));
+        assert_eq!(rt.len(), rb.len());
+        for (a, b) in rt.iter().zip(&rb) {
+            assert_eq!(a.len(), 12);
+            assert_eq!(a[..11], b[..11], "row {}", a[0]);
+            assert_eq!(a[11], "");
+            match b[1].as_str() {
+                "f" | "h" => {
+                    let named = std::fs::read(tree.join(a[0].trim_start_matches('/'))).unwrap();
+                    assert_eq!(std::fs::read(blobs.join(&b[11])).unwrap(), named, "{}", a[0]);
+                }
+                _ => assert_eq!(b[11], ""),
+            }
+        }
+        let blob_of = |p: &str| rb.iter().find(|r| r[0] == p).unwrap()[11].clone();
+        assert_eq!(blob_of("/usr/bin/tool"), blob_of("/usr/bin/tool2"));
+        assert_eq!(blob_of("/usr/bin/tool"), blob_of("/var/tool3"));
+        assert_ne!(blob_of("/usr/bin/tool"), blob_of("/usr/bin/empty"));
+        let mut on_host = Vec::new();
+        let mut stack = vec![blobs.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let e = e.unwrap();
+                let ft = e.file_type().unwrap();
+                assert!(!ft.is_symlink());
+                if ft.is_dir() {
+                    stack.push(e.path());
+                } else {
+                    on_host.push(e.path().strip_prefix(&blobs).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        on_host.sort();
+        // one blob per inode (three files, the hard links share theirs), nothing else
+        assert_eq!(on_host, ["b/000/000000", "b/000/000001", "b/000/000002"]);
+        assert_eq!(content_of(&blobs, &blobs.with_extension("none"), "usr/bin/tool"), None);
+        std::fs::write(blobs.with_extension("tsv"), &mb).unwrap();
+        assert_eq!(content_of(&blobs, &blobs.with_extension("tsv"), "usr/bin/tool2"), Some(blobs.join(blob_of("/usr/bin/tool2"))));
+        assert_eq!(content_of(&tree, &blobs.with_extension("none"), "usr/bin/tool2"), Some(tree.join("usr/bin/tool2")));
+        let _ = std::fs::remove_file(blobs.with_extension("tsv"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(tree.join("usr/bin"), std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::remove_dir_all(&tree);
+        let _ = std::fs::remove_dir_all(&blobs);
     }
 
     #[test]

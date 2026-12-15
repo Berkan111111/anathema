@@ -14,6 +14,8 @@ pub struct Ctx {
     pub out: PathBuf,
     pub assets: PathBuf,
     pub jobs: usize,
+    /// How `extract` keeps the installer's files: named (tree) or as content blobs (see `m27::Store`).
+    pub store: m27::Store,
 }
 
 struct Steps {
@@ -82,6 +84,14 @@ pub fn run(a: &Args) -> Result<()> {
             Some(j) => j.parse().context("--jobs")?,
             None => std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
         },
+        // a Windows host cannot hold Apple's names, symlinks and modes: blobs there
+        store: match a.opt("store") {
+            Some("tree") => m27::Store::Tree,
+            Some("blobs") => m27::Store::Blobs,
+            None if cfg!(windows) => m27::Store::Blobs,
+            None => m27::Store::Tree,
+            Some(o) => return fail("args", format!("--store is tree or blobs, not {o}"), ""),
+        },
     };
     let aot_mode = a.opt("aot").unwrap_or("all").to_string();
     if !["all", "minimal", "none"].contains(&aot_mode.as_str()) {
@@ -139,7 +149,9 @@ pub fn run(a: &Args) -> Result<()> {
 
     let inputs = ctx.out.join("inputs");
     let source_id = if source.starts_with("http") { source.clone() } else { fingerprint(Path::new(&source)) };
-    steps.run("extract", "Extracting macOS from Apple's installer", &source_id, || {
+    // the tree store keeps the old stamp, so an earlier extraction is still used
+    let extract_params = if ctx.store == m27::Store::Blobs { format!("{source_id} blobs") } else { source_id.clone() };
+    steps.run("extract", "Extracting macOS from Apple's installer", &extract_params, || {
         // m27-extract wants new folders; a half extracted part is started over
         for part in ["system", "cryptex-os", "cryptex-rosetta"] {
             let _ = std::fs::remove_dir_all(inputs.join(part));
@@ -154,6 +166,7 @@ pub fn run(a: &Args) -> Result<()> {
             systemos: None,
             plan: false,
             filter: Vec::new(),
+            store: ctx.store,
         };
         m27::extract(&source, &inputs, &opts)
     })?;

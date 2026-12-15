@@ -203,6 +203,8 @@ pub struct BuildOptions {
     pub test_autologin: bool,
     /// Development only: accept a runtime that is not a pinned Mac/CI build (see `rt.rs`).
     pub allow_dev_rt: bool,
+    /// `tree` or `blobs`: how the installer's files are kept (blobs on Windows when unset).
+    pub store: Option<String>,
 }
 
 impl BuildOptions {
@@ -220,6 +222,7 @@ impl BuildOptions {
             user: None,
             test_autologin: false,
             allow_dev_rt: false,
+            store: None,
         }
     }
 }
@@ -251,6 +254,9 @@ pub fn build(o: &BuildOptions) -> Result<()> {
     }
     if let Some(v) = &o.user {
         a.set("user", v.clone());
+    }
+    if let Some(v) = &o.store {
+        a.set("store", v.clone());
     }
     for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt")] {
         if on {
