@@ -357,6 +357,67 @@ mod tests {
 
     use super::*;
 
+    /// `build --password-stdin --user NAME` as far as it can run without Apple's packages: the account the build
+    /// writes (creds/user, creds/shd.b64) is copied into the payload like `make` does, and root-apply puts the hash
+    /// into the user record. Only `--test-autologin` (a kcpassword) turns autologin on; otherwise nothing logs in.
+    #[test]
+    fn the_password_reaches_the_user_record_and_only_tests_autologin() {
+        let work = std::env::temp_dir().join(format!("anathema-creds-chain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        let ll = "Library/Preferences/com.apple.loginwindow.plist";
+        for autologin in [false, true] {
+            let (account, pay, tree) = (work.join(format!("account-{autologin}")), work.join(format!("pay-{autologin}")), work.join(format!("tree-{autologin}")));
+            credentials(&account, "mallory", "correct horse", autologin).unwrap();
+            assert_eq!(fs::read_to_string(account.join("user")).unwrap(), "mallory\n");
+            assert!(!fs::read_to_string(account.join("shd.b64")).unwrap().is_empty());
+            assert_eq!(account.join("kcpassword").exists(), autologin);
+
+            // what `make` does with the account, and the rest of the payload root-apply reads
+            fs::create_dir_all(pay.join("creds")).unwrap();
+            for name in ["user", "shd.b64", "kcpassword"] {
+                if account.join(name).exists() {
+                    fs::copy(account.join(name), pay.join("creds").join(name)).unwrap();
+                }
+            }
+            fs::create_dir_all(pay.join("aot/MenuBarAgent.app/Contents")).unwrap();
+            fs::write(pay.join("aot/MenuBarAgent.app/Contents/Info.plist"), b"info").unwrap();
+            fs::write(pay.join("aot/list.tsv"), b"").unwrap();
+            fs::write(pay.join("Index.plist"), b"idx").unwrap();
+            // a tree an earlier test build left behind
+            fs::create_dir_all(tree.join("Library/Preferences")).unwrap();
+            let mut stale = Dictionary::new();
+            stale.insert("autoLoginUser".into(), Value::String("old".into()));
+            stale.insert("autoLoginUserScreenLocked".into(), Value::Boolean(false));
+            Value::Dictionary(stale).to_file_binary(tree.join(ll)).unwrap();
+            fs::create_dir_all(tree.join("private/etc")).unwrap();
+            fs::write(tree.join("private/etc/kcpassword"), b"stale").unwrap();
+
+            let manifest = work.join(format!("apply-{autologin}.jsonl"));
+            let args: Vec<String> = [tree.display().to_string(), pay.display().to_string(), "--manifest".into(), manifest.display().to_string()].into();
+            anathema_rootapply::run(&args).unwrap();
+
+            // the record carries the PBKDF2 blob of exactly this password and salt
+            let rec = Value::from_file(tree.join("private/var/db/dslocal/nodes/Default/users/mallory.plist")).unwrap();
+            let shd = rec.as_dictionary().unwrap().get("ShadowHashData").unwrap().as_array().unwrap()[0].as_data().unwrap().to_vec();
+            let shd = Value::from_reader(std::io::Cursor::new(shd)).unwrap();
+            let p = shd.as_dictionary().unwrap().get("SALTED-SHA512-PBKDF2").unwrap().as_dictionary().unwrap();
+            assert_eq!(p.get("iterations").unwrap().as_unsigned_integer(), Some(ITERATIONS as u64));
+            let salt = p.get("salt").unwrap().as_data().unwrap();
+            assert_eq!(p.get("entropy").unwrap().as_data().unwrap(), pbkdf2_sha512(b"correct horse", salt, ITERATIONS, 128));
+
+            let lw = Value::from_file(tree.join(ll)).unwrap();
+            let lw = lw.as_dictionary().unwrap();
+            if autologin {
+                assert_eq!(lw.get("autoLoginUser").unwrap().as_string(), Some("mallory"));
+                assert!(tree.join("private/etc/kcpassword").exists());
+            } else {
+                assert!(lw.get("autoLoginUser").is_none() && lw.get("autoLoginUserScreenLocked").is_none());
+                assert!(!tree.join("private/etc/kcpassword").exists());
+            }
+        }
+        let _ = fs::remove_dir_all(&work);
+    }
+
     #[test]
     fn credentials_match_python() {
         // gen_credentials.py: kcpassword(b"hunter2") and hashlib.pbkdf2_hmac('sha512', b"password", b"salt", 2, 64)

@@ -458,8 +458,7 @@ impl Applier {
             say("== MacAudio.driver aside (coreaudiod dies with it)");
             self.t.mv(h, &format!("{h}.disabled-by-anathema"))?;
         }
-        say("== no lock screen at auto-login, boot-time fixes (anathema-bootfix)");
-        self.defaults(ll, "autoLoginUserScreenLocked", Value::Boolean(false))?;
+        say("== boot-time fixes (anathema-bootfix)");
         // a Windows checkout may hold both files with CRLF line ends, and /bin/sh would not run that
         let np = "/usr/local/sbin/anathema-bootfix";
         self.t.write_bytes(np, BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
@@ -557,7 +556,22 @@ impl Applier {
         if pay.join("creds/kcpassword").is_file() {
             say("== fix89: autologin (test VM)");
             self.defaults(ll, "autoLoginUser", Value::String(u.clone()))?;
+            self.defaults(ll, "autoLoginUserScreenLocked", Value::Boolean(false))?;
             self.inst(&pay.join("creds/kcpassword"), "/private/etc/kcpassword", 0o600, 0, 0)?;
+        } else {
+            // nothing logs the user in: no stale value or kcpassword (an earlier apply, a donor) survives either
+            say("== autologin off: the boot stops at the login window");
+            let llp = format!("{ll}.plist");
+            if self.t.is_file(&llp) {
+                for k in ["autoLoginUser", "autoLoginUserScreenLocked"] {
+                    if self.edit(&llp, |d| pl::remove_key(d, k))? {
+                        say(&format!("removed a stale {k}"));
+                    }
+                }
+            }
+            if self.t.rm_file("/private/etc/kcpassword") {
+                say("removed a stale private/etc/kcpassword");
+            }
         }
 
         say("== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return");

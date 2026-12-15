@@ -77,8 +77,10 @@ while its inputs are the same. `build` runs on Linux and macOS; Windows has `che
 - Nine Intel platform kexts have no 27.3 x86_64 build and are linked from the 26.7.3 KDK.
 - The Kernel Debug Kits are downloaded from the pinned dortania mirror, not from Apple (Apple's needs a developer login).
 - The installed system does not log in by itself: `--user NAME` and the password on stdin (`--password-stdin`) make
-  the account. `--test-autologin` is for test VMs only. Typing a password at the login window currently hangs on this
-  port (see `tools/m27/r273/RELEASE-NOTES.md`), which blocks a release.
+  the account, and the boot stops at the login window. `--test-autologin` is for test VMs only: without it no
+  `autoLoginUser`, `autoLoginUserScreenLocked` or `kcpassword` is left in the tree. Typing the password at the login
+  window works (QEMU on 26C62, the Dell OptiPlex 9020 on the release candidate, see `PROGRESS.md`); the first unlock
+  can take about two minutes. The HP ProDesk has not been tried.
 - `--aot-from DIR` takes the `<path>.x86` files of an earlier m27aot run (for example `tools/m27/aot/work/all`)
   instead of recompiling those programs.
 - `--aot all` recompiles every program the old pipeline took from Tahoe. Most of those builds have never been booted.

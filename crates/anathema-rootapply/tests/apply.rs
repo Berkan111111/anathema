@@ -87,6 +87,7 @@ fn applies_like_apply_sh() {
     put(&pay, "aot/MenuBarAgent.app/Contents/Info.plist", b"info");
     put(&pay, "creds/user", b"alice\n");
     put(&pay, "creds/shd.b64", b"AQID\nBA==\n");
+    // a test build (--test-autologin): kcpassword in the payload turns autologin on
     put(&pay, "creds/kcpassword", b"kc");
     put(&pay, "Index.plist", b"idx");
 
@@ -176,6 +177,7 @@ fn applies_like_apply_sh() {
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUser").unwrap().as_string(), Some("alice"));
     assert_eq!(v.as_dictionary().unwrap().get("MiniBuddyLaunch").unwrap().as_boolean(), Some(false));
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUserScreenLocked").unwrap().as_boolean(), Some(false));
+    assert_eq!(fs::read(tree.join("private/etc/kcpassword")).unwrap(), b"kc");
     assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.necp.plist")).unwrap().contains("net.necp.drop_management_level=0"));
     let moved = tree.join("System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle/Contents/file");
     assert!(moved.exists());
@@ -217,5 +219,60 @@ fn applies_like_apply_sh() {
     assert!(!m.contains_key("/private/var/db/.AppleSetupDone"));
     assert_eq!(m["/System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist"].0, 0);
     let _ = uuid;
+    let _ = fs::remove_dir_all(&work);
+}
+
+/// a shipped build (no creds/kcpassword): nothing logs the user in, and what an earlier apply or a donor left is taken out
+#[test]
+fn no_autologin_without_kcpassword() {
+    let work = tmpdir("nokc");
+    let (tree, pay) = (work.join("tree"), work.join("pay"));
+    let ll = "Library/Preferences/com.apple.loginwindow.plist";
+
+    // a tree that was applied as a test build before, with an unrelated loginwindow key that must survive
+    put(&tree, ll, &bin(&dict(vec![
+        ("autoLoginUser", Value::String("bob".into())),
+        ("autoLoginUserScreenLocked", Value::Boolean(false)),
+        ("SHOWFULLNAME", Value::Boolean(true)),
+    ])));
+    put(&tree, "private/etc/kcpassword", b"stale");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("private/etc", tree.join("etc")).unwrap();
+
+    put(&pay, "aot/list.tsv", b"");
+    put(&pay, "aot/MenuBarAgent.app/Contents/Info.plist", b"info");
+    put(&pay, "creds/user", b"alice\n");
+    put(&pay, "creds/shd.b64", b"AQID\nBA==\n");
+    put(&pay, "Index.plist", b"idx");
+    assert!(!pay.join("creds/kcpassword").exists());
+
+    let mf = work.join("out.jsonl");
+    let args: Vec<String> = [tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", mf.to_str().unwrap()].iter().map(|s| s.to_string()).collect();
+    anathema_rootapply::run(&args).unwrap();
+
+    let (v, b) = load(&tree.join(ll));
+    assert!(b);
+    let d = v.as_dictionary().unwrap();
+    assert!(d.get("autoLoginUser").is_none(), "a stale autoLoginUser survived");
+    assert!(d.get("autoLoginUserScreenLocked").is_none(), "autoLoginUserScreenLocked was left or written");
+    assert_eq!(d.get("SHOWFULLNAME").unwrap().as_boolean(), Some(true));
+    assert_eq!(d.get("MiniBuddyLaunch").unwrap().as_boolean(), Some(false));
+    assert!(!tree.join("private/etc/kcpassword").exists(), "a stale kcpassword survived");
+    assert!(!fs::read_to_string(&mf).unwrap().contains("kcpassword"));
+
+    // the password still goes into the user record, so the login window accepts it
+    let (v, _) = load(&tree.join("private/var/db/dslocal/nodes/Default/users/alice.plist"));
+    assert_eq!(v.as_dictionary().unwrap().get("ShadowHashData").unwrap().as_array().unwrap()[0].as_data().unwrap(), &[1, 2, 3, 4]);
+    assert_eq!(names(&v, "passwd"), ["********"]);
+
+    // and a fresh tree with no loginwindow file at all gets no autologin keys either
+    let (tree2, mf2) = (work.join("tree2"), work.join("out2.jsonl"));
+    fs::create_dir_all(&tree2).unwrap();
+    let args: Vec<String> = [tree2.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", mf2.to_str().unwrap()].iter().map(|s| s.to_string()).collect();
+    anathema_rootapply::run(&args).unwrap();
+    let (v, _) = load(&tree2.join(ll));
+    assert!(v.as_dictionary().unwrap().get("autoLoginUser").is_none());
+    assert!(v.as_dictionary().unwrap().get("autoLoginUserScreenLocked").is_none());
+    assert!(!tree2.join("private/etc/kcpassword").exists());
     let _ = fs::remove_dir_all(&work);
 }
