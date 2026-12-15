@@ -305,7 +305,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         for _ in 0..workers {
             s.spawn(|| loop {
                 let Some((rel, src)) = queue.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                let r = one(&tool, &rt, rel, src, out, ctx.jobs.div_ceil(workers));
+                let r = one(&tool, &rt, ctx.clang.as_deref(), rel, src, out, ctx.jobs.div_ceil(workers));
                 let mut d = done.lock().unwrap();
                 d.0 += 1;
                 let n = d.0;
@@ -356,7 +356,7 @@ pub(crate) fn check_inputs(inputs: &Path, store: anathema_media::m27::Store) -> 
     })
 }
 
-fn one(tool: &Path, rt: &Path, rel: &str, src: &Path, out: &Path, jobs: usize) -> Result<()> {
+fn one(tool: &Path, rt: &Path, clang: Option<&Path>, rel: &str, src: &Path, out: &Path, jobs: usize) -> Result<()> {
     let name = flat(rel);
     let bin = out.join(format!("{name}.x86"));
     if bin.exists() {
@@ -368,6 +368,10 @@ fn one(tool: &Path, rt: &Path, rel: &str, src: &Path, out: &Path, jobs: usize) -
     let ents = Command::new(tool).arg("--dump-ents").arg(src).output()?.stdout;
     let mut cmd = Command::new(tool);
     cmd.arg(src).arg("-o").arg(&tmp).arg("--work").arg(&work).arg("--jobs").arg(jobs.to_string()).arg("--portable").arg("--rt-objs").arg(rt);
+    if let Some(c) = clang {
+        // the bundled compiler, by path (m27aot takes it from M27AOT_CC before looking on PATH)
+        cmd.env("M27AOT_CC", c);
+    }
     if !ents.is_empty() {
         let f = out.join(format!("{name}.ents"));
         fs::write(&f, ents)?;

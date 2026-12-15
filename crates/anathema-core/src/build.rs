@@ -18,6 +18,8 @@ pub struct Ctx {
     pub store: m27::Store,
     /// The volume is written straight from the entry lists (`direct`), never as a tree on the host.
     pub image_from_entries: bool,
+    /// The clang m27aot compiles with: the installer's own (assets/clang/bin/clang[.exe], or --clang), else PATH.
+    pub clang: Option<PathBuf>,
 }
 
 /// `--deterministic`: the login account's generated uid, its creation time, the build's own time stamp and the
@@ -111,7 +113,10 @@ pub fn run(a: &Args) -> Result<()> {
             None => cfg!(windows),
             Some(o) => return fail("args", format!("--image-from is entries or tree, not {o}"), ""),
         },
+        clang: None,
     };
+    let mut ctx = ctx;
+    ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
     let aot_mode = a.opt("aot").unwrap_or("all").to_string();
     if !["all", "minimal", "none"].contains(&aot_mode.as_str()) {
         return fail("args", "--aot is all, minimal or none", "");
@@ -156,6 +161,15 @@ pub fn run(a: &Args) -> Result<()> {
         need(ctx.assets.join(executable("m27aot")), "the m27aot recompiler")?;
         need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects, built on macOS (tools/m27/rt-manifest.sh)")?;
         crate::rt::verify(&ctx.assets.join("rt"), a.flag("allow-dev-rt"))?;
+        match &ctx.clang {
+            Some(c) => match crate::rt::check_clang(c) {
+                Ok(v) => ev::log(format!("compiler: {} (clang {v})", c.display())),
+                Err(e) => return fail("assets", format!("{e:#}"), "the installer's clang (assets/clang) is damaged; reinstall"),
+            },
+            // the installer never asks the user to install a compiler: Windows builds use the bundled one
+            None if cfg!(windows) => return fail("assets", "the bundled clang is missing (assets/clang/bin/clang.exe)", "reinstall the installer"),
+            None => {}
+        }
     }
     std::fs::create_dir_all(ctx.out.join(".done"))?;
     ev::log_to(&ctx.out.join("build.log"));

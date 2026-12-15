@@ -215,6 +215,8 @@ pub struct BuildOptions {
     pub image_from: Option<String>,
     /// Tests only: fixed UUIDs and times, so two builds can be compared byte for byte.
     pub deterministic: bool,
+    /// The clang for m27aot; the installer's own (assets/clang/bin/clang[.exe]) when unset.
+    pub clang: Option<PathBuf>,
 }
 
 impl BuildOptions {
@@ -235,6 +237,7 @@ impl BuildOptions {
             store: None,
             image_from: None,
             deterministic: false,
+            clang: None,
         }
     }
 }
@@ -272,6 +275,9 @@ pub fn build(o: &BuildOptions) -> Result<()> {
     }
     if let Some(v) = &o.image_from {
         a.set("image-from", v.clone());
+    }
+    if let Some(v) = &o.clang {
+        a.set("clang", v.display().to_string());
     }
     for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt"), (o.deterministic, "deterministic")] {
         if on {
