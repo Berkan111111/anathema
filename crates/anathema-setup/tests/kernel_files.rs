@@ -35,7 +35,7 @@ fn stamp_mismatch_forces_rebuild() {
     let cache = temp("stale");
     seed_cache(&cache, "an older setup");
     let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-    assert_eq!(err, "fetch called for 26C5056a");
+    assert_eq!(err, "fetch called for 26C60");
 }
 
 #[test]
@@ -206,7 +206,7 @@ mod review_fixes {
         let cache = temp("otherpin");
         mark(&cache.join(KDK_27.build), "an older sha256");
         let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert_eq!(err, "fetch called for 26C5056a");
+        assert_eq!(err, "fetch called for 26C60");
     }
 
     #[test]
@@ -231,7 +231,7 @@ mod review_fixes {
         assert!(need < 2_200_000_000, "{need}");
         // the reviewer's case: 2.4 GB free goes on to the download instead of refusing
         let err = prepare_with(&cache, 2_400_000_000, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert_eq!(err, "fetch called for 26C5056a");
+        assert_eq!(err, "fetch called for 26C60");
     }
 
     #[test]

@@ -182,7 +182,7 @@ fn run(args: Vec<String>) -> Result<()> {
                     eprintln!();
                     println!("{} files, {} bytes, longest path {}", r.files, r.bytes, r.longest_path);
                 }
-                _ => bail!("usage: kdk fetch <25G342|26C5056a> [--out DIR] | kdk extract <dmg> <outdir>"),
+                _ => bail!("usage: kdk fetch <25G342|26C60> [--out DIR] | kdk extract <dmg> <outdir>"),
             }
         }
         "ls" => {
@@ -621,7 +621,7 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
+                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C60> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
             );
         }
     }
