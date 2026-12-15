@@ -13,6 +13,9 @@ use tree::{basename, dirname, join, load_manifest, Tree};
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
 const NETDETECT: &[u8] = include_bytes!("../data/netdetect.plist");
 const MENUBAR: &[u8] = include_bytes!("../data/MenuBar.plist");
+// apply.sh takes these two from next to itself (see anathema-bootfix.sh for what the job does at boot)
+const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bootfix.sh");
+const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
 const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
 
 const USAGE: &str = "usage: root-apply <TREE> <PAYLOAD> --manifest OUT.jsonl [--base-manifest BASE.jsonl] [--dslocal-src DIR] [--move-cache]";
@@ -435,24 +438,41 @@ impl Applier {
         }
         say(&format!("removed _PanicOnCrash from {removed} plists"));
 
-        say("== fix5/fix68: daemons that crash in QEMU and the crash reporters");
+        say("== fix5/fix68: daemons that crash in QEMU (the crash reporters stay on)");
         for j in [
             "com.apple.AirPlayXPCHelper",
-            "com.apple.ReportCrash.Root",
             "com.apple.analyticsd",
             "com.apple.audioanalyticsd",
             "com.apple.ecosystemanalyticsd",
             "com.apple.icloud.searchpartyd",
             "com.apple.mobileassetd",
-            "com.apple.osanalytics.osanalyticshelper",
             "com.apple.security.cryptexd",
             "com.apple.watchdogd",
             "com.apple.wifianalyticsd",
         ] {
             self.off(&format!("{ld}/{j}.plist"))?;
         }
-        for f in self.glob(&la, "com.apple.ReportCrash", ".plist") {
-            self.off(&f)?;
+
+        let h = "/System/Library/Audio/Plug-Ins/HAL/MacAudio.driver";
+        if self.t.is_dir(h) {
+            say("== MacAudio.driver aside (coreaudiod dies with it)");
+            self.t.mv(h, &format!("{h}.disabled-by-anathema"))?;
+        }
+        say("== no lock screen at auto-login, boot-time fixes (anathema-bootfix)");
+        self.defaults(ll, "autoLoginUserScreenLocked", Value::Boolean(false))?;
+        // a Windows checkout may hold both files with CRLF line ends, and /bin/sh would not run that
+        let np = "/usr/local/sbin/anathema-bootfix";
+        self.t.write_bytes(np, BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        let np = "/Library/LaunchDaemons/com.anathema.bootfix.plist";
+        self.t.write_bytes(np, BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+
+        say("== no SMC: PerfPowerServices spins");
+        self.off(&format!("{ld}/com.apple.PerfPowerServices.plist"))?;
+        say("== no Apple silicon hardware: its daemons");
+        for j in ["centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"] {
+            self.off(&format!("{ld}/com.apple.{j}.plist"))?;
         }
 
         say("== fix7: mediaremoted/mediaremoteagent (the exception path crashes the kernel)");

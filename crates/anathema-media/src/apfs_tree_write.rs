@@ -145,6 +145,9 @@ pub struct Opts {
     pub volname: String,
     pub case_sensitive: bool,
     pub role: u16,
+    /// UUID of a second, empty volume with the Preboot role (why: see `apfs_write::Params::preboot`; without it
+    /// init_featureflags aborts at every boot). Needs a container of more than 512 MiB (one volume per 512 MiB).
+    pub preboot: Option<[u8; 16]>,
     /// Wrap the container in a GPT disk image (1 MiB header, APFS partition).
     pub gpt: bool,
 }
@@ -954,6 +957,7 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
     };
     let g = Geo::new(n)?;
     ensure!(g.vol_start + 16 < n, "container too small");
+    ensure!(o.preboot.is_none() || n * BSU > 512 << 20, "a Preboot volume needs a container of more than 512 MiB (one volume per 512 MiB)");
 
     let part_off = if o.gpt { 1 << 20 } else { 0 };
     let f = File::options().read(true).write(true).create(true).truncate(true).open(out_path).with_context(|| format!("creating {}", out_path.display()))?;
@@ -1215,11 +1219,11 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
         let p = alloc.take(1)?;
         Ok((p, p))
     })?;
-    let end = alloc.next;
+    let mut end = alloc.next;
     let vol_blocks = end - vsb_at - 1;
 
     // ---- volume superblock
-    {
+    let vsb = {
         let mut b = vec![0u8; BS];
         b[32..36].copy_from_slice(b"APSB");
         p32(&mut b, 36, 0);
@@ -1256,10 +1260,67 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
         p16(&mut b, 964, o.role);
         seal(&mut b, OID_VOL, T_FS, 0);
         out.block(vsb_at, &b)?;
+        b
+    };
+
+    // ---- the Preboot volume: empty, so its fs tree holds the two special directories and nothing else
+    let mut vols = vec![(OID_VOL, vsb_at)]; // (oid, superblock address), in oid order
+    if let Some(uuid) = o.preboot {
+        let at = alloc.take(1)?;
+        let vomap = alloc.take(1)?;
+        let snap = alloc.take(1)?;
+        let oid = next_oid;
+        next_oid += 1;
+        let empty_dir = |id: u64, name: &str, perm: u16| {
+            let mut d = Ino::new(Kind::Dir);
+            let t = tree.inodes[0].mtime;
+            (d.mtime, d.ctime, d.btime, d.atime) = (t, t, t, t);
+            let xf = vec![XField { ty: 4, flags: 2, data: cstr(name) }];
+            (jkey(id, J_INODE), inode_val(ROOT_PARENT, id, &d, 0, 0x8000, 0x4000 | perm, xf))
+        };
+        let mut recs = vec![special("root", ROOT_INO), special("private-dir", PRIV_INO), empty_dir(ROOT_INO, "root", 0o755), empty_dir(PRIV_INO, "private-dir", 0o644)];
+        recs.sort_by(|a, b| fs_key_cmp(&a.0, &b.0));
+        let mut map: Vec<(u64, u64)> = Vec::new();
+        let (fs_root, _, _) = build_tree(&out, FS_KIND, recs, &mut || {
+            let node = next_oid;
+            next_oid += 1;
+            let p = alloc.take(1)?;
+            map.push((node, p));
+            Ok((node, p))
+        })?;
+        let (_, extref, _) = build_tree(&out, EXTREF_KIND, vec![], &mut || {
+            let p = alloc.take(1)?;
+            Ok((p, p))
+        })?;
+        build_tree(&out, SNAP_KIND, vec![], &mut || Ok((snap, snap)))?;
+        write_omap(&out, vomap, false, &map, &mut || {
+            let p = alloc.take(1)?;
+            Ok((p, p))
+        })?;
+        // the system volume's superblock with this volume's identity, trees and counts
+        let mut b = vsb.clone();
+        let blocks = alloc.next - at - 1;
+        p32(&mut b, 36, 1); // apfs_fs_index
+        p64(&mut b, 88, blocks);
+        p64(&mut b, 128, vomap);
+        p64(&mut b, 136, fs_root);
+        p64(&mut b, 144, extref);
+        p64(&mut b, 152, snap);
+        p64(&mut b, 176, MIN_USER_INO);
+        b[184..216].fill(0); // files, directories, symlinks, others
+        p64(&mut b, 224, blocks);
+        b[240..256].copy_from_slice(&uuid);
+        b[704..960].fill(0);
+        b[704..711].copy_from_slice(b"Preboot");
+        p16(&mut b, 964, crate::apfs_write::ROLE_PREBOOT);
+        seal(&mut b, oid, T_FS, 0);
+        out.block(at, &b)?;
+        vols.push((oid, at));
+        end = alloc.next;
     }
 
     // ---- container omap
-    write_omap(&out, g.nx_omap, true, &[(OID_VOL, vsb_at)], &mut || Ok((g.nx_omap + 1, g.nx_omap + 1)))?;
+    write_omap(&out, g.nx_omap, true, &vols, &mut || Ok((g.nx_omap + 1, g.nx_omap + 1)))?;
 
     // ---- space manager
     let used_chunks = end.div_ceil(BPC);
@@ -1451,7 +1512,9 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
         p64(&mut b, 160, g.nx_omap);
         p64(&mut b, 168, OID_REAPER);
         p32(&mut b, 180, (g.n * BSU).div_ceil(512 << 20).min(100) as u32);
-        p64(&mut b, 184, OID_VOL);
+        for (i, &(oid, _)) in vols.iter().enumerate() {
+            p64(&mut b, 184 + 8 * i, oid); // nx_fs_oid
+        }
         let min_blocks = if g.n * BSU < 128 << 20 { main_fq_node_limit(g.n) as u64 } else { 8 };
         p64(&mut b, 1312, (min_blocks << 32) | (4 << 16) | 1);
         seal(&mut b, 1, OBJ_EPH | T_NXSB, 0);

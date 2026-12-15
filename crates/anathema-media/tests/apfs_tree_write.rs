@@ -2,6 +2,7 @@
 use anathema_media::apfs::{open_image, Container};
 use anathema_media::apfs_tree::parse_manifest;
 use anathema_media::apfs_tree_write::{self, Data, Ent, Ino, Kind, Opts, Tree};
+use anathema_media::apfs_write::ROLE_PREBOOT;
 use anathema_media::readat::FileAt;
 
 fn tmp(name: &str) -> std::path::PathBuf {
@@ -61,7 +62,7 @@ fn write_then_read_back() {
     let uuid = apfs_tree_write::parse_uuid("117AD55B-698C-4DC9-BD99-2B66D567A99E").unwrap();
     for gpt in [false, true] {
         let img = tmp(if gpt { "gpt.img" } else { "raw.img" });
-        let o = Opts { size: Some(64 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, gpt };
+        let o = Opts { size: Some(64 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt };
         apfs_tree_write::write(&tree, &img, &o).unwrap();
         let c = if gpt { open_image(&img).unwrap() } else { Container::open(Box::new(FileAt::open(&img).unwrap())).unwrap() };
         let vols = c.volumes().unwrap();
@@ -103,6 +104,27 @@ fn write_then_read_back() {
         assert_eq!(v.read_file(&u).unwrap(), b"caf\xc3\xa9");
         std::fs::remove_file(&img).unwrap();
     }
+}
+
+#[test]
+fn preboot_volume_is_a_second_empty_volume() {
+    let tree = sample();
+    let img = tmp("preboot.img");
+    let mut o = Opts { size: Some(64 << 20), vol_uuid: [3; 16], nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: Some([5; 16]), gpt: false };
+    assert!(apfs_tree_write::write(&tree, &img, &o).is_err(), "64 MiB has room for one volume only");
+    o.size = Some(1 << 30); // two volume slots; a sparse file, so it costs only what is written
+    apfs_tree_write::write(&tree, &img, &o).unwrap();
+    let c = Container::open(Box::new(FileAt::open(&img).unwrap())).unwrap();
+    let vols = c.volumes().unwrap();
+    assert_eq!(vols.iter().map(|v| (v.name.as_str(), v.role)).collect::<Vec<_>>(), [("M27", 0), ("Preboot", ROLE_PREBOOT)]);
+    // the system volume is untouched by the second one
+    let v = c.open_volume(0).unwrap();
+    let f = v.lookup("/System/f0777", true).unwrap();
+    assert_eq!(v.read_file(&f).unwrap(), b"file 777\n");
+    let pre = c.open_volume(1).unwrap();
+    let root = pre.lookup("/", true).unwrap();
+    assert!(pre.list_dir(root.id).unwrap().is_empty());
+    std::fs::remove_file(&img).unwrap();
 }
 
 #[test]

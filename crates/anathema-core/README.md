@@ -47,10 +47,11 @@ Error codes: `license`, `fetch`, `assets`, `space`, `platform`, `args`, `confirm
 | --- | --- |
 | `BOOTX64.EFI` | `cargo build --release --target x86_64-unknown-uefi -p anathema-xboot` |
 | `AnathemaAccel.kext/` | `tools/m27/kext/AnathemaAccel/build.sh`, once per source change, on a Mac |
+| `AnathemaAMFI.kext/` | `tools/m27/kext/AnathemaAMFI/build.sh`, on a Mac (it relaxes a security check, see its `policy.c`) |
 | `m27aot` | `cargo build --release` in `tools/m27/aot` |
 | `rt/` | `tools/m27/rt-manifest.sh rt`, on macOS only (the CI job `runtime objects` builds and uploads it) |
 
-`build` refuses an `rt/` without a valid `rt.manifest` (format, `built macos-sdk`, pinned commit, checksums of the five files): the same sources built on Linux without the Apple SDK produced a system that never got past launchd's early boot. `--allow-dev-rt` only downgrades that to a warning for development builds. Never build the runtime on the user's machine.
+`build` refuses an `rt/` without a valid `rt.manifest` (format, `built macos-sdk`, pinned commit, checksums of the six files): the same sources built on Linux without the Apple SDK produced a system that never got past launchd's early boot. `--allow-dev-rt` only downgrades that to a warning for development builds. Never build the runtime on the user's machine.
 
 `build` also needs `clang` 17 or newer on the build machine (m27aot compiles the lifted code with it).
 

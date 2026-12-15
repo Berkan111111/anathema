@@ -123,6 +123,7 @@ pub fn run(a: &Args) -> Result<()> {
     need(ctx.assets.join("BOOTX64.EFI"), "the anathema-xboot loader; pass --assets")?;
     need(ctx.assets.join("AnathemaAccel.kext/Contents/Info.plist"), "the prebuilt AnathemaAccel.kext")?;
     need(ctx.assets.join("AnathemaACPIPlatform.kext/Contents/Info.plist"), "the prebuilt AnathemaACPIPlatform.kext (the platform driver)")?;
+    need(ctx.assets.join("AnathemaAMFI.kext/Contents/Info.plist"), "the prebuilt AnathemaAMFI.kext (without it third-party apps do not start)")?;
     if aot_mode != "none" {
         need(ctx.assets.join(executable("m27aot")), "the m27aot recompiler")?;
         need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects, built on macOS (tools/m27/rt-manifest.sh)")?;
@@ -208,6 +209,8 @@ pub fn run(a: &Args) -> Result<()> {
             volname: "M27".into(),
             case_sensitive: false,
             role: 0,
+            // every Mac has one; without it init_featureflags aborts at boot
+            preboot: Some(apfs_tree_write::random_uuid(b"preboot")),
             gpt: false,
         };
         let part = apfs.with_extension("img.part");
@@ -219,7 +222,7 @@ pub fn run(a: &Args) -> Result<()> {
     })?;
 
     let kernel = ctx.out.join("kernel");
-    let kc_params = format!("{} {} {}", kc::stamp(), fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")))
+    let kc_params = format!("{} {} {} {}", kc::stamp(), fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
         + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
 

@@ -702,6 +702,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 volname: a.opt("name").unwrap_or("M27").to_string(),
                 case_sensitive: a.opt("case-sensitive").is_some_and(|v| v == "1"),
                 role,
+                preboot: None,
                 gpt: !a.opt("container-only").is_some_and(|v| v == "1"),
             };
             let r = apfs_tree_write::write(&tree, Path::new(outp), &opts)?;

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds m27aot's runtime objects with the real macOS SDK and pins them: tools/m27/rt-manifest.sh OUTDIR
-# Writes OUTDIR/{aot_rt.c.o,aot_abi.c.o,aot_x86.s.o,aot_cxx.cpp.o,rt.stamp,rt.manifest}. anathema-core refuses a runtime
+# Writes OUTDIR/{aot_rt.c.o,aot_abi.c.o,aot_eh.c.o,aot_x86.s.o,aot_cxx.cpp.o,rt.stamp,rt.manifest}. anathema-core refuses a runtime
 # without that manifest (crates/anathema-core/src/rt.rs): an SDK-free or Linux build of the same sources never booted.
 set -euo pipefail
 [ "$(uname -s)" = Darwin ] || { echo "rt-manifest.sh only runs on macOS: the runtime must be built with the real SDK" >&2; exit 1; }
@@ -18,7 +18,7 @@ rm -rf "$out"
 	echo "format 1"
 	echo "built macos-sdk"
 	echo "commit $commit"
-	for f in aot_rt.c.o aot_abi.c.o aot_x86.s.o aot_cxx.cpp.o rt.stamp; do
+	for f in aot_rt.c.o aot_abi.c.o aot_eh.c.o aot_x86.s.o aot_cxx.cpp.o rt.stamp; do
 		echo "sha256 $(shasum -a 256 "$out/$f" | cut -d' ' -f1) $f"
 	done
 } >"$out/rt.manifest"

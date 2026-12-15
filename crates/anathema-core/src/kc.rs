@@ -19,7 +19,7 @@ const XCP2: &[u8] = include_bytes!("../../anathema-setup/assets/xcp2.bin");
 const XCP3: &[u8] = include_bytes!("../../anathema-setup/assets/xcp3.bin");
 const XMARK: &[u8] = include_bytes!("../../../tools/m27/debian/xmark-273.bin");
 const KC_ROOTS: &str = include_str!("../../../tools/kc-roots.txt");
-const EXTRA_ROOTS: [&str; 6] = [
+const EXTRA_ROOTS: [&str; 7] = [
     "com.apple.iokit.IOSurface",
     "com.apple.iokit.IOAcceleratorFamily2",
     "com.apple.AppleGPUWrangler",
@@ -27,6 +27,8 @@ const EXTRA_ROOTS: [&str; 6] = [
     "net.summyt.anathema.accel",
     // 27.3 ships no x86 platform driver; ours replaces the ACPI, APIC and RTC kexts
     "net.summyt.anathema.acpi",
+    // answers dyld's launch policy question; AMFI below is codeless, and without an answer dyld denies @rpath loads
+    "net.summyt.anathema.amfi",
 ];
 const UNDEFER: [&str; 4] = [
     "com.apple.driver.usb.IOUSBHostHIDDevice",
@@ -58,7 +60,7 @@ const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 4;
+const LINK_REV: u32 = 5;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
@@ -245,7 +247,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     copy_dir(&ext(&k27), &ext27)?;
     ev::log(apfs_no_aks_wait(&ext27).map_err(|e| anyhow!(e))?);
     let accel = work.join("accel");
-    for k in ["AnathemaAccel.kext", "AnathemaACPIPlatform.kext"] {
+    for k in ["AnathemaAccel.kext", "AnathemaACPIPlatform.kext", "AnathemaAMFI.kext"] {
         ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }

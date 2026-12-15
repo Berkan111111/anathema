@@ -9,14 +9,14 @@
 //!   format 1
 //!   built macos-sdk
 //!   commit <40 hex digits of the anathema commit the objects were built from>
-//!   sha256 <hex> <file name>        (one line each for the four .o files and rt.stamp)
+//!   sha256 <hex> <file name>        (one line each for the five .o files and rt.stamp)
 
 use crate::{ev, fail};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub const FILES: [&str; 5] = ["aot_rt.c.o", "aot_abi.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "rt.stamp"];
+pub const FILES: [&str; 6] = ["aot_rt.c.o", "aot_abi.c.o", "aot_eh.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "rt.stamp"];
 
 /// Checks `dir` (the assets' rt folder). `dev` only downgrades a failure to a warning (for building the runtime
 /// yourself on a development machine); the shipped installer never passes it.

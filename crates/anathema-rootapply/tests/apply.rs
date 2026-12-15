@@ -73,6 +73,12 @@ fn applies_like_apply_sh() {
     put(&tree, "System/Library/dyld/dyld_shared_cache_x86_64", b"stock cache");
     put(&tree, "System/Library/dyld/dyld_shared_cache_x86_64.03", b"stock cache");
     fs::create_dir_all(tree.join("Library")).unwrap();
+    let off = ["PerfPowerServices", "centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"];
+    for j in off.iter().chain(&["ReportCrash.Root", "osanalytics.osanalyticshelper"]) {
+        put(&tree, &format!("{ld}/com.apple.{j}.plist"), &bin(&dict(vec![("Label", Value::String(j.to_string()))])));
+    }
+    put(&tree, "System/Library/LaunchAgents/com.apple.ReportCrash.plist", b"x");
+    put(&tree, "System/Library/Audio/Plug-Ins/HAL/MacAudio.driver/Contents/Info.plist", b"x");
 
     put(&pay, "cache/System/Library/dyld/dyld_shared_cache_x86_64", b"patched");
     put(&pay, "aot/list.tsv", b"usr/local/aot/foo\tfoo.x86\r\nusr/libexec/init_featureflags\tinit_featureflags.x86\n\n");
@@ -111,6 +117,19 @@ fn applies_like_apply_sh() {
     assert!(!tree.join("private/var/db/.AppleSetupDone").exists());
     assert!(!tree.join("System/Library/dyld/dyld_shared_cache_x86_64.03").exists());
     assert_eq!(fs::read(tree.join("System/Library/dyld/dyld_shared_cache_x86_64")).unwrap(), b"patched");
+
+    // the desktop fixes of apply.sh: crash reporters stay, hardware a PC lacks goes off, bootfix is installed
+    for j in off {
+        assert!(tree.join(format!("{ld}/com.apple.{j}.plist.off")).exists(), "{j} still on");
+    }
+    assert!(tree.join(format!("{ld}/com.apple.ReportCrash.Root.plist")).exists());
+    assert!(tree.join(format!("{ld}/com.apple.osanalytics.osanalyticshelper.plist")).exists());
+    assert!(tree.join("System/Library/LaunchAgents/com.apple.ReportCrash.plist").exists());
+    assert!(tree.join("System/Library/Audio/Plug-Ins/HAL/MacAudio.driver.disabled-by-anathema/Contents/Info.plist").exists());
+    assert!(!tree.join("System/Library/Audio/Plug-Ins/HAL/MacAudio.driver").exists());
+    let sh = fs::read_to_string(tree.join("usr/local/sbin/anathema-bootfix")).unwrap();
+    assert!(sh.starts_with("#!/bin/sh\n") && !sh.contains('\r'));
+    assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.bootfix.plist")).unwrap().contains("com.anathema.bootfix"));
 
     // _PanicOnCrash gone, still binary, order kept
     let (v, b) = load(&tree.join(format!("{ld}/com.apple.foo.plist")));
@@ -156,6 +175,7 @@ fn applies_like_apply_sh() {
     assert!(b);
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUser").unwrap().as_string(), Some("alice"));
     assert_eq!(v.as_dictionary().unwrap().get("MiniBuddyLaunch").unwrap().as_boolean(), Some(false));
+    assert_eq!(v.as_dictionary().unwrap().get("autoLoginUserScreenLocked").unwrap().as_boolean(), Some(false));
     assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.necp.plist")).unwrap().contains("net.necp.drop_management_level=0"));
     let moved = tree.join("System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle/Contents/file");
     assert!(moved.exists());
@@ -186,6 +206,8 @@ fn applies_like_apply_sh() {
     assert_eq!(m["/Users/alice/Library/Containers"], (501, 20, 0o700));
     assert_eq!(m["/Library/Preferences"].1, 80, "new dirs take the parent's group from the base manifest");
     assert_eq!(m["/usr/libexec/init_featureflags"], (0, 0, 0o755));
+    assert_eq!(m["/usr/local/sbin/anathema-bootfix"], (0, 0, 0o755));
+    assert_eq!(m["/Library/LaunchDaemons/com.anathema.bootfix.plist"], (0, 0, 0o644));
     assert_eq!(m["/private/etc/kcpassword"], (0, 0, 0o600));
     assert_eq!(m["/System/Library/dyld/dyld_shared_cache_x86_64"], (0, 0, 0o755));
     assert!(m.contains_key("/System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle"));

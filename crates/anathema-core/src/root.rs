@@ -270,7 +270,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         let mut h = Sha256::new();
         h.update(crate::fetch::BUILD);
         h.update(fs::read(&tool).unwrap_or_default());
-        for f in ["aot_rt.c.o", "aot_abi.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "rt.stamp"] {
+        for f in crate::rt::FILES {
             h.update(fs::read(rt.join(f)).unwrap_or_default());
         }
         format!("{:x}", h.finalize())
@@ -304,7 +304,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     ev::log(format!("{} binaries to recompile", queue.len()));
     if !queue.is_empty() {
         // m27aot links these into every binary it recompiles; a missing one only shows up as a late failure
-        let missing: Vec<&str> = ["aot_rt.c.o", "aot_abi.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "rt.stamp"].into_iter().filter(|f| !rt.join(f).is_file()).collect();
+        let missing: Vec<&str> = crate::rt::FILES.into_iter().filter(|f| !rt.join(f).is_file()).collect();
         ensure!(missing.is_empty(), "the assets in {} lack the runtime objects {} (build them with `m27aot --build-rt {}`)", ctx.assets.display(), missing.join(", "), rt.display());
     }
     let workers = (ctx.jobs / 2).max(1).min(queue.len().max(1));
