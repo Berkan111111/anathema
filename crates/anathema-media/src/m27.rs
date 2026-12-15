@@ -208,10 +208,6 @@ impl Sink {
     }
 }
 
-fn ns(t: Option<std::time::SystemTime>) -> Option<u64> {
-    t.map(|t| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0))
-}
-
 /// The host file holding the content of `rel` (no leading slash) in an extracted part, whichever store wrote it.
 pub fn content_of(part_dir: &Path, tsv: &Path, rel: &str) -> Option<PathBuf> {
     let named = part_dir.join(rel);
@@ -418,6 +414,12 @@ impl Filter {
     }
 }
 
+/// The archive's time in nanoseconds since 1970 (0 before it), straight from its fields: a SystemTime on Windows
+/// keeps only 100 ns steps, and APFS stores the full value.
+fn aa_ns(t: Option<crate::aa::Timestamp>) -> Option<u64> {
+    t.map(|t| if t.secs < 0 { 0 } else { t.secs as u64 * 1_000_000_000 + u64::from(t.nanos) })
+}
+
 fn aa_time(t: Option<crate::aa::Timestamp>) -> Option<std::time::SystemTime> {
     let t = t?;
     let d = std::time::Duration::new(t.secs.unsigned_abs(), t.nanos);
@@ -494,7 +496,7 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
         let rel = format!("/{path}");
         let mode = e.mode.unwrap_or(0) as u16;
         let (uid, gid, flags) = (e.uid.unwrap_or(0), e.gid.unwrap_or(0), e.flags.unwrap_or(0) as u32);
-        let mt = ns(aa_time(e.mtime));
+        let mt = aa_ns(e.mtime);
         let dest = out.join(&path);
         let mkparent = |d: &Path| -> Result<()> {
             match d.parent() {
