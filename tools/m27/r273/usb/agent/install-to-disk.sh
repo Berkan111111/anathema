@@ -10,12 +10,12 @@
 # is only printed as "m27inst: + <command>". Ends with "m27inst: DONE" or "m27inst: FAIL <reason>".
 # SAFETY GATE runs first, before argument parsing, even for --dry-run; no flag or env var overrides it.
 
-# ---- SAFETY GATE: real x86_64 (not Apple Silicon, not Rosetta), macOS 27.3 build 26C5056a, installer-mode marker, root volume M27
+# ---- SAFETY GATE: real x86_64 (not Apple Silicon, not Rosetta), macOS 27.3 build 26C62, installer-mode marker, root volume M27
 gate_fail() { echo "m27inst: FAIL safety gate: $1 (this only runs from the anathema 27.3 usb stick)"; exit 3; }
 [ "$(/usr/bin/uname -m)" = x86_64 ] || gate_fail "not x86_64"
 [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 0 ] || gate_fail "Apple Silicon"
 [ "$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 0 ] || gate_fail "Rosetta"
-[ "$(/usr/bin/sw_vers -buildVersion 2>/dev/null)" = 26C5056a ] || gate_fail "not build 26C5056a"
+[ "$(/usr/bin/sw_vers -buildVersion 2>/dev/null)" = 26C62 ] || gate_fail "not build 26C62"
 case $(/usr/bin/sw_vers -productVersion 2>/dev/null) in 27.3|27.3.*) ;; *) gate_fail "not macOS 27.3" ;; esac
 [ -e /usr/local/m27/installer-mode ] || gate_fail "no installer-mode marker"
 [ "$(/usr/sbin/diskutil info -plist / 2>/dev/null | /usr/bin/plutil -extract VolumeName raw -o - - 2>/dev/null)" = M27 ] || gate_fail "root volume is not named M27"

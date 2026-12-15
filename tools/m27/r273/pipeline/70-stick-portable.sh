@@ -3,7 +3,7 @@
 # no Apple tools: GNU md5sum/stat-free, mkfs.vfat + mtools for the image (no root, no loop mount, as usb/make_stick.sh).
 #   usage: 70-stick-portable.sh                  build everything
 #          70-stick-portable.sh --set-uuid [UUID]  after step 80: set boot-uuid in the finished stick image
-#   inputs : KDK 26C5056a under $KDK_DIR (a path; where they come from is not this script's business),
+#   inputs : KDK M27_KDK_BUILD (builds.conf) under $KDK_DIR (a path; where they come from is not this script's business),
 #            our kexts (AnathemaACPIPlatform, AnathemaAccel, AnathemaUSBMap): built from source on macOS with Xcode.
 #            Off a Mac the default is Mac-built copies: ACPI_KEXT=, USBMAP_KEXT= (.kext dirs) and ACCEL_KEXT= (the
 #            .kext dir or a .tar.gz from kext/AnathemaAccel/package_prebuilt.sh; default
