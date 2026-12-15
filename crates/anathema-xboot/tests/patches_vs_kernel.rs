@@ -387,3 +387,42 @@ fn amfi_stub_symbols_are_functions_of_this_kernel() {
     // the kernel, the address itself is from the KDK symbol table
     assert!(((s.osdict_metaclass - KBASE) as usize) < img.len());
 }
+
+/// The AMFI stand-in and AnathemaAMFI's MAC policy fill interface slots by offset, so the offsets must be the ones
+/// the kernel loads: a slot that moved would answer for another function.
+#[test]
+fn interface_slots_are_the_offsets_the_kernel_calls() {
+    let mut page = vec![0u8; 0x1000];
+    anathema_xboot::boot_data::write_amfi_standin(&mut page, 0, Some(&anathema_xboot::boot_data::AMFI_SYMS));
+    let filled: Vec<u32> = (0..256u32).filter(|&i| rd64(&page, i as usize * 8) != 0x800).map(|i| i * 8).collect();
+    assert_eq!(filled, [0x1a8, 0x1c8, 0x1e8]);
+    let policy = format!("{}/../../tools/m27/kext/AnathemaAMFI/policy.c", env!("CARGO_MANIFEST_DIR"));
+    let policy = std::fs::read_to_string(&policy).unwrap_or_else(|e| panic!("cannot read {policy}: {e}"));
+    assert!(policy.contains("#define ANX_SLOT_POLICY_SYSCALL (0x3a8 / 8)"));
+
+    let Some(path) = env_path("ANATHEMA_KERNEL") else {
+        eprintln!("ANATHEMA_KERNEL not set, skipping");
+        return;
+    };
+    let k = std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+    let img = kernel_image().unwrap();
+    // (function, offset, instruction up to the slot's disp32, slot): call [reg + slot], or mov rax, [rax + slot]
+    let sites: [(&str, u64, &[u8], u32); 6] = [
+        ("_ubc_cs_blob_add", 0x712, &[0xff, 0x90], 0x1a8),
+        ("_IOTaskHasEntitlement", 0x48, &[0xff, 0x91], 0x1c8),
+        ("_IOCurrentTaskHasEntitlement", 0x42, &[0xff, 0x91], 0x1c8),
+        ("__ZN12IOUserClient21copyClientEntitlementEP4taskPKc", 0x52, &[0xff, 0x91], 0x1e8),
+        ("___mac_syscall", 0x301, &[0x48, 0x8b, 0x80], 0x3a8),
+        ("___mac_syscall", 0x523, &[0x48, 0x8b, 0x80], 0x3a8),
+    ];
+    let names: Vec<&str> = sites.iter().map(|s| s.0).collect();
+    for ((name, off, op, slot), sym) in sites.into_iter().zip(find_symbols(&k, &names)) {
+        let pa = (sym.unwrap_or_else(|| panic!("no symbol {name}")) + off - KBASE) as usize;
+        let want = [op, &slot.to_le_bytes()].concat();
+        assert_eq!(&img[pa..pa + want.len()], &want[..], "{name}+{off:#x}");
+    }
+    // the boolean query's convention: (proc, key) in rdi, rsi and 0 means "has it" (test eax, eax; sete r14b)
+    let has = (find_symbols(&k, &["_IOTaskHasEntitlement"])[0].unwrap() + 0x42 - KBASE) as usize;
+    assert_eq!(&img[has..has + 6], &[0x48, 0x89, 0xc7, 0x48, 0x89, 0xde]);
+    assert_eq!(&img[has + 12..has + 21], &[0x45, 0x31, 0xf6, 0x85, 0xc0, 0x41, 0x0f, 0x94, 0xc6]);
+}
