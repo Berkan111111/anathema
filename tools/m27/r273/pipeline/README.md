@@ -46,7 +46,7 @@ Settings are in `config.sh`, and any of them can be overridden from the environm
 | 20-exports | symbol export list (x86 cache via `dsc_extractor.bundle`, on-disk x86_64 files, the arm64e cache's exports via `dyld_info` as the working target had them, stand-ins) | `$WORK/exports_all.txt` |
 | 30-root | `build_root.py` (main root tar), `build_overlay.py` (2nd stand-in batch, no diag daemon), `build_signed.py` (weakened/DSMOS-decrypted stand-ins re-signed), streamed to the QEMU host. Every thin x86_64 slice is checked against the x86 dyld cache the root ships and what it lacks is made weak (`importcheck.py`, logged in `build_root.log`) | `$DEBDIR/$NAME.inst.img`, `.overlay.tar`, `.signed.tar` |
 | 40-aot | m27aot builds of every path in `aot_targets.txt` (Dock, Finder, SystemUIServer, WallpaperAgent + its 2 appexes, WindowManager, MenuBarAgent (+ its bundle resources), and the former Tahoe stand-ins converted so far, see `../NO_TAHOE.md`); `build_root.py` puts no stand-in at those paths. The builds get the same cache check (`$WORK/aot/importcheck.log`) | `$WORK/aot` |
-| 50-payload | `gen_cache.py` (12 dyld cache patches + 4 KiB re-sign), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
+| 50-payload | `gen_cache.py` (13 dyld cache patches + 4 KiB re-sign), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
 | 60-target | blank APFS volume `M27` (fresh UUID) -> `$NAME.target.qcow2`; `debian/assemble_inst.sh` lays out the install image | `$WORK/target_uuid` |
 | 70-stick | xkernel (`kpatch_csvalid.py`), xkc.bin (kcbuild + 27.3 KDK + AnathemaACPIPlatform + selected drivers), loader, xcp/xmark, xargs with the new boot-uuid | `$WORK/stick/stick.img` |
 | 80-install | install helper boots with the install image: untar root + overlays, then `apply.sh` (the folded fix passes) | populated `$NAME.target.qcow2` |
@@ -58,13 +58,13 @@ the backup copies. Inventory sections 2 (KEEP rows), 3 (cache) and 4 (stick) map
 
 ## Cache patches and the host build
 
-`gen_cache.py` patches the build Mac's own Rosetta x86_64 cache. Its offsets are still the ones of the release candidate
-(26C5056a) and are **not ported to 26C62 yet**: on a 26C62 cache step 50 stops at the first site (`../PORT-26C62.md`).
-A host that has moved past the build the offsets fit has no original cache left. Point `CACHE_SRC` at an earlier build of the payload
+`gen_cache.py` patches the build Mac's own Rosetta x86_64 cache. It finds each patched function by symbol, checks the
+bytes there, and takes the 26C62 cache only (`../PORT-26C62.md`).
+A host that has moved past 26C62 has no original cache left. Point `CACHE_SRC` at an earlier build of the payload
 cache instead (move `$WORK/payload/cache` aside before the rebuild, the step deletes it): patches already present are
 skipped, missing ones applied, and every file is re-signed again.
 
-    CACHE_SRC=$WORK/cache-26C5056a-built NAME=fix273 ./run.sh 50
+    CACHE_SRC=$WORK/cache-26C62-built NAME=fix273 ./run.sh 50
 
 Use a new `NAME` when other overlays are backed by `$NAME.target.qcow2` on the QEMU host, and copy
 `$NAME.{inst.img,main.mb,overlay.tar,signed.tar}` from the old name first when you skip step 30.

@@ -14,7 +14,11 @@ has the same xnu. Both builds are set in [pipeline/builds.conf](pipeline/builds.
 
 KDK 26C60 dmg: 1258773035 bytes, sha256 `9950f78107eaab7447598456045c3c0e0478398cd1c915c07d9d61444ea78126`.
 
-**Nothing here has been booted.** Everything below is checked against the two kernels on disk, not on a machine.
+The kernel of KDK 26C60 is the 26C62 kernel: `System/Library/Kernels/kernel` (x86_64) and `kernel.release.t6030` from
+the dmg are byte for byte the files a Mac on 26C62 has installed (sha256 `7c4084c5...2f8b7` and `327af14c...71d95`;
+UUIDs `A1AA6C15-5137-356B-8795-9A135D3E8A0A` and `1447E398-A893-3E6E-9E30-51FF659D1EC5`).
+
+**Nothing here has been booted.** Everything below is checked against files on disk, not on a machine.
 
 ## How it was checked
 
@@ -266,37 +270,51 @@ and UUID checks to a linked collection.
 
 The kext patches did not move: `apfs.kext` `AKS_service+0xbd` applies, and the IONDRV timing patch finds its 2 hits.
 
-## Needs 26C62 userspace (not ported)
+## Dyld cache patches (pipeline/gen_cache.py)
 
-The kernel side is ported. These are keyed to the RC system's files. A Mac on 26C62 has a 26C62 x86_64 cache under
-`/System/Volumes/Preboot/Cryptexes/Rosetta`. A read-only check there found none of the 13 `gen_cache.py` sites at
-the RC offsets.
+`gen_cache.py` now names a function and an offset in it, and looks the file offset up in the cache's own symbol tables.
+The next build needs a change only where a patched function changed, plus the cache UUID (`CACHE_UUID`, which stops a
+host that has moved on from having its cache patched and shipped). The expected bytes now cover whole instructions, for
+the short patches also the one before. The libdispatch CIE is found in its `__eh_frame`, and its new value is computed
+from the address of `___objc_personality_v0`.
 
-| item | used by | on a mismatch |
+How it was checked:
+
+- Each patched function was compared RC against 26C62 instruction by instruction: all identical, and their 606 code and
+  data references resolve to the same symbols, stubs and strings (one string is Apple's build directory).
+- `ehscan.py` on the 26C62 cache finds 773 personality CIEs with one bad (libdispatch), and none bad after the patch.
+- `gen_cache.py` applies all 13 on the 26C62 cache; run again on its own output it finds all 13 already there.
+- The same lookup on the RC cache gives the old RC offsets and the old RC CIE value (`1b48abbbfa`).
+
+Offsets are of the first patched byte; old and new are the bytes that change.
+
+| patch | file | 26C5056a | 26C62 | in (26C62) | old -> new |
+|---|---|---|---|---|---|
+| fix40 CoreDisplay `UseIOPresentment` | main | 127250272 | 127225696 | `CoreDisplay::UseIOPresentment+0x0` | `803d16` -> `31c0c3` |
+| fix42 MetalDevice assert | main | 127477335 | 127452759 | `_CoreDisplay_CreateDisplayForCGXDisplayDevice+0xb24` | `740a` -> `9090` |
+| fix43 display-state header decode | main | 96363027 | 96375315 | `get_current_display_system_state+0x4dc` | `e8c030faff` -> `0f1f440000` |
+| fix45 mode gate | main | 96365144 | 96377432 | `get_current_display_system_state+0xd21` | `05` -> `7f` |
+| fix45 record gate | main | 96366544 | 96378832 | `get_current_display_system_state+0x1299` | `04` -> `7f` |
+| fix63 `prepare_layers_roi` assert | main | 287514501 | 287489933 | `CA::OGL::prepare_layers_roi+0x103` | `0f847b0f0000` -> `660f1f440000` |
+| fix273m libsecinit AppSandbox | `.06` | 545962601 | 546241129 | `_libsecinit_initializer+0x89` | `741c` -> `eb1c` |
+| fix273m `sandbox_init_with_parameters` | main | 355387396 | 355342340 | `_sandbox_init_with_parameters+0x0` | `554889e5` -> `31c0c390` |
+| fix273m `sandbox_apply_bytecode` | main | 355398258 | 355353202 | `_sandbox_apply_bytecode+0x0` | `554889e5` -> `31c0c390` |
+| fix273o TCC launch disclosure | main | 239446580 | 239422004 | `_TCCAccessLaunchDisclosurePromptIfNeeded+0x0` | `55` -> `c3` |
+| fix273y libxpc `sandbox_check` trap | main | 133792766 | 133768190 | `_xpc_objc_main+0xe2` | `7510` -> `eb10` |
+| fix273cs secure cursor assertion | main | 99416983 | 99429319 | `_XSecureCursorPositionTakeAssertion+0x60` | `742e` -> `eb2e` |
+| unwind273 libdispatch CIE | main | 144165337 | 144140761 | `__eh_frame`, the `zPR` CIE `+0x11` | `9b04000000` -> `1b481bbcfa` |
+
+Two places still hold 26C62 offsets and need the next build's: the fix273y byte check in `pipeline/guest/apply.sh`, and
+the test `payload_caches_carry_the_11_patches` in `crates/anathema-media/src/m27_apply.rs` (`M27_WORK` with
+`payload/cache`).
+
+## Other 26C62 userspace
+
+| item | used by | state |
 |---|---|---|
-| `pipeline/gen_cache.py`, 13 dyld cache patches (table below) | step 50, Mac and portable | loud: stops at the first site |
-| `pipeline/guest/apply.sh`, byte check at cache offset 133792766 | step 80 (and 60 on Linux guest) | loud now: it only printed the bytes before |
 | `known()` md5 table in `70-stick.sh` and `70-stick-portable.sh` | step 70 | warning only, by design. Not a patch: it compares with the RC bring-up stick |
 | `tools/m27/aot` runtime bridges | step 40 | no byte offsets found. Behaviour was worked out on the RC cache and needs a run |
-| `tools/m27/fixes/fix273rp.py`, `fix88-patch-da.py` | nothing (their stand-ins are gone, see `aot_targets.txt`) | not applicable |
-
-So `run.sh` stops at step 50 on a 26C62 system until the cache patches are ported (`tools/m27/cacheport.py`).
-
-| `gen_cache.py` patch | cache file | RC offset |
-|---|---|---|
-| fix40 CoreDisplay UseIOPresentment() -> false | main | 127250272 |
-| fix42 MetalDevice assert | main | 127477335 |
-| fix43 SkyLight display-state header decode | main | 96363027 |
-| fix45 mode gate | main | 96365144 |
-| fix45 record gate | main | 96366544 |
-| fix63 ogl prepare_layers_roi assert | main | 287514501 |
-| fix273m libsecinit skip AppSandbox | `.06` | 545962601 |
-| fix273m sandbox_init_with_parameters -> 0 | main | 355387396 |
-| fix273m sandbox_apply_bytecode -> 0 | main | 355398258 |
-| fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret | main | 239446580 |
-| fix273y libxpc _xpc_objc_main sandbox_check trap skipped | main | 133792766 |
-| fix273cs SkyLight XSecureCursorPositionTakeAssertion always refused | main | 99416983 |
-| unwind273 libdispatch CIE personality -> ___objc_personality_v0 | main | 144165337 |
+| `tools/m27/fixes/fix273rp.py`, `fix88-patch-da.py` | nothing (their stand-ins are gone, see `aot_targets.txt`) | not ported |
 
 `known()` now reports DIFF for `xkernel`, `xkc.bin`, `xcp*.bin` and `xmark.bin`, as expected for another kernel. Its
 entry for `xcp3.bin` already differed from the committed blob before this port. Re-pin the table after a 26C62 stick has
@@ -305,6 +323,8 @@ booted.
 ## Uncertain
 
 - Not booted, in QEMU or on hardware.
+- The Linux path takes the cache from the installer image; its UUID was not compared for 26C62. For the RC, the cache
+  from the installer and the one on an installed Mac had the same UUID.
 - `_vm_map_enter_mem_object`, which `xcp2.bin` calls, was compiled differently in this xnu build (1255 to 1242
   instructions). The prologue and the stack argument slots it reads are the same, so the call signature is taken as
   unchanged.
