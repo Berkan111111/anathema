@@ -371,6 +371,8 @@ fn one(tool: &Path, rt: &Path, clang: Option<&Path>, rel: &str, src: &Path, out:
     let ents = Command::new(tool).arg("--dump-ents").arg(src).output()?.stdout;
     let mut cmd = Command::new(tool);
     cmd.arg(src).arg("-o").arg(&tmp).arg("--work").arg(&work).arg("--jobs").arg(jobs.to_string()).arg("--portable").arg("--rt-objs").arg(rt);
+    // the program's name goes into the build (its logs, its watch file): never a blob's number
+    cmd.arg("--name").arg(rel.rsplit('/').next().unwrap_or(rel));
     if let Some(c) = clang {
         // the bundled compiler, by path (m27aot takes it from M27AOT_CC before looking on PATH)
         cmd.env("M27AOT_CC", c);
