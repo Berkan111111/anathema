@@ -190,7 +190,7 @@ const AMFI_DENY_CODE: [u8; 80] = [
 /// Boolean entitlements the stand-in answers "not held" for every process. Every other key keeps the stand-in's
 /// "held" (there is no AMFI to read real entitlements for this query). These are the ones where holding it
 /// restricts the holder or changes what kind of process the kernel takes it for, so "everybody has it" is wrong on a
-/// real system. The list is a manual pass over the keys in the 27.3 kernel (26C5056a), not Apple's per-program
+/// real system. The list is a manual pass over the keys in the 27.3 kernel (26C5056a; 26C60 has them all too), not Apple's per-program
 /// truth: the few programs that really hold one (JavaScriptCore's `jsc` and WebKit's WebContent hold single-jit)
 /// lose that hardening here.
 pub const AMFI_DENIED_ENTITLEMENTS: &[&str] = &[
