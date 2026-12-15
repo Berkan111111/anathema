@@ -47,7 +47,7 @@ must be >= 64 GB.
 
 ## Safety gate
 
-Both the app (`GateFailure`, called first in `applicationDidFinishLaunching`) and `install-to-disk.sh` (top of file, before argument parsing) refuse unless: x86_64, no `hw.optional.arm64`, not Rosetta, build `26C5056a`, version 27.3, `/usr/local/m27/installer-mode` exists, root volume named `M27`. No flag or env var overrides it; `--dry-run` is gated too, so it only works on the stick or the VM.
+Both the app (`GateFailure`, called first in `applicationDidFinishLaunching`) and `install-to-disk.sh` (top of file, before argument parsing) refuse unless: x86_64, no `hw.optional.arm64`, not Rosetta, build `26C62`, version 27.3, `/usr/local/m27/installer-mode` exists, root volume named `M27`. No flag or env var overrides it; `--dry-run` is gated too, so it only works on the stick or the VM.
 
 ## Dev / dry run
 

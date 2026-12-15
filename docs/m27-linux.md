@@ -1,6 +1,6 @@
 # Building the macOS 27.3 target and boot stick on Linux
 
-The [portable pipeline](../tools/m27/r273/pipeline/) reads a 26C5056a installer on an x86_64 Linux host. Steps 81 and 82 can create a target disk without a guest. The EFI image built by step 70 still needs that disk.
+The [portable pipeline](../tools/m27/r273/pipeline/) reads a 26C62 installer on an x86_64 Linux host. Steps 81 and 82 can create a target disk without a guest. The EFI image built by step 70 still needs that disk.
 
 > [!WARNING]
 > The commands below document the original pipeline for maintainers. Its preflight and step 10 still require Tahoe inputs. They do not reproduce a build from 27-only inputs. The [separate installer branch](../ARCHITECTURE.md#work-on-other-branches) requires a runtime built with the macOS SDK after an SDK-free build stalled before login. See [the two QEMU runs](../PROGRESS.md#2026-12-13).
@@ -9,24 +9,23 @@ What runs on Linux, and what still needs something else:
 
 | step | script | on Linux |
 |---|---|---|
-| 05 | `05-src-portable.sh` | 27.3 system tree from the 26C5056a installer (new) |
+| 05 | `05-src-portable.sh` | 27.3 system tree from the 26C62 installer (new) |
 | 10 | `10-tahoe-portable.sh` | yes (already portable) |
 | 20 | `20-exports-portable.sh` | yes (new) |
 | 30 | `30-root-portable.sh` | yes (new) |
 | 40 | `40-aot-portable.sh` | yes (already portable) |
 | 50 | `50-payload-portable.sh` | yes (new) |
 | 60 | `60-target-portable.sh` | yes (already portable) |
-| 70 | `70-stick-portable.sh` | yes, but needs a **prebuilt AnathemaAccel.kext** (see Limits) |
+| 70 | `70-stick-portable.sh` | yes: our kexts build with LLVM clang + `anathema-kextld` once the SDK's kernel headers are fetched (below) |
 | 81 + 82 | `81-install-host.sh`, `82-disk-host.sh` | yes, **default**: replaces 60 and 80, no macOS guest (see "Host path") |
 | 60 / 80 | install | only with `INSTALL=guest`: needs a macOS guest that runs `guest/inst.sh` (see step 80) |
 | 90 | `90-boot.sh` | yes, with `DEB=local` |
 
 ## Licenses
 
-macOS 27.3 (26C5056a) is pre-release software. `fetch_apple.py 26C5056a` shows Apple's pre-release (seed) agreement
-and stops unless you type `AGREE`; the downloaded build is then yours to use under those terms, which include
-confidentiality. Tahoe 26.7.3 (25G342) comes under Apple's normal macOS license, which also says where macOS may be
-installed and virtualized. The Kernel Debug Kits are Apple's too. Read the terms yourself; this page is not legal
+macOS 27.3 (26C62) and Tahoe 26.7.3 (25G342) come under Apple's normal macOS license, which also says where macOS
+may be installed and virtualized. `fetch_apple.py` shows it and stops unless you type `AGREE`. The Kernel Debug Kits
+are Apple's too. Read the terms yourself; this page is not legal
 advice. Do not share the downloads, the extracted trees or the images you build.
 
 ## Host
@@ -60,7 +59,7 @@ disk with room and write:
 export WORK=/data/m27            # this directory
 export DEB=local                 # QEMU runs on this machine
 export DEBDIR=$WORK/deb          # images for QEMU (inst.img, target.qcow2, stick)
-export M27_DMG=apple             # or the path of a 26C5056a SharedSupport.dmg you already have
+export M27_DMG=apple             # or the path of a 26C62 SharedSupport.dmg you already have
 export TAHOE=apple               # or the path of a 25G342 SharedSupport.dmg / InstallAssistant.pkg
 export KDK_DIR=$WORK/kdk
 # Arch, Fedora: OVMF is not in /usr/share/OVMF
@@ -74,15 +73,15 @@ Then, in every shell: `export WORK=/data/m27` (the steps find `config.local.sh` 
 
 - 27.3 and Tahoe installers: steps 05 and 10 fetch them with `M27_DMG=apple` / `TAHOE=apple` (18.7 GB and 18.4 GB,
   from Apple's software update servers, after the license prompt). Or fetch them first:
-  `python3 fetch_apple.py 26C5056a --dest $WORK/dl27` and `python3 fetch_apple.py 25G342 --dest $WORK/dl`.
-- The target needs only KDK 26C5056a. Run this from the repository root with `WORK` set. If you configured a custom `KDK_DIR`, export it in this shell too.
+  `python3 fetch_apple.py 26C62 --dest $WORK/dl27` and `python3 fetch_apple.py 25G342 --dest $WORK/dl`.
+- The target needs only KDK 26C60 (26C62 has no KDK of its own, 26C60 has the same kernel source). Run this from the repository root with `WORK` set. If you configured a custom `KDK_DIR`, export it in this shell too.
 
   ```
   cargo build --release -p anathema-media
   M=target/release/anathema-media
   KDK_DIR=${KDK_DIR:-"${WORK:?set WORK first}/kdk"}
-  dmg=$("$M" kdk fetch 26C5056a --out "$KDK_DIR")
-  "$M" kdk extract "$dmg" "$KDK_DIR/k_26C5056a/kdk_files"
+  dmg=$("$M" kdk fetch 26C60 --out "$KDK_DIR")
+  "$M" kdk extract "$dmg" "$KDK_DIR/k_26C60/kdk_files"
   cd tools/m27/r273/pipeline
   ```
 
@@ -101,8 +100,15 @@ Step 40 reads runtime objects from `AOT_RT_OBJS` (default `$WORK/prebuilt/rt`). 
 ./40-aot-portable.sh        # recompile the paths in aot_targets.txt
 ./50-payload-portable.sh    # $WORK/payload.tar (6.7 GiB)                                   ~15 s
 ./60-target-portable.sh     # blank target qcow2 + the full install image                   ~15 s
-ACCEL_KEXT=/path/AnathemaAccel.kext ./70-stick-portable.sh   # $WORK/stick/stick.img        ~10 s
+../../kext/fetch_kernel_headers.py  # Apple's SDK license, then Kernel.framework headers -> $WORK/sdk  ~70 MB
+M27_KEXT_LINUX=1 ./70-stick-portable.sh   # builds our kexts (opt-in), $WORK/stick/stick.img   ~1 min
 ```
+
+`fetch_kernel_headers.py` shows the license of Apple's Command Line Tools SDK (from its distribution file in Apple's
+update catalog) and downloads nothing until you type AGREE; then it keeps only `Kernel.framework/Headers` from the SDK
+package. Step 70 builds AnathemaACPIPlatform, AnathemaAccel and AnathemaUSBMap from source against them: clang
+compiles with `-target x86_64-apple-macos`, and `anathema-kextld` (crates/anathema-kc) links the objects into a kext
+(what `ld -kext` does on a Mac). A prebuilt AnathemaAccel still works with `ACCEL_KEXT=`.
 
 Steps 60 and 70 above show the guest workflow. That path sets `boot-uuid` after step 80. The default host path skips step 60 and runs 70 after 82.
 
@@ -123,7 +129,7 @@ No step uses ssh or a toolbox VM (`DEB=local` and `DEBDIR=$WORK/deb` are the Lin
 - 90 boots stick + qcow2 (snapshot=on). `vm.sh` takes `MEM` (8G), `VNC` (display 1), `CPU` (`EPYC-Rome,kvm=on` on AMD),
   finds Arch's OVMF itself and converts screenshots with ImageMagick when `pnmtopng` is missing.
 - `00-preflight.sh` (Linux branch) checks tools (python3, cargo, clang, zstd, qemu-img, qemu-system-x86_64, socat, mkfs.vfat,
-  mtools), anathema-media, the 26C5056a kernel and extensions, `/dev/kvm`, OVMF, and free space for the step you start from.
+  mtools), anathema-media, the 26C60 kernel and extensions, `/dev/kvm`, OVMF, and free space for the step you start from.
 
 Space (host path, measured on btrfs with zstd): tree ~28 GB + container ~28 GB (41 GB on disk together), then the qcow2 ~28 GB.
 Short of disk: `TREE=/dev/shm/tree273 ./81-install-host.sh` (tmpfs, 32 GB), and `DELETE_CONTAINER=1 ./82-disk-host.sh`
@@ -200,7 +206,7 @@ CPU=Haswell-noTSX,stepping=3 SECS=900 ./90-boot.sh
 
 | what | size |
 |---|---|
-| downloads: two SharedSupport images and the 26C5056a KDK | 37 GB + 1.26 GB before KDK extraction |
+| downloads: two SharedSupport images and the 26C60 KDK | 37 GB + 1.26 GB before KDK extraction |
 | `$WORK/root27` (step 05; delete after step 50) | 39 GiB |
 | `$WORK/tahoe_x86*`, exports, aot, payload dir, `payload.tar` | ~16 GiB |
 | `$DEBDIR`: `inst.img` (35 GiB) + `overlay`/`signed` tars | ~36 GiB |
@@ -210,8 +216,11 @@ Copy-on-write filesystems (btrfs, xfs with reflink) need noticeably less.
 
 ## Limits
 
-- **AnathemaAccel.kext** is still built with Xcode (`tools/m27/kext/AnathemaAccel/package_prebuilt.sh` on a Mac);
-  `70-stick-portable.sh` takes it as `ACCEL_KEXT=` (kext dir or `.tar.gz`). Building it on Linux is a separate change.
+- **Our kexts** build on Linux with the SDK's Kernel.framework headers (`tools/m27/kext/fetch_kernel_headers.py`,
+  under Apple's SDK license) and `anathema-kextld`, when step 70 is run with `M27_KEXT_LINUX=1`. That is opt-in: the
+  Linux builds are not yet shown equivalent to the Mac-built ones (`tools/m27/kext/README.md`), so without it step 70
+  wants Mac-built kexts (`ACPI_KEXT=`, `ACCEL_KEXT=`, `USBMAP_KEXT=`). Only the kexts step 70 builds (ACPIPlatform, Accel, USBMap) are
+  wired up; the others' `build.sh` run the same way through `tools/m27/kext/portable/build.sh DIR`.
 - **Step 80** needs a Mac once for `ws_inst.img`, or a macOS VM of your own (above).
 - `xkc.bin` and `BOOTX64.EFI` differ from the Mac's build (directory order on non-APFS filesystems, PE timestamp;
   see `README-portable.md`). Everything else on the stick is byte-identical.

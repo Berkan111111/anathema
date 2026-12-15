@@ -25,8 +25,8 @@ path = "src/bin/tui.rs"
 [dependencies]
 anathema-kc = { path = "../anathema-kc" }
 anathema-media = { path = "../anathema-media" }
-crossterm = "0.28"
-ratatui = "0.29"
+crossterm = "0.29"
+ratatui = "0.30"
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts"], optional = true }
@@ -36,7 +36,7 @@ default = ["gui"]
 gui = ["dep:eframe"]
 
 [dependencies.windows-sys]
-version = "0.61"
+version = "0.101"
 features = [
     "Win32_Foundation",
     "Win32_Security",

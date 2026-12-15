@@ -35,7 +35,7 @@ fn stamp_mismatch_forces_rebuild() {
     let cache = temp("stale");
     seed_cache(&cache, "an older setup");
     let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-    assert_eq!(err, "fetch called for 26C5056a");
+    assert_eq!(err, "fetch called for 26C60");
 }
 
 #[test]
@@ -116,8 +116,11 @@ fn kexts_xcp3_starts_are_linked() {
     let c = kc_config(Path::new("S"), Path::new("K"));
     let ids: Vec<String> = anathema_setup::XCP3
         .split(|&b| b == 0)
-        .filter_map(|s| std::str::from_utf8(s).ok())
-        .filter_map(|s| s.find("com.apple.").map(|i| s[i..].to_string()))
+        // the strings are packed, so one can follow code bytes with no NUL between: look for the id in the raw bytes
+        .filter_map(|s| s.windows(10).position(|w| w == b"com.apple.").map(|i| &s[i..]))
+        .filter_map(|s| std::str::from_utf8(s).ok().map(str::to_string))
+        // the sandbox stand-in also names an entitlement (com.apple.private.sandbox.profile:embedded); ids have no ':'
+        .filter(|s| !s.contains(':'))
         .collect();
     assert_eq!(
         ids,
@@ -203,7 +206,7 @@ mod review_fixes {
         let cache = temp("otherpin");
         mark(&cache.join(KDK_27.build), "an older sha256");
         let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert_eq!(err, "fetch called for 26C5056a");
+        assert_eq!(err, "fetch called for 26C60");
     }
 
     #[test]
@@ -228,7 +231,7 @@ mod review_fixes {
         assert!(need < 2_200_000_000, "{need}");
         // the reviewer's case: 2.4 GB free goes on to the download instead of refusing
         let err = prepare_with(&cache, 2_400_000_000, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert_eq!(err, "fetch called for 26C5056a");
+        assert_eq!(err, "fetch called for 26C60");
     }
 
     #[test]
