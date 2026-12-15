@@ -147,7 +147,7 @@ pub struct TreeReport {
     pub verified: u64,
 }
 
-const META_HEADER: &str = "path\ttype\tmode\tuid\tgid\tflags\tsize\tsha256\ttarget\txattrs\tmtime\tblob\n";
+const META_HEADER: &str = "path\ttype\tmode\tuid\tgid\tflags\tsize\tsha256\ttarget\txattrs\tmtime\tblob\txattr_values\n";
 
 /// Where extracted file contents go. `Tree` writes every entry under its own name (symlinks, modes and hard links
 /// where the host has them). `Blobs` writes only file contents, one numbered file per inode under `b/`, and leaves
@@ -231,9 +231,13 @@ fn esc(s: &str) -> String {
 
 /// One row of the meta TSV (without the trailing newline).
 #[allow(clippy::too_many_arguments)]
-fn meta_row(path: &str, ty: char, mode: u16, uid: u32, gid: u32, flags: u32, size: u64, sha: &str, target: &str, xattrs: &[String], mtime: Option<u64>, blob: &str) -> String {
+fn meta_row(path: &str, ty: char, mode: u16, uid: u32, gid: u32, flags: u32, size: u64, sha: &str, target: &str, xattrs: &[(String, Vec<u8>)], mtime: Option<u64>, blob: &str) -> String {
+    use base64::Engine;
     let mtime = mtime.map(|t| t.to_string()).unwrap_or_default();
-    format!("{}\t{ty}\t{:o}\t{uid}\t{gid}\t{flags:x}\t{size}\t{sha}\t{}\t{}\t{mtime}\t{blob}", esc(path), mode & 0o7777, esc(target), esc(&xattrs.join(",")))
+    let names: Vec<&str> = xattrs.iter().map(|(n, _)| n.as_str()).collect();
+    // name=base64(value), so a build can carry them (core --carry-meta); the names column stays as it was
+    let values: Vec<String> = xattrs.iter().map(|(n, v)| format!("{n}={}", base64::engine::general_purpose::STANDARD.encode(v))).collect();
+    format!("{}\t{ty}\t{:o}\t{uid}\t{gid}\t{flags:x}\t{size}\t{sha}\t{}\t{}\t{mtime}\t{blob}\t{}", esc(path), mode & 0o7777, esc(target), esc(&names.join(",")), esc(&values.join(",")))
 }
 
 struct Tee<W: Write> {
@@ -252,11 +256,16 @@ impl<W: Write> Write for Tee<W> {
     }
 }
 
-fn xattr_list(v: &apfs::Volume, i: &apfs::Inode) -> Vec<String> {
+fn xattr_list(v: &apfs::Volume, i: &apfs::Inode) -> Vec<(String, Vec<u8>)> {
+    // names first: a compressed file's resource fork is never read just to be left out
     v.xattr_names(i.id)
         .unwrap_or_default()
         .into_iter()
         .filter(|n| !(i.compressed() && (n == "com.apple.decmpfs" || n == "com.apple.ResourceFork")) && n != "com.apple.fs.symlink")
+        .map(|n| {
+            let val = v.xattr(i.id, &n).ok().flatten().unwrap_or_default();
+            (n, val)
+        })
         .collect()
 }
 
@@ -507,7 +516,7 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
                     std::fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
                     dirs.push((dest, mode, aa_time(e.mtime), path.matches('/').count()));
                 }
-                let x: Vec<String> = rd.xattrs()?.iter().map(|x| x.name.clone()).collect();
+                let x: Vec<(String, Vec<u8>)> = rd.xattrs()?.iter().map(|x| (x.name.clone(), x.value.clone())).collect();
                 rep.dirs += 1;
                 writeln!(meta, "{}", meta_row(&rel, 'd', mode, uid, gid, flags, 0, "", "", &x, mt, ""))?;
             }
@@ -522,7 +531,7 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
                     #[cfg(unix)]
                     std::os::unix::fs::symlink(&target, &dest).with_context(|| format!("creating link {}", dest.display()))?;
                 }
-                let x: Vec<String> = rd.xattrs()?.iter().map(|x| x.name.clone()).collect();
+                let x: Vec<(String, Vec<u8>)> = rd.xattrs()?.iter().map(|x| (x.name.clone(), x.value.clone())).collect();
                 rep.symlinks += 1;
                 writeln!(meta, "{}", meta_row(&rel, 'l', mode, uid, gid, flags, 0, "", &target, &x, mt, ""))?;
             }
@@ -571,7 +580,7 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
                     }
                     Ok(n)
                 })();
-                let x: Vec<String> = rd.xattrs()?.iter().map(|x| x.name.clone()).collect();
+                let x: Vec<(String, Vec<u8>)> = rd.xattrs()?.iter().map(|x| (x.name.clone(), x.value.clone())).collect();
                 let sha = match res {
                     Ok(n) => {
                         rep.files += 1;
@@ -1089,10 +1098,10 @@ mod tests {
 
     #[test]
     fn meta_row_format() {
-        let x = vec!["com.apple.quarantine".to_string(), "a".to_string()];
-        assert_eq!(meta_row("/usr/bin/ls", 'f', 0o100755, 0, 80, 0x20, 1234, "ab", "", &x, Some(7), "b/000/000003"), "/usr/bin/ls\tf\t755\t0\t80\t20\t1234\tab\t\tcom.apple.quarantine,a\t7\tb/000/000003");
-        assert_eq!(meta_row("/bin/x", 'l', 0o120755, 501, 20, 0, 0, "", "../y", &[], None, ""), "/bin/x\tl\t755\t501\t20\t0\t0\t\t../y\t\t\t");
-        assert_eq!(meta_row("/a\tb", 'd', 0o41777, 0, 0, 0, 0, "", "", &[], Some(0), ""), "/a\\tb\td\t1777\t0\t0\t0\t0\t\t\t\t0\t");
+        let x = vec![("com.apple.quarantine".to_string(), b"q".to_vec()), ("a".to_string(), vec![])];
+        assert_eq!(meta_row("/usr/bin/ls", 'f', 0o100755, 0, 80, 0x20, 1234, "ab", "", &x, Some(7), "b/000/000003"), "/usr/bin/ls\tf\t755\t0\t80\t20\t1234\tab\t\tcom.apple.quarantine,a\t7\tb/000/000003\tcom.apple.quarantine=cQ==,a=");
+        assert_eq!(meta_row("/bin/x", 'l', 0o120755, 501, 20, 0, 0, "", "../y", &[], None, ""), "/bin/x\tl\t755\t501\t20\t0\t0\t\t../y\t\t\t\t");
+        assert_eq!(meta_row("/a\tb", 'd', 0o41777, 0, 0, 0, 0, "", "", &[], Some(0), ""), "/a\\tb\td\t1777\t0\t0\t0\t0\t\t\t\t0\t\t");
         assert_eq!(blob_name(0x1234), "b/001/001234");
     }
 
@@ -1199,8 +1208,8 @@ mod tests {
         let r = rows(&meta);
         let by = |p: &str| r.iter().find(|x| x[0] == p).unwrap_or_else(|| panic!("no row for {p}")).clone();
         let sha_hello = hash::hex(&sha2::Sha256::digest(b"hello"));
-        assert_eq!(by("/usr/bin/tool"), ["/usr/bin/tool", "f", "755", "0", "80", "20", "5", &sha_hello, "", "com.apple.test", "1700000000000000005", ""]);
-        assert_eq!(by("/usr/bin/tool2"), ["/usr/bin/tool2", "h", "755", "0", "80", "20", "5", "", "/usr/bin/tool", "com.apple.test", "1700000000000000005", ""]);
+        assert_eq!(by("/usr/bin/tool"), ["/usr/bin/tool", "f", "755", "0", "80", "20", "5", &sha_hello, "", "com.apple.test", "1700000000000000005", "", "com.apple.test=dmFs"]);
+        assert_eq!(by("/usr/bin/tool2"), ["/usr/bin/tool2", "h", "755", "0", "80", "20", "5", "", "/usr/bin/tool", "com.apple.test", "1700000000000000005", "", "com.apple.test=dmFs"]);
         assert_eq!(by("/var/tool3")[1], "h");
         assert_eq!(by("/usr/bin")[1..4], ["d", "555", "0"]);
         assert_eq!(by("/usr/bin/link")[1], "l");
@@ -1271,8 +1280,9 @@ mod tests {
         let (rt, rb) = (rows(&mt), rows(&mb));
         assert_eq!(rt.len(), rb.len());
         for (a, b) in rt.iter().zip(&rb) {
-            assert_eq!(a.len(), 12);
+            assert_eq!(a.len(), 13);
             assert_eq!(a[..11], b[..11], "row {}", a[0]);
+            assert_eq!(a[12], b[12], "row {}", a[0]);
             assert_eq!(a[11], "");
             match b[1].as_str() {
                 "f" | "h" => {
