@@ -2,7 +2,7 @@
 //! the root, write the APFS image, link the kernel collection and lay out the EFI partition. Each step leaves a
 //! stamp in OUT/.done and is skipped on the next run while its inputs are the same.
 
-use crate::{ev, fail, fetch, kc, payload, root, Args};
+use crate::{direct, ev, fail, fetch, kc, payload, root, Args};
 use anathema_media::{apfs_tree, apfs_tree_write, m27};
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -16,6 +16,19 @@ pub struct Ctx {
     pub jobs: usize,
     /// How `extract` keeps the installer's files: named (tree) or as content blobs (see `m27::Store`).
     pub store: m27::Store,
+    /// The volume is written straight from the entry lists (`direct`), never as a tree on the host.
+    pub image_from_entries: bool,
+}
+
+/// `--deterministic`: the login account's generated uid, its creation time, the build's own time stamp and the
+/// volume and container UUIDs.
+pub(crate) const TEST_USER_UUID: &str = "A1B2C3D4-0000-4000-8000-000000000001";
+pub(crate) const TEST_TIME_NS: u64 = 1_796_594_400_000_000_000;
+pub(crate) const TEST_VOL_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 1];
+pub(crate) const TEST_NX_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 2];
+
+fn now_ns() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
 }
 
 struct Steps {
@@ -69,8 +82,8 @@ fn executable(name: &str) -> String {
 }
 
 pub fn run(a: &Args) -> Result<()> {
-    if !cfg!(unix) {
-        return fail("platform", "`build` needs symbolic links and Unix file modes", "build the stick on Linux or macOS");
+    if !cfg!(unix) && (a.opt("store") == Some("tree") || a.opt("image-from") == Some("tree")) {
+        return fail("platform", "a tree store and an image from a tree need symbolic links and Unix file modes", "leave --store and --image-from at their defaults");
     }
     let assets = match a.path("assets") {
         Some(p) => p,
@@ -91,6 +104,12 @@ pub fn run(a: &Args) -> Result<()> {
             None if cfg!(windows) => m27::Store::Blobs,
             None => m27::Store::Tree,
             Some(o) => return fail("args", format!("--store is tree or blobs, not {o}"), ""),
+        },
+        image_from_entries: match a.opt("image-from") {
+            Some("entries") => true,
+            Some("tree") => false,
+            None => cfg!(windows),
+            Some(o) => return fail("args", format!("--image-from is entries or tree, not {o}"), ""),
         },
     };
     let aot_mode = a.opt("aot").unwrap_or("all").to_string();
@@ -178,24 +197,32 @@ pub fn run(a: &Args) -> Result<()> {
 
     let tree = ctx.out.join("tree");
     let manifest = ctx.out.join("manifest.jsonl");
-    steps.run("root", "Assembling and patching the system", &account_stamp, || {
+    let pay = ctx.out.join("payload");
+    // --deterministic (tests): the values a build draws at random or from the clock are fixed, so two builds of the
+    // same inputs can be compared byte for byte
+    let deterministic = a.flag("deterministic");
+    let fixed = if deterministic {
+        anathema_rootapply::Fixed { uuid: Some(TEST_USER_UUID.into()), now: Some(TEST_TIME_NS as f64 / 1e9) }
+    } else {
+        anathema_rootapply::Fixed::default()
+    };
+    let from_entries = ctx.image_from_entries;
+    let root_params = format!("{account_stamp} {} {deterministic}", if from_entries { "entries" } else { "tree" });
+    steps.run("root", "Assembling and patching the system", &root_params, || {
         let _ = std::fs::remove_dir_all(&tree);
+        let _ = std::fs::remove_file(&manifest);
+        if from_entries {
+            // the root is put together in memory when the volume is written; only the payload goes to disk
+            return payload::make(&inputs, &aot_dir, &pay, &account);
+        }
         let base = ctx.out.join("base.jsonl");
         root::assemble(&inputs, &aot_dir, &tree, &base)?;
-        let pay = ctx.out.join("payload");
         payload::make(&inputs, &aot_dir, &pay, &account)?;
         let applied = ctx.out.join("apply.jsonl");
-        let args: Vec<String> = [
-            tree.display().to_string(),
-            pay.display().to_string(),
-            "--manifest".into(),
-            applied.display().to_string(),
-            "--base-manifest".into(),
-            base.display().to_string(),
-            "--move-cache".into(),
-        ]
-        .into();
-        anathema_rootapply::run(&args)?;
+        let mut t = anathema_rootapply::Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base)?);
+        t.open_up()?;
+        let t = anathema_rootapply::apply(t, &pay, None, true, &fixed)?;
+        t.write_manifest(&applied)?;
         let mut all = std::fs::read(&base)?;
         all.extend(std::fs::read(&applied)?);
         std::fs::write(&manifest, all)?;
@@ -206,19 +233,26 @@ pub fn run(a: &Args) -> Result<()> {
     let uuid_file = ctx.out.join("volume-uuid");
     let size_arg = a.opt("size").map(str::to_string);
     steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto"), || {
-        let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
-        let (t, stats) = apfs_tree::load(&tree, &m)?;
-        ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
-        let bytes: u64 = dir_bytes(&tree)?;
+        let (t, bytes) = if from_entries {
+            let now = if deterministic { TEST_TIME_NS } else { now_ns() };
+            let (t, bytes) = direct::build(&inputs, &aot_dir, &pay, &fixed, now)?;
+            ev::log(format!("{} inodes, straight from the entry lists", t.inodes.len()));
+            (t, bytes)
+        } else {
+            let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
+            let (t, stats) = apfs_tree::load(&tree, &m)?;
+            ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
+            (t, dir_bytes(&tree)?)
+        };
         let size = match &size_arg {
             Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
             None => container_size(bytes),
         };
-        let vol_uuid = apfs_tree_write::random_uuid(source_id.as_bytes());
+        let vol_uuid = if deterministic { TEST_VOL_UUID } else { apfs_tree_write::random_uuid(source_id.as_bytes()) };
         let opts = apfs_tree_write::Opts {
             size: Some(size),
             vol_uuid,
-            nx_uuid: apfs_tree_write::random_uuid(&vol_uuid),
+            nx_uuid: if deterministic { TEST_NX_UUID } else { apfs_tree_write::random_uuid(&vol_uuid) },
             volname: "M27".into(),
             case_sensitive: false,
             role: 0,
@@ -250,7 +284,7 @@ pub fn run(a: &Args) -> Result<()> {
     Ok(())
 }
 
-fn dir_bytes(p: &Path) -> Result<u64> {
+pub(crate) fn dir_bytes(p: &Path) -> Result<u64> {
     let mut n = 0;
     for e in std::fs::read_dir(p)? {
         let e = e?;

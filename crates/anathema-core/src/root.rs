@@ -3,6 +3,7 @@
 
 use crate::build::Ctx;
 use crate::ev;
+use crate::inputs::Part;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -35,7 +36,7 @@ const SKIP: [&str; 10] = [
     "usr/standalone/firmware/",
     "System/Library/KernelCollections/",
 ];
-const MOUNT_POINTS: [&str; 15] = [
+pub(crate) const MOUNT_POINTS: [&str; 15] = [
     "System/Volumes",
     "System/Volumes/Data",
     "System/Volumes/Preboot",
@@ -53,42 +54,30 @@ const MOUNT_POINTS: [&str; 15] = [
     "System/Library/dyld",
 ];
 
-struct Entry {
-    kind: char,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    /// the extracted file
-    src: PathBuf,
-    target: String,
+pub(crate) struct Entry {
+    pub kind: char,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    /// the host file with the content (its own extracted name, its first name's for a hard link, or a blob)
+    pub src: PathBuf,
+    pub target: String,
+    /// the installer's time of the content, when known
+    pub mtime: Option<u64>,
 }
 
-fn unesc(s: &str) -> String {
-    s.replace("\\n", "\n").replace("\\t", "\t")
-}
-
-/// Reads one part's TSV into `out` under root-relative names. `prefix` selects and strips (the Data template).
-fn read_part(inputs: &Path, part: &str, out: &mut BTreeMap<String, Entry>, map: impl Fn(&str) -> Option<String>) -> Result<()> {
-    let dir = inputs.join(part);
-    let tsv = inputs.join(format!("{part}.tsv"));
-    let text = fs::read_to_string(&tsv).with_context(|| format!("reading {}", tsv.display()))?;
-    for line in text.lines().skip(1) {
-        let c: Vec<&str> = line.split('\t').collect();
-        ensure!(c.len() >= 9, "{}: short row", tsv.display());
-        let path = unesc(c[0]);
-        let path = path.trim_start_matches('/');
+/// Reads one part's rows into `out` under root-relative names. `map` selects and renames (the Data template).
+fn read_part(part: &Part, out: &mut BTreeMap<String, Entry>, map: impl Fn(&str) -> Option<String>) -> Result<()> {
+    for path in &part.order {
         let Some(rel) = map(path) else { continue };
         if rel.is_empty() {
             continue;
         }
-        let kind = c[1].chars().next().context("empty type")?;
-        let target = unesc(c[8]);
+        let row = &part.rows[path];
         // a hard link is its first name's content
-        let (kind, src) = match kind {
-            'h' => ('f', dir.join(target.trim_start_matches('/'))),
-            k => (k, dir.join(path)),
-        };
-        let e = Entry { kind, mode: u32::from_str_radix(c[2], 8)?, uid: c[3].parse()?, gid: c[4].parse()?, src, target };
+        let kind = if row.kind == 'h' { 'f' } else { row.kind };
+        let mtime = if kind == 'f' { part.mtime(path, row) } else { row.mtime };
+        let e = Entry { kind, mode: row.mode, uid: row.uid, gid: row.gid, src: part.content(path, row), target: row.target.clone(), mtime };
         out.insert(rel, e);
     }
     Ok(())
@@ -121,17 +110,19 @@ fn open_up(root: &Path) {
 #[cfg(not(unix))]
 fn open_up(_root: &Path) {}
 
-fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
+pub(crate) fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
     open_up(inputs);
     let skipped = |p: &str| SKIP.iter().any(|s| p.starts_with(s) || (p.len() + 1 == s.len() && s.starts_with(p)));
     let mut out = BTreeMap::new();
-    read_part(inputs, "system", &mut out, |p| p.strip_prefix(TEMPLATE).map(str::to_string))?;
-    read_part(inputs, "system", &mut out, |p| {
+    let system = Part::load(inputs, "system")?;
+    let rosetta = Part::load(inputs, "cryptex-rosetta")?;
+    read_part(&system, &mut out, |p| p.strip_prefix(TEMPLATE).map(str::to_string))?;
+    read_part(&system, &mut out, |p| {
         let top = p.split('/').next().unwrap_or(p);
         let wanted = matches!(top, "System" | "usr" | "bin" | "sbin") || matches!(p, "etc" | "tmp" | "var" | ".file");
         (wanted && !skipped(p)).then(|| p.to_string())
     })?;
-    read_part(inputs, "cryptex-rosetta", &mut out, |p| (!p.starts_with("System/Library/dyld/aot_shared_cache")).then(|| p.to_string()))?;
+    read_part(&rosetta, &mut out, |p| (!p.starts_with("System/Library/dyld/aot_shared_cache")).then(|| p.to_string()))?;
     Ok(out)
 }
 
@@ -191,7 +182,7 @@ pub fn slice_of(head: &[u8]) -> Slice {
 
 /// Opens a file for reading. Apple ships some programs execute-only (visudo is 0111), and the
 /// extractor keeps the real modes, so the owner gets read access back for the duration of the open.
-fn open_readable(p: &Path) -> Result<fs::File> {
+pub(crate) fn open_readable(p: &Path) -> Result<fs::File> {
     match fs::File::open(p) {
         Ok(f) => Ok(f),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -206,7 +197,7 @@ fn open_readable(p: &Path) -> Result<fs::File> {
     }
 }
 
-fn head_of(p: &Path) -> Result<Vec<u8>> {
+pub(crate) fn head_of(p: &Path) -> Result<Vec<u8>> {
     let mut f = open_readable(p)?;
     let mut head = vec![0u8; 4096];
     let mut n = 0;
@@ -244,7 +235,7 @@ fn aot_list(mode: &str) -> HashSet<String> {
     out
 }
 
-fn flat(rel: &str) -> String {
+pub(crate) fn flat(rel: &str) -> String {
     rel.replace(['/', ' '], "_")
 }
 
@@ -339,14 +330,30 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     ev::log(format!("{} recompiled, {} left out", queue.len() - failed.len(), failed.len()));
     // the x86 cache the root ships lacks some of what the builds import: weaken those (importcheck)
     let inputs = ctx.out.join("inputs");
+    let (caches, layers) = check_inputs(&inputs, ctx.store)?;
     let inp = crate::importcheck::Inputs {
-        cache_dirs: vec![inputs.join("cryptex-rosetta/System/x86Support/System/Library/dyld")],
-        layers: vec![inputs.join("system")],
+        caches,
+        layers,
         aot_paths: queue.iter().filter(|(r, _)| !failed.contains(r)).map(|(r, _)| r.clone()).collect(),
         m27aot: tool.clone(),
     };
     crate::importcheck::run(out, &inp)?;
     Ok(())
+}
+
+/// What importcheck looks at: the Rosetta cryptex's dyld cache and the system volume. A tree store is asked on the
+/// host as before; a blob store through its entry list.
+pub(crate) fn check_inputs(inputs: &Path, store: anathema_media::m27::Store) -> Result<(Vec<Vec<(String, PathBuf)>>, Vec<crate::importcheck::Layer>)> {
+    use crate::importcheck::{cache_files, Layer};
+    const CACHE_DIR: &str = "System/x86Support/System/Library/dyld";
+    Ok(match store {
+        anathema_media::m27::Store::Tree => (vec![cache_files(&inputs.join("cryptex-rosetta").join(CACHE_DIR))], vec![Layer::Dir(inputs.join("system"))]),
+        anathema_media::m27::Store::Blobs => {
+            let rosetta = Part::load(inputs, "cryptex-rosetta")?;
+            let system = Part::load(inputs, "system")?;
+            (vec![rosetta.files_in(CACHE_DIR)], vec![Layer::Part(std::sync::Arc::new(system))])
+        }
+    })
 }
 
 fn one(tool: &Path, rt: &Path, rel: &str, src: &Path, out: &Path, jobs: usize) -> Result<()> {
@@ -402,7 +409,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     let rebuilt: HashSet<String> = fs::read_to_string(aot_dir.join("list.tsv"))?.lines().filter_map(|l| l.split('\t').next()).map(str::to_string).collect();
     for d in MOUNT_POINTS {
         if !all.get(d).is_some_and(|e| e.kind == 'd') {
-            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new() });
+            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new(), mtime: None });
         }
     }
     // the stock x86 caches stay out: the payload brings the patched ones

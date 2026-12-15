@@ -8,10 +8,13 @@
 
 mod build;
 mod check;
+mod compare;
 mod disks;
 mod ev;
 mod fetch;
 mod importcheck;
+mod inputs;
+mod direct;
 mod kc;
 mod payload;
 mod report;
@@ -110,7 +113,7 @@ pub fn default_cache() -> PathBuf {
 
 fn run(argv: &[String]) -> Result<i32> {
     let Some(cmd) = argv.first() else { bail!("{USAGE}") };
-    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt"])?;
+    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "deterministic", "keep"])?;
     match cmd.as_str() {
         "check" => check::run()?,
         "disks" => disks::run()?,
@@ -118,6 +121,8 @@ fn run(argv: &[String]) -> Result<i32> {
         "build" => build::run(&a)?,
         "write-stick" => stick::run(&a)?,
         "report" => report::run(&a)?,
+        // development: the volume from the entry lists against the host tree (compare.rs)
+        "compare-direct" => compare::run(&a)?,
         _ => bail!("{USAGE}"),
     }
     Ok(0)
@@ -205,6 +210,11 @@ pub struct BuildOptions {
     pub allow_dev_rt: bool,
     /// `tree` or `blobs`: how the installer's files are kept (blobs on Windows when unset).
     pub store: Option<String>,
+    /// `entries` or `tree`: write the volume straight from the entry lists, or from a tree on the host (entries on
+    /// Windows when unset).
+    pub image_from: Option<String>,
+    /// Tests only: fixed UUIDs and times, so two builds can be compared byte for byte.
+    pub deterministic: bool,
 }
 
 impl BuildOptions {
@@ -223,6 +233,8 @@ impl BuildOptions {
             test_autologin: false,
             allow_dev_rt: false,
             store: None,
+            image_from: None,
+            deterministic: false,
         }
     }
 }
@@ -258,7 +270,10 @@ pub fn build(o: &BuildOptions) -> Result<()> {
     if let Some(v) = &o.store {
         a.set("store", v.clone());
     }
-    for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt")] {
+    if let Some(v) = &o.image_from {
+        a.set("image-from", v.clone());
+    }
+    for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt"), (o.deterministic, "deterministic")] {
         if on {
             a.flags.push(name.into());
         }

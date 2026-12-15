@@ -315,10 +315,12 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path) -> Result
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
     }
-    let rosetta = inputs.join("cryptex-rosetta");
+    // by the entry list, so a blob store works too; symlinks are followed inside the cryptex
+    let rosetta = crate::inputs::Part::load(inputs, "cryptex-rosetta")?;
     for rel in caches() {
         ev::log(format!("dyld cache: {rel}"));
-        cache(&rosetta.join(&rel), &out.join("cache").join(&rel), &rel)?;
+        let src = rosetta.file(&rel).with_context(|| format!("{rel} is not in the Rosetta cryptex"))?;
+        cache(&src, &out.join("cache").join(&rel), &rel)?;
     }
     // root-apply reads aot/list.tsv and the files it names; MenuBarAgent.app is already in the root
     let aot = out.join("aot");
