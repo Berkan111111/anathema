@@ -151,6 +151,7 @@ pub fn run(a: &Args) -> Result<()> {
         dold.len(),
         dnew.len()
     ));
+    importcheck_parity(&inputs, &aot, &mut r)?;
     for p in &r.problems {
         ev::warn(p.clone());
     }
@@ -210,5 +211,41 @@ fn images(dir: &Path, mut old: Tree, new: Tree, keep: bool) -> Result<()> {
         bail!("the two volumes differ");
     }
     ev::log("the two volumes are byte for byte the same".to_string());
+    Ok(())
+}
+
+/// importcheck asked through the entry lists answers as it does on the host tree: the same cache files, and the
+/// same "does the root ship this" for every install name the m27aot builds link and every path of the system volume.
+fn importcheck_parity(inputs: &Path, aot: &Path, r: &mut Report) -> Result<()> {
+    use crate::importcheck::{install_names, shipped_answers, Inputs};
+    use anathema_media::m27::Store;
+    ev::step("importcheck", "Comparing importcheck on the host tree and on the entry lists");
+    let (ch, lh) = crate::root::check_inputs(inputs, Store::Tree)?;
+    let (cp, lp) = crate::root::check_inputs(inputs, Store::Blobs)?;
+    let names = |c: &Vec<Vec<(String, PathBuf)>>| c.iter().map(|s| s.iter().filter(|(n, _)| n.starts_with("dyld_shared_cache_x86_64")).map(|(n, _)| n.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
+    if names(&ch) != names(&cp) {
+        r.bad("importcheck-caches", format!("host {:?} / entries {:?}", names(&ch), names(&cp)));
+    }
+    let mut asked: Vec<String> = Vec::new();
+    for line in std::fs::read_to_string(aot.join("list.tsv"))?.lines() {
+        if let Some((_, f)) = line.split_once('\t') {
+            asked.extend(install_names(&std::fs::read(aot.join(f))?));
+        }
+    }
+    let system = crate::inputs::Part::load(inputs, "system")?;
+    asked.extend(system.order.iter().map(|p| format!("/{p}")));
+    asked.sort();
+    asked.dedup();
+    let aot_paths = std::collections::HashSet::new();
+    let host = shipped_answers(&Inputs { caches: ch, layers: lh, aot_paths: aot_paths.clone(), m27aot: PathBuf::new() }, &asked)?;
+    let list = shipped_answers(&Inputs { caches: cp, layers: lp, aot_paths, m27aot: PathBuf::new() }, &asked)?;
+    let mut differ = 0;
+    for ((n, a), b) in asked.iter().zip(&host).zip(&list) {
+        if a != b {
+            differ += 1;
+            r.bad("importcheck", format!("{n}: host {a:?} / entries {b:?}"));
+        }
+    }
+    ev::log(format!("importcheck: {} paths asked both ways, {differ} answers differ", asked.len()));
     Ok(())
 }

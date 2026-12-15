@@ -29,6 +29,7 @@ pub fn unesc(s: &str) -> String {
 
 /// One extracted part (`system`, `cryptex-rosetta`): its rows by root-relative path (no leading slash), in TSV order.
 pub struct Part {
+    #[allow(dead_code)]
     pub name: String,
     pub dir: PathBuf,
     pub rows: HashMap<String, Row>,
@@ -67,6 +68,7 @@ impl Part {
         Ok(Part { name: name.to_string(), dir, rows, order })
     }
 
+    #[allow(dead_code)]
     pub fn get(&self, rel: &str) -> Option<&Row> {
         self.rows.get(rel.trim_start_matches('/'))
     }

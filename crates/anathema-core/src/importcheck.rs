@@ -867,6 +867,20 @@ fn with_checker<T>(inp: &Inputs, f: impl FnOnce(&Checker) -> Result<T>) -> Resul
     f(&Checker { cache: &cache, shipped })
 }
 
+/// What the shipped check answers for each install name (None for @rpath-style names), for comparing two ways of
+/// looking at the same inputs (a host tree and its entry list).
+pub fn shipped_answers(inp: &Inputs, names: &[String]) -> Result<Vec<Option<bool>>> {
+    with_checker(inp, |c| Ok(names.iter().map(|n| c.shipped.present(n)).collect()))
+}
+
+/// The install names a thin Mach-O file links (empty for anything else).
+pub fn install_names(data: &[u8]) -> Vec<String> {
+    if !is_thin(data) {
+        return Vec::new();
+    }
+    dylibs(data).map(|d| d.into_iter().map(|(_, n)| n).collect()).unwrap_or_default()
+}
+
 /// What would be made weak in a thin x86_64 file (nothing for anything else).
 pub fn check(file: &Path, inp: &Inputs) -> Result<Plan> {
     let data = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
