@@ -6,9 +6,9 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-14.
+Updated 2026-12-15.
 
-Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
+Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 26C62 on 2026-12-15 (loader, kernel and desktop). The Dell and HP columns were last booted on the 27.3 release candidate (26C5056a) and have not been re-run on 26C62. ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
 
 | | QEMU | Dell OptiPlex 9020 (Haswell) | HP ProDesk 400 G5 (Coffee Lake) |
 |---|---|---|---|
@@ -39,6 +39,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-15
 
+- 2026-12-15 26C62: Anathema now targets the final macOS 27.3 (build 26C62) instead of the release candidate. A build from 27 alone on Linux (steps 05, 10 with `TAHOE=none`, 20, 30, 40, 50, 81, 82, 70) booted to the desktop in QEMU with 4 CPUs and the e1000e stick: kernel `xnu-13432.61.2~6`, Finder, Dock and menu bar clock. There is no 26C62 KDK; the 26C60 KDK carries the same kernel (its `kernel.release.t6030` is byte-identical to the one on a 26C62 Mac), and the pins are set once in `pipeline/builds.conf` and `kdk/pin.rs`. Every kernel and loader patch is re-derived and tied to a symbol and offset (`tools/m27/r273/PORT-26C62.md`, test `patches_vs_kernel`), the dyld cache patches are found by symbol, and #119 to #123 and #125 are included. Found on the way: the dmg reader loaded one raw 18 GB chunk into memory (killed on a 15 GB box), now read in place.
 - Wi-Fi, security: a repeated WPA2 handshake message no longer installs a key that is in use (CVE-2017-13077 pairwise, CVE-2017-13080 group), and the access point's RSN element in message 3 has to match its beacon. `src/wpa/wpa.c`, for every card; host tests that fail without each fix.
 - Wi-Fi, Intel AX200/AX201, after an audit against OpenBSD and Linux (emulated cards only, no real one yet). What would have kept a real card from working: the firmware is told its receive antennas, 5 ms after a reset and the other bring-up steps of the reference drivers, ring positions, the lowest basic rate for management frames. What would have worked badly: a channel change of the access point is followed, scans leave time for traffic and name only channels the card may use, whole beacons (they were cut at 512 bytes), a hung or overheated card and the radio switch are noticed, frames are drained before a network is left, repeated frames and our own broadcasts are dropped. The country is passed on when someone gives it and never guessed. Both drivers start the card again after a firmware error; the native one did not. The emulated card now checks all of it: the driver as it was before joins nothing there.
 - Wi-Fi, Intel AX210/AX211, the same audit (emulated cards only, no real one yet). A receive buffer of this generation holds one packet, and the driver read on into what an earlier frame had left there: bytes a neighbour chooses, so also a security matter (on the emulated card a forged deauthentication kicked the link 1249 times in one boot and it never got an address). Also: no interrupts on a card that offers MSI next to MSI-X; transmit settings went to the command queue's FIFO instead of voice on Meteor Lake; the receive DMA is stopped before a reset; a card whose memory names no radio type is recognised by its radio module. The shared fixes of the line above apply here too, Meteor Lake has its own commands for them. Left: a laptop maker's PNVM in a UEFI variable (needs the boot loader to read it), 6 GHz.
