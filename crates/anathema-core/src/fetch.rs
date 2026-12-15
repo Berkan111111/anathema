@@ -11,9 +11,10 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::Arc;
 
-pub const BUILD: &str = "26C5056a";
+pub const BUILD: &str = anathema_media::kdk::pin::M27_BUILD;
 pub const PKG_NAME: &str = "InstallAssistant.pkg";
-const CATALOG: &str = "https://swscan.apple.com/content/catalogs/others/index-27beta-27-26-15-14-13-12-10.16-10.15-10.14-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog.gz";
+/// The public catalog, as in fetch_apple.py.
+const CATALOG: &str = "https://swscan.apple.com/content/catalogs/others/index-27-26-15-14-13-12-10.16-10.15-10.14-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog.gz";
 
 struct Product {
     id: String,

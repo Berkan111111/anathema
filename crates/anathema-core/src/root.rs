@@ -263,10 +263,12 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     queue.sort();
     let tool = ctx.assets.join(format!("m27aot{}", std::env::consts::EXE_SUFFIX));
     let rt = ctx.assets.join("rt");
-    // every output embeds the runtime and was made by this m27aot: outputs from another one are stale
+    // every output embeds the runtime and was made by this m27aot from this build's programs: outputs from another m27aot
+    // or build are stale
     let key = {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
+        h.update(crate::fetch::BUILD);
         h.update(fs::read(&tool).unwrap_or_default());
         for f in ["aot_rt.c.o", "aot_abi.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "rt.stamp"] {
             h.update(fs::read(rt.join(f)).unwrap_or_default());
@@ -283,7 +285,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
             }
         }
         if purged > 0 {
-            ev::log(format!("{purged} earlier outputs removed: they came from another m27aot"));
+            ev::log(format!("{purged} earlier outputs removed: they came from another m27aot or build"));
         }
         fs::write(&key_file, &key)?;
     }

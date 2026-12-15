@@ -90,16 +90,18 @@ fn va_to_off(m: &Macho, va: u64) -> Result<usize> {
     Ok((s.fo + va - s.vm) as usize)
 }
 
-/// kpatch_csvalid.py: hand out the signing identity of processes that are not CS_SIGNED (26C5056a kernel).
+/// kpatch_csvalid.py: hand out the signing identity of processes that are not CS_SIGNED. The sites are offsets into
+/// `_csops`, looked up in the kernel's symbol table; the bytes at every site are still checked.
 fn patch_kernel(thin: &[u8]) -> Result<Vec<u8>> {
-    const SITES: [u64; 4] = [0xffff_ff80_007f_dd16, 0xffff_ff80_007f_e192, 0xffff_ff80_007f_e2f4, 0xffff_ff80_007f_e5c7];
+    const SITES: [u64; 4] = [0x456, 0x8d2, 0xa34, 0xd07];
     let status: [(u64, &[u8], &[u8]); 2] = [
-        (0xffff_ff80_007f_e073, &[0x75, 0x0f], &[0xeb, 0x0f]),
-        (0xffff_ff80_007f_e084, &[0x41, 0x81, 0xce, 0x00, 0x10, 0x00, 0x00], &[0x41, 0x81, 0xce, 0x00, 0x00, 0x00, 0x20]),
+        (0x7b3, &[0x75, 0x0f], &[0xeb, 0x0f]),
+        (0x7c4, &[0x41, 0x81, 0xce, 0x00, 0x10, 0x00, 0x00], &[0x41, 0x81, 0xce, 0x00, 0x00, 0x00, 0x20]),
     ];
     let m = Macho::parse(thin.to_vec())?;
+    let csops = m.find_sym("_csops")?.context("the kernel has no _csops symbol")?;
     let mut d = thin.to_vec();
-    for va in SITES {
+    for va in SITES.map(|at| csops + at) {
         let o = va_to_off(&m, va)?;
         ensure!(d[o - 6..o] == [0x81, 0xe2, 0x00, 0x00, 0x00, 0x20], "{va:#x}: not the expected kernel");
         let new: &[u8] = if d[o..o + 2] == [0x0f, 0x84] {
@@ -111,7 +113,8 @@ fn patch_kernel(thin: &[u8]) -> Result<Vec<u8>> {
         };
         d[o..o + new.len()].copy_from_slice(new);
     }
-    for (va, old, new) in status {
+    for (at, old, new) in status {
+        let va = csops + at;
         let o = va_to_off(&m, va)?;
         ensure!(&d[o..o + old.len()] == old, "{va:#x}: not the expected kernel");
         d[o..o + new.len()].copy_from_slice(new);

@@ -147,7 +147,8 @@ pub fn run(a: &Args) -> Result<()> {
         let opts = m27::ExtractOpts {
             parts: Vec::new(),
             part_as: None,
-            work: Some(ctx.cache.join("work")),
+            // m27-extract keeps the cryptex images here and reuses them, so each build has its own folder
+            work: Some(ctx.cache.join("work").join(fetch::BUILD)),
             keep_going: false,
             systemos: None,
             plan: false,
