@@ -190,4 +190,78 @@ mod tests {
         assert_eq!(o.get("x").unwrap().mtime, None);
         assert_eq!(o.file("y"), Some(PathBuf::from("/in/system/x")));
     }
+
+    /// Symlinks resolved in the entry list the way importcheck resolves them on the host tree, on random trees of
+    /// folders and links (relative, absolute, `..` past the root, loops).
+    #[cfg(unix)]
+    #[test]
+    fn real_matches_the_host() {
+        let base = std::env::temp_dir().join(format!("anathema-inputs-real-{}", std::process::id()));
+        let names = ["a", "b", "c"];
+        let targets = ["a", "b/c", "..", "../..", "/a", "/b/a", ".", "c/../a", "x", "loop"];
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..300 {
+            let root = base.join(format!("r{round}"));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let mut tsv = String::from("path\ttype\tmode\tuid\tgid\tflags\tsize\tsha256\ttarget\txattrs\n");
+            let mut dirs = vec![String::new()];
+            for _ in 0..12 {
+                let parent = dirs[(rnd() % dirs.len() as u64) as usize].clone();
+                let name = names[(rnd() % 3) as usize];
+                let rel = if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") };
+                if root.join(&rel).symlink_metadata().is_ok() {
+                    continue;
+                }
+                if rnd() % 2 == 0 {
+                    std::fs::create_dir(root.join(&rel)).unwrap();
+                    tsv += &format!("/{rel}\td\t755\t0\t0\t0\t0\t\t\t\n");
+                    dirs.push(rel);
+                } else {
+                    let t = targets[(rnd() % targets.len() as u64) as usize];
+                    std::os::unix::fs::symlink(t, root.join(&rel)).unwrap();
+                    tsv += &format!("/{rel}\tl\t755\t0\t0\t0\t0\t\t{t}\t\n");
+                }
+            }
+            let p = Part::parse(&tsv, root.clone(), "system").unwrap();
+            for _ in 0..30 {
+                let q: Vec<&str> = (0..1 + rnd() % 4).map(|_| *["a", "b", "c", "..", "x"].get((rnd() % 5) as usize).unwrap()).collect();
+                let q = q.join("/");
+                assert_eq!(p.real(&q), crate::importcheck::Shipped::real(&root, &q), "round {round}: {q}\n{tsv}");
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Whatever bytes a TSV holds, parsing gives rows or an error, never a panic.
+    #[test]
+    fn parse_never_panics() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let alphabet = b"/\tna\\h fdl0123456789\n:.";
+        for _ in 0..3000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let len = (seed % 200) as usize;
+            let mut s = String::from("header\n");
+            let mut x = seed;
+            for _ in 0..len {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                s.push(alphabet[(x >> 33) as usize % alphabet.len()] as char);
+            }
+            if let Ok(p) = Part::parse(&s, PathBuf::from("/x"), "system") {
+                for k in &p.order {
+                    let _ = p.real(k);
+                    let _ = p.file(k);
+                }
+            }
+        }
+    }
 }

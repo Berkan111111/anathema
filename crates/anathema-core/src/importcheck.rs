@@ -700,7 +700,7 @@ impl Images for CacheSet {
 // what the root ships
 
 /// Does the root ship a file at a dylib's install name? Symlinks are followed inside each layer.
-struct Shipped<'a> {
+pub(crate) struct Shipped<'a> {
     layers: &'a [Layer],
     aot: &'a HashSet<String>,
     cache: &'a dyn Images,
@@ -710,7 +710,7 @@ struct Shipped<'a> {
 impl Shipped<'_> {
     /// rel with symlinks resolved inside `root` (absolute targets stay in it); the tail past the first missing
     /// component is kept as is
-    fn real(root: &Path, rel: &str) -> String {
+    pub(crate) fn real(root: &Path, rel: &str) -> String {
         let mut todo: Vec<String> = rel.split('/').filter(|c| !c.is_empty()).map(String::from).collect();
         todo.reverse(); // a stack: the next component is last
         let (mut done, mut hops): (Vec<String>, u32) = (Vec::new(), 0);
