@@ -221,7 +221,12 @@ pub fn run(a: &Args) -> Result<()> {
         anathema_rootapply::Fixed::default()
     };
     let from_entries = ctx.image_from_entries;
-    let root_params = format!("{account_stamp} {} {deterministic}", if from_entries { "entries" } else { "tree" });
+    // opt-in: the installer's BSD flags and xattrs on the volume (only the entry-list path can carry them)
+    let carry = a.flag("carry-meta");
+    if carry && !from_entries {
+        return fail("args", "--carry-meta needs --image-from entries", "");
+    }
+    let root_params = format!("{account_stamp} {} {deterministic}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" });
     steps.run("root", "Assembling and patching the system", &root_params, || {
         let _ = std::fs::remove_dir_all(&tree);
         let _ = std::fs::remove_file(&manifest);
@@ -249,7 +254,7 @@ pub fn run(a: &Args) -> Result<()> {
     steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto"), || {
         let (t, bytes) = if from_entries {
             let now = if deterministic { TEST_TIME_NS } else { now_ns() };
-            let (t, bytes) = direct::build(&inputs, &aot_dir, &pay, &fixed, now)?;
+            let (t, bytes) = direct::build(&inputs, &aot_dir, &pay, &fixed, now, carry)?;
             ev::log(format!("{} inodes, straight from the entry lists", t.inodes.len()));
             (t, bytes)
         } else {

@@ -113,7 +113,7 @@ pub fn default_cache() -> PathBuf {
 
 fn run(argv: &[String]) -> Result<i32> {
     let Some(cmd) = argv.first() else { bail!("{USAGE}") };
-    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "deterministic", "keep"])?;
+    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "deterministic", "keep", "carry-meta"])?;
     match cmd.as_str() {
         "check" => check::run()?,
         "disks" => disks::run()?,
@@ -217,6 +217,8 @@ pub struct BuildOptions {
     pub deterministic: bool,
     /// The clang for m27aot; the installer's own (assets/clang/bin/clang[.exe]) when unset.
     pub clang: Option<PathBuf>,
+    /// Opt-in: the installer's BSD flags and extended attributes on the volume (needs the entry-list path).
+    pub carry_meta: bool,
 }
 
 impl BuildOptions {
@@ -238,6 +240,7 @@ impl BuildOptions {
             image_from: None,
             deterministic: false,
             clang: None,
+            carry_meta: false,
         }
     }
 }
@@ -279,7 +282,7 @@ pub fn build(o: &BuildOptions) -> Result<()> {
     if let Some(v) = &o.clang {
         a.set("clang", v.display().to_string());
     }
-    for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt"), (o.deterministic, "deterministic")] {
+    for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt"), (o.deterministic, "deterministic"), (o.carry_meta, "carry-meta")] {
         if on {
             a.flags.push(name.into());
         }

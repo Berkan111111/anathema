@@ -21,6 +21,20 @@ pub struct Row {
     pub mtime: Option<u64>,
     /// the content's file under the part's folder, in a blob store
     pub blob: Option<String>,
+    /// extended attributes with their values (TSVs from 5883a5b on; empty before)
+    pub xattrs: Vec<(String, Vec<u8>)>,
+}
+
+/// `name=base64,name=base64` (names with `=` or `,` do not occur in the installers seen).
+fn xattr_values(s: &str) -> Vec<(String, Vec<u8>)> {
+    use base64::Engine;
+    s.split(',')
+        .filter(|x| !x.is_empty())
+        .filter_map(|x| {
+            let (n, v) = x.split_once('=')?;
+            Some((n.to_string(), base64::engine::general_purpose::STANDARD.decode(v).ok()?))
+        })
+        .collect()
 }
 
 pub fn unesc(s: &str) -> String {
@@ -60,6 +74,7 @@ impl Part {
                 target: unesc(c[8]),
                 mtime: c.get(10).and_then(|t| t.parse().ok()),
                 blob: c.get(11).filter(|b| !b.is_empty()).map(|b| b.to_string()),
+                xattrs: c.get(12).map(|x| xattr_values(&unesc(x))).unwrap_or_default(),
             };
             if rows.insert(path.clone(), row).is_none() {
                 order.push(path);

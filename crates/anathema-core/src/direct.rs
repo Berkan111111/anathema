@@ -16,6 +16,8 @@ use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+const UF_COMPRESSED: u32 = 0x20;
+
 #[derive(Debug, Default)]
 pub struct Stats {
     pub recompiled: u64,
@@ -46,8 +48,10 @@ fn parents(m: &mut MemFs, key: &str, st: &mut Stats) -> Result<()> {
     Ok(())
 }
 
-/// What `root::assemble` lays out, as a memory tree, plus the ownership it records (its base manifest).
-pub fn assemble(inputs: &Path, aot_dir: &Path) -> Result<(MemFs, HashMap<String, Meta>, Stats)> {
+/// What `root::assemble` lays out, as a memory tree, plus the ownership it records (its base manifest). With
+/// `carry`, also the installer's BSD flags (less UF_COMPRESSED: contents are stored as plain bytes) and extended
+/// attributes, which the host tree path cannot keep and so leaves out.
+pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, HashMap<String, Meta>, Stats)> {
     let mut all = layers(inputs)?;
     let rebuilt: HashSet<String> = std::fs::read_to_string(aot_dir.join("list.tsv"))
         .with_context(|| format!("reading {}", aot_dir.join("list.tsv").display()))?
@@ -57,7 +61,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path) -> Result<(MemFs, HashMap<String,
         .collect();
     for d in MOUNT_POINTS {
         if !all.get(d).is_some_and(|e| e.kind == 'd') {
-            all.insert(d.into(), crate::root::Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new(), mtime: None });
+            all.insert(d.into(), crate::root::Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new() });
         }
     }
     all.retain(|p, _| !p.starts_with("System/Library/dyld/dyld_shared_cache_x86_64"));
@@ -114,7 +118,11 @@ pub fn assemble(inputs: &Path, aot_dir: &Path) -> Result<(MemFs, HashMap<String,
             }
             _ => continue,
         }
-        base.insert(key, Meta { uid: e.uid, gid: e.gid, mode: e.mode & 0o7777, flags: 0 });
+        let flags = if carry { e.flags & !UF_COMPRESSED } else { 0 };
+        if carry {
+            m.set_xattrs(&key, e.xattrs.clone());
+        }
+        base.insert(key, Meta { uid: e.uid, gid: e.gid, mode: e.mode & 0o7777, flags });
     }
     crate::ev::log(format!("root: {} recompiled, {} dropped, {} thinned, {} copied, {} implied folders", st.recompiled, st.dropped, st.thinned, st.copied, st.implied));
     Ok((m, base, st))
@@ -193,6 +201,8 @@ pub fn image_tree(t: &Tree, build_time: u64) -> Result<(ATree, u64)> {
                 }
             };
             own(&mut ino, meta);
+            ino.xattrs = m.xattrs(&key).to_vec();
+            ino.xattrs.sort_by(|a, b| a.0.cmp(&b.0));
             let idx = tree.inodes.len();
             tree.inodes.push(ino);
             tree.ents.push(Ent { parent, name: name.clone(), ino: idx });
@@ -210,8 +220,8 @@ pub fn image_tree(t: &Tree, build_time: u64) -> Result<(ATree, u64)> {
 
 /// Assembles the root from the entry lists, applies the root-apply script to it in memory and returns the APFS tree
 /// and the byte count for the container size. `pay` must stay until the image is written: the tree refers to it.
-pub fn build(inputs: &Path, aot_dir: &Path, pay: &Path, fixed: &Fixed, build_time: u64) -> Result<(ATree, u64)> {
-    let (mem, base, _) = assemble(inputs, aot_dir)?;
+pub fn build(inputs: &Path, aot_dir: &Path, pay: &Path, fixed: &Fixed, build_time: u64, carry: bool) -> Result<(ATree, u64)> {
+    let (mem, base, _) = assemble(inputs, aot_dir, carry)?;
     let t = anathema_rootapply::apply(Tree::in_memory(mem, base), pay, None, true, fixed)?;
     image_tree(&t, build_time)
 }
@@ -513,7 +523,7 @@ mod tests {
         let old_bytes = crate::build::dir_bytes(&tree).unwrap();
         // the direct path, from a blob store
         let pay_b = payload(&new_dir, &aot_b);
-        let (new, new_bytes) = build(&inp_b, &aot_b, &pay_b, &fixed(), T_BUILD).unwrap();
+        let (new, new_bytes) = build(&inp_b, &aot_b, &pay_b, &fixed(), T_BUILD, false).unwrap();
 
         let (a, b) = (describe(&old), describe(&new));
         let names = |m: &BTreeMap<String, (String, usize)>| m.iter().map(|(k, v)| format!("{k} {}", v.0)).collect::<Vec<_>>();
@@ -572,7 +582,7 @@ mod tests {
         let d = tmp("blobs");
         let (inp, aot) = inputs(&d, Store::Blobs);
         let pay = payload(&d, &aot);
-        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD).unwrap();
+        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, false).unwrap();
         let img = d.join("v.img");
         anathema_media::apfs_tree_write::write(&t, &img, &opts()).unwrap();
         let back = read_image(&img);
@@ -608,6 +618,63 @@ mod tests {
                 }
             }
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// --carry-meta: the installer's flags (less UF_COMPRESSED) and xattrs reach the volume; a rename keeps them, a
+    /// file the script writes anew has none.
+    #[test]
+    fn carry_meta_reaches_the_volume() {
+        let d = tmp("carry");
+        let (inp, aot) = inputs(&d, Store::Blobs);
+        // flags and xattrs on a few rows, as m27-extract writes them
+        let tsv = inp.join("system.tsv");
+        let text = std::fs::read_to_string(&tsv).unwrap();
+        let edited: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let mut c: Vec<String> = l.split('\t').map(str::to_string).collect();
+                let (flags, xv) = match c[0].as_str() {
+                    "/usr/bin/plain" => ("80020", "com.apple.rootless=cmVzdHJpY3RlZA=="),
+                    "/System/Library/LaunchDaemons/com.apple.bluetoothd.plist" => ("80000", "com.apple.rootless=Ymx1ZQ=="),
+                    "/System/Library/LaunchDaemons/com.apple.thing.plist" => ("80000", "com.apple.rootless=dGhpbmc="),
+                    "/usr" => ("8000", ""),
+                    _ => return l.to_string(),
+                };
+                c[5] = flags.into();
+                c.resize(13, String::new());
+                c[12] = xv.into();
+                c.join("\t")
+            })
+            .collect();
+        std::fs::write(&tsv, edited.join("\n") + "\n").unwrap();
+        let pay = payload(&d, &aot);
+        let (t, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, true).unwrap();
+        let img = d.join("v.img");
+        anathema_media::apfs_tree_write::write(&t, &img, &opts()).unwrap();
+        let c = anathema_media::apfs::open_image(&img).unwrap();
+        let v = c.open_volume(0).unwrap();
+        let find = |p: &str| {
+            let mut id = 2u64;
+            for comp in p.split('/').filter(|x| !x.is_empty()) {
+                id = v.list_dir(id).unwrap().into_iter().find(|e| e.name == comp).unwrap_or_else(|| panic!("{p}")).id;
+            }
+            v.inode(id).unwrap()
+        };
+        let plain = find("/usr/bin/plain");
+        assert_eq!(plain.bsd_flags, 0x80000, "UF_COMPRESSED dropped, SF_RESTRICTED kept");
+        assert_eq!(v.xattrs(plain.id).unwrap(), vec![("com.apple.rootless".to_string(), b"restricted".to_vec())]);
+        assert_eq!(v.read_file(&plain).unwrap(), b"plain");
+        assert_eq!(find("/usr").bsd_flags, 0x8000);
+        // renamed by the script (.off): the xattr went with it
+        let off = find("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off");
+        assert_eq!(v.xattrs(off.id).unwrap(), vec![("com.apple.rootless".to_string(), b"blue".to_vec())]);
+        // rewritten by the script (_PanicOnCrash removed): a new file, no xattrs, flags kept with its record
+        let thing = find("/System/Library/LaunchDaemons/com.apple.thing.plist");
+        assert!(v.xattrs(thing.id).unwrap().is_empty());
+        // without --carry-meta nothing of it is there
+        let (t0, _) = build(&inp, &aot, &pay, &fixed(), T_BUILD, false).unwrap();
+        assert!(t0.inodes.iter().all(|i| i.flags == 0 && i.xattrs.is_empty()));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -20,6 +20,7 @@ anathema-media = { path = "../anathema-media" }
 anathema-rootapply = { path = "../anathema-rootapply" }
 anathema-setup = { path = "../anathema-setup", default-features = false }
 anyhow = "1"
+base64 = "0.22"
 flate2 = "1"
 getrandom = "0.2"
 hmac = "0.12"

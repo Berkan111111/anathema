@@ -64,6 +64,9 @@ pub(crate) struct Entry {
     pub target: String,
     /// the installer's time of the content, when known
     pub mtime: Option<u64>,
+    /// BSD flags and extended attributes as the installer has them (used only with --carry-meta)
+    pub flags: u32,
+    pub xattrs: Vec<(String, Vec<u8>)>,
 }
 
 /// Reads one part's rows into `out` under root-relative names. `map` selects and renames (the Data template).
@@ -77,7 +80,7 @@ fn read_part(part: &Part, out: &mut BTreeMap<String, Entry>, map: impl Fn(&str) 
         // a hard link is its first name's content
         let kind = if row.kind == 'h' { 'f' } else { row.kind };
         let mtime = if kind == 'f' { part.mtime(path, row) } else { row.mtime };
-        let e = Entry { kind, mode: row.mode, uid: row.uid, gid: row.gid, src: part.content(path, row), target: row.target.clone(), mtime };
+        let e = Entry { kind, mode: row.mode, uid: row.uid, gid: row.gid, src: part.content(path, row), target: row.target.clone(), mtime, flags: row.flags, xattrs: row.xattrs.clone() };
         out.insert(rel, e);
     }
     Ok(())
@@ -413,7 +416,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     let rebuilt: HashSet<String> = fs::read_to_string(aot_dir.join("list.tsv"))?.lines().filter_map(|l| l.split('\t').next()).map(str::to_string).collect();
     for d in MOUNT_POINTS {
         if !all.get(d).is_some_and(|e| e.kind == 'd') {
-            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new(), mtime: None });
+            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new() });
         }
     }
     // the stock x86 caches stay out: the payload brings the patched ones

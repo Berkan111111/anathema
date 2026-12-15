@@ -84,7 +84,7 @@ pub fn run(a: &Args) -> Result<()> {
     payload::make(&inputs, &aot, &pay, &out.join("creds"))?;
     let fixed = anathema_rootapply::Fixed { uuid: Some(crate::build::TEST_USER_UUID.into()), now: Some(crate::build::TEST_TIME_NS as f64 / 1e9) };
     let t0 = std::time::Instant::now();
-    let (new, new_bytes) = direct::build(&inputs, &aot, &pay, &fixed, crate::build::TEST_TIME_NS)?;
+    let (new, new_bytes) = direct::build(&inputs, &aot, &pay, &fixed, crate::build::TEST_TIME_NS, false)?;
     ev::log(format!("direct tree in {:.0}s: {} inodes, {} names", t0.elapsed().as_secs_f64(), new.inodes.len(), new.ents.len()));
 
     let mut r = Report { problems: Vec::new(), counts: HashMap::new() };

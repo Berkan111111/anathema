@@ -91,6 +91,9 @@ pub enum Node {
 pub struct MemFs {
     nodes: HashMap<String, Node>,
     inodes: Vec<Inode>,
+    /// extended attributes by name (only when a build carries them): they go with a rename, and a name that is
+    /// removed or replaced by a new file loses them, as on a real file system
+    xattrs: HashMap<String, Vec<(String, Vec<u8>)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,7 +112,7 @@ impl MemFs {
     pub fn new() -> MemFs {
         let mut nodes = HashMap::new();
         nodes.insert("/".to_string(), Node::Dir(BTreeSet::new()));
-        MemFs { nodes, inodes: Vec::new() }
+        MemFs { nodes, inodes: Vec::new(), xattrs: HashMap::new() }
     }
 
     pub fn node(&self, key: &str) -> Option<&Node> {
@@ -150,8 +153,21 @@ impl MemFs {
         self.attach(key, n)
     }
 
+    pub fn set_xattrs(&mut self, key: &str, x: Vec<(String, Vec<u8>)>) {
+        if x.is_empty() {
+            self.xattrs.remove(key);
+        } else {
+            self.xattrs.insert(key.to_string(), x);
+        }
+    }
+
+    pub fn xattrs(&self, key: &str) -> &[(String, Vec<u8>)] {
+        self.xattrs.get(key).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     fn detach(&mut self, key: &str) -> Option<Node> {
         let n = self.nodes.remove(key)?;
+        self.xattrs.remove(key);
         let (parent, name) = parent_and_name(key);
         if let Some(Node::Dir(c)) = self.nodes.get_mut(&parent) {
             c.remove(&name);
@@ -458,12 +474,14 @@ impl Tree {
                     }
                 }
                 let keys = m.keys_under(src);
+                let moved: Vec<(String, Vec<(String, Vec<u8>)>)> = keys.iter().filter_map(|k| m.xattrs.remove(k).map(|x| (format!("{dst}{}", &k[src.len()..]), x))).collect();
                 let first = m.detach(src).expect("checked above");
                 m.attach(dst, first).with_context(|| format!("mv {src} {dst}"))?;
                 for k in keys.into_iter().skip(1) {
                     let n = m.nodes.remove(&k).expect("listed above");
                     m.nodes.insert(format!("{dst}{}", &k[src.len()..]), n);
                 }
+                m.xattrs.extend(moved);
                 Ok(())
             }
         }
@@ -831,6 +849,7 @@ impl Tree {
             }
             Backend::Mem(mem) => {
                 let i = mem.add_inode(Data::Bytes(data.into()), None);
+                mem.xattrs.remove(&key);
                 match mem.nodes.get_mut(&key) {
                     // rename(2) replaces a file or a symlink (a link loop's last link), never a directory
                     Some(Node::Dir(_)) => bail!("replacing {key}: is a directory"),
