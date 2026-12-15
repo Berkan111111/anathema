@@ -493,10 +493,8 @@ fn run(args: Vec<String>) -> Result<()> {
             };
             let p = w::Params { blocks, name: a.opt("name").unwrap_or("M27").to_string(), vol_uuid, cont_uuid: uuid("container"), time_ns, sparse: true };
             let f = File::create(out)?;
-            // NTFS zero-fills (allocates) up to the highest write unless the file is sparse; best effort, unverified on real Windows
-            #[cfg(windows)]
-            if !matches!(std::process::Command::new("fsutil").args(["sparse", "setflag", out]).output(), Ok(o) if o.status.success()) {
-                eprintln!("warning: could not mark {out} sparse (fsutil); the file may take its full size on NTFS");
+            if let Err(e) = anathema_media::sparse::mark(&f) {
+                eprintln!("warning: could not mark {out} sparse ({e}); the file may take its full size on NTFS");
             }
             let t0 = std::time::Instant::now();
             let built = (|| -> Result<w::Summary> {

@@ -177,6 +177,8 @@ pub fn run(a: &Args) -> Result<()> {
     let (mut dev, is_image) = match &target {
         Target::Image(p) => {
             let f = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(p)?;
+            // zero chunks are skipped below: on NTFS that only saves space in a sparse file
+            anathema_media::sparse::mark(&f).with_context(|| format!("marking {} sparse", p.display()))?;
             f.set_len(size)?;
             (f, true)
         }

@@ -958,6 +958,7 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
     let part_off = if o.gpt { 1 << 20 } else { 0 };
     let f = File::options().read(true).write(true).create(true).truncate(true).open(out_path).with_context(|| format!("creating {}", out_path.display()))?;
     let total_len = part_off + n * BSU + if o.gpt { 1 << 20 } else { 0 };
+    crate::sparse::mark(&f).with_context(|| format!("marking {} sparse", out_path.display()))?;
     f.set_len(total_len)?;
     let out = Out { f, base: part_off };
 
