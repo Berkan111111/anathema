@@ -157,7 +157,7 @@ pub fn run(a: &Args) -> Result<()> {
     }
     if let Some(dir) = a.path("images") {
         if r.problems.is_empty() {
-            images(&dir, old, new, a.flag("keep"))?;
+            images(&dir, old, new, crate::build::container_size(new_bytes), a.flag("keep"))?;
         } else {
             ev::warn("images not compared: the trees differ".to_string());
         }
@@ -170,13 +170,14 @@ pub fn run(a: &Args) -> Result<()> {
 }
 
 /// Writes both volumes with the host tree's build-time stamps copied over and the same UUIDs, and compares them.
-fn images(dir: &Path, mut old: Tree, new: Tree, keep: bool) -> Result<()> {
+/// Sized as `build` sizes it, so the new one can be compared with a `--deterministic --image-from entries` build's.
+fn images(dir: &Path, mut old: Tree, new: Tree, size: u64, keep: bool) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     for (o, n) in old.inodes.iter_mut().zip(&new.inodes) {
         (o.mtime, o.ctime, o.btime, o.atime) = (n.mtime, n.ctime, n.btime, n.atime);
     }
     let opts = w::Opts {
-        size: None,
+        size: Some(size),
         vol_uuid: crate::build::TEST_VOL_UUID,
         nx_uuid: crate::build::TEST_NX_UUID,
         volname: "M27".into(),
@@ -203,13 +204,15 @@ fn images(dir: &Path, mut old: Tree, new: Tree, keep: bool) -> Result<()> {
         let sum = format!("{:x}", h.finalize());
         ev::log(format!("{name}: {} files, {} bytes of data, sha256 {sum}", rep.files, rep.data_bytes));
         sums.push(sum);
-        if !keep {
+        if !keep && name == "new" {
             let _ = std::fs::remove_file(&p);
         }
     }
     if sums[0] != sums[1] {
-        bail!("the two volumes differ");
+        bail!("the two volumes differ (both kept in {})", dir.display());
     }
+    // the same bytes: one copy is enough (--keep keeps the new one for apfsck and mounting)
+    let _ = std::fs::remove_file(dir.join("old.img"));
     ev::log("the two volumes are byte for byte the same".to_string());
     Ok(())
 }

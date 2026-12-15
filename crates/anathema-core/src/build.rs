@@ -73,7 +73,7 @@ fn fingerprint(p: &Path) -> String {
 }
 
 /// The APFS container: big enough for the root and for macOS to run in, small enough for a 32 GB stick.
-fn container_size(tree_bytes: u64) -> u64 {
+pub(crate) fn container_size(tree_bytes: u64) -> u64 {
     const FITS_32GB: u64 = 28 << 30;
     let need = tree_bytes + tree_bytes / 10 + (3 << 30);
     (FITS_32GB.max(need)).div_ceil(1 << 20) << 20
