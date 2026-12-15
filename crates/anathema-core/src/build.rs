@@ -144,8 +144,10 @@ pub fn run(a: &Args) -> Result<()> {
         for part in ["system", "cryptex-os", "cryptex-rosetta"] {
             let _ = std::fs::remove_dir_all(inputs.join(part));
         }
+        // cryptex-os is never read (the root is the system volume plus the Rosetta cryptex): skipping it saves its
+        // decrypted image, its tree and the time to write them
         let opts = m27::ExtractOpts {
-            parts: Vec::new(),
+            parts: root::INPUT_PARTS.map(str::to_string).to_vec(),
             part_as: None,
             work: Some(ctx.cache.join("work")),
             keep_going: false,

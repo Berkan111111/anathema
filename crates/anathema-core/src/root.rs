@@ -19,6 +19,9 @@ const STANDINS_A: &str = include_str!("../../../tools/m27/r273/pipeline/manifest
 const STANDINS_B: &str = include_str!("../../../tools/m27/r273/pipeline/manifests/tahoe_x86b.sha256");
 const KEEP: &str = include_str!("../../../tools/m27/aot/standin_keep.tsv");
 
+/// The parts of the installer the build reads: everything below comes from these two.
+pub const INPUT_PARTS: [&str; 2] = ["system", "cryptex-rosetta"];
+
 const TEMPLATE: &str = "System/Library/Templates/Data/";
 const SKIP: [&str; 10] = [
     "System/Volumes/",
