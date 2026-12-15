@@ -136,8 +136,8 @@ Short of disk: `TREE=/dev/shm/tree273 ./81-install-host.sh` (tmpfs, 32 GB), and 
 (the peak of 82 is container + qcow2). From scratch (05 on): two SharedSupport images and one KDK, root27 39 GiB, 16 GiB for
 the stand-ins/payload, inst.img 35 GiB, then 81/82 as above: about 150 GB (delete root27 after 50, and the Tahoe/dmg files after 10/05, to get under ~100 GB).
 
-Known gaps: `config/KerberosKDC.plist` and `config/shadowhash.plist` are missing without `DONOR_DSLOCAL` (it booted to the autologin
-desktop anyway); the kernel warns `fs_alloc_count mismatch` at mount (cause open); AnathemaAccel.kext still needs a prebuilt one;
+Known gaps: `config/KerberosKDC.plist` and `config/shadowhash.plist` are missing without `DONOR_DSLOCAL` (it booted to the desktop
+anyway, with the test build's autologin); the kernel warns `fs_alloc_count mismatch` at mount (cause open); AnathemaAccel.kext still needs a prebuilt one;
 only the first boot was timed (wallpaper after ~5 min, the Mac-made reference ~150 s, not investigated); a run of the whole
 pipeline from step 05 on has not been done in one go, and the boot was only tried in QEMU, not on hardware (see docs/apfs-writer.md).
 
@@ -215,6 +215,19 @@ QEMU's NVMe device (IONVMeFamily is in the collection) takes that away; the stic
 Headless image at 1 CPU, QEMU start to launchd running jobs with root writable: 134 s on AHCI, 69 s on NVMe (root
 device found at 37 s instead of 69 s). virtio-blk does not work for the target: AppleVirtIO does not attach on x86
 here and the kernel waits for the root device forever.
+
+## Autologin (`M27_AUTOLOGIN=1`, test builds only)
+
+A shipped build has no autologin: the system stops at the macOS login window and you type the account password (the
+one `run.sh` prints at the end, also in `$WORK/credentials/password`). `M27_AUTOLOGIN=1` (default `0`) builds the
+test variant: set it for `50-payload-portable.sh` (the payload then carries `creds/kcpassword`) and `81-install-host.sh`
+(which passes `--autologin` to `m27-apply`), for example with `M27_AUTOLOGIN=1 ./run.sh`. It adds `autoLoginUser`,
+`/etc/kcpassword` and `autoLoginUserScreenLocked=false`; without it none of the three is in the image, and the boot
+fix script (`anathema-bootfix`) only touches the lock flag of a machine that has an auto-login user. Use it for VM
+test machines that nobody types a password into. The USB installer stick works either way: its agent waits for a
+console user, so somebody logs in at the login window (or the stick was built with `M27_AUTOLOGIN=1`), and
+`install-to-disk.sh` takes autologin off the copy it writes to the internal disk. A headless image has no
+loginwindow, so the flag makes no difference there.
 
 ## Headless (`M27_HEADLESS=1`)
 

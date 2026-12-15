@@ -37,7 +37,7 @@ The table below follows the Mac workflow. On [Linux](../../../../docs/m27-linux.
 
 Settings are in `config.sh`, and any of them can be overridden from the environment: `WORK` (host work dir, default
 `~/m27pipe`), `NAME` (image names on the QEMU host, default `pipe273`), `M27_USER` (login user, default
-`anathema`), `JOBS`. The workflow stores the login password in `$WORK/credentials/password` and prints it when `run.sh` finishes. Keep build logs and autologin images private.
+`anathema`), `JOBS`. The workflow stores the login password in `$WORK/credentials/password` and prints it when `run.sh` finishes: the installed system stops at the login window and that password is typed there. `M27_AUTOLOGIN=1` (default `0`, test builds only: VM test machines, the USB installer test stick) adds autologin (`autoLoginUser`, `/etc/kcpassword`, no lock screen after an auto-login); step 50 then puts `creds/kcpassword` and the marker `creds/autologin` into the payload, `81-install-host.sh` passes `--autologin` to `m27-apply`, and `guest/apply.sh` (step 80) reads the marker. Keep build logs and autologin images private.
 
 | step | what | output |
 |---|---|---|

@@ -26,6 +26,12 @@ export WORK AOT_DIR JOBS M27_USER TAHOE DEB DEBDIR NAME KDK_DIR INSTALL
 mkdir -p "$WORK"
 log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+# Autologin is for TEST builds only. Default 0: the installed system stops at the login window and the account password
+# (in $WORK/credentials/password) is typed there. M27_AUTOLOGIN=1 makes steps 50 and 80/81 build the autologin variant
+# (autoLoginUser + /etc/kcpassword, no lock screen after an auto-login): VM test machines and the USB installer test stick.
+: "${M27_AUTOLOGIN:=0}"
+case $M27_AUTOLOGIN in 0|1) ;; *) die "M27_AUTOLOGIN=$M27_AUTOLOGIN (0 or 1)";; esac
+export M27_AUTOLOGIN
 
 # A missing line in aot_targets.txt can also mean that 27.3 already has an Intel slice.
 bootlog_targets() {
