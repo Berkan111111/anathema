@@ -324,7 +324,9 @@ say "== checks"
 for f in sbin/launchd usr/lib/dyld System/Library/dyld/dyld_shared_cache_x86_64 \
 	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer \
 	System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow; do /bin/ls -lan "$MP/$f" 2>&1; done
-/usr/bin/od -A d -t x1 -j 133792766 -N 2 $MP/System/Library/dyld/dyld_shared_cache_x86_64 | /usr/bin/head -1
+# gen_cache.py's fix273y site: the patched caches are the ones that landed. The offset is build specific, as there.
+B=$(echo $(/usr/bin/od -A n -t x1 -j 133792766 -N 2 $MP/System/Library/dyld/dyld_shared_cache_x86_64))
+[ "$B" = "eb 10" ] || { say "FAIL: dyld cache bytes at 133792766 are '$B', not fix273y's 'eb 10'"; exit 1; }
 /usr/bin/plutil -p $MP/Library/Preferences/com.apple.loginwindow.plist 2>&1 | /usr/bin/grep -v -i password
 /usr/bin/sed -n '/ProductBuildVersion/,+1p;/ProductVersion/,+1p' $MP/System/Library/CoreServices/SystemVersion.plist
 /bin/sync

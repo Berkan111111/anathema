@@ -26,6 +26,8 @@ CACHES = [MAIN] + [f'{MAIN}.0{i}' for i in range(1, 7)] + [
 ]
 
 # (file, offset, old hex, new hex, what) -- 27.3 26C5056a, INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
+# NOT ported to 26C62 (builds.conf): the offsets are the release candidate's, so on a 26C62 cache this stops at the first
+# site. See ../PORT-26C62.md.
 PATCHES = [
     (MAIN, 127250272, '803d16', '31c0c3', 'fix40 CoreDisplay UseIOPresentment() -> false'),
     (MAIN, 127477335, '740a', '9090', 'fix42 MetalDevice assert'),
