@@ -3,7 +3,7 @@
 #   inputs : KDK M27_KDK_BUILD (builds.conf) under $KDK_DIR, $WORK/target_uuid (written by an earlier step)
 #   outputs: $WORK/stick/{xkernel,xkc.bin,BOOTX64.EFI,xcp*.bin,xmark.bin,xargs.txt,xpatch-amd,stick.img}
 #   env    : M27_NET=1 adds Ethernet (M27_WIFI=native|intel adds the AX200 Wi-Fi driver), M27_HDA=1 onboard HDA audio, M27_FB=1 the AnathemaFB framebuffer
-#            (all experimental, see step 4)
+#            (all experimental, see step 4). M27_CPUS=0 leaves cpus=1 out of the boot-args (every processor starts)
 # Rerunnable: every product is rebuilt (the loader and AnathemaAccel builds are incremental).
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
@@ -234,7 +234,8 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # full m27aot crash reports (symbol names, exception text, registers) on the local console: on for these test sticks,
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}${CRASH_ARGS}" >"$S/xargs.txt"
+CPU_ARGS=" cpus=1"; [ "${M27_CPUS:-1}" = 0 ] && CPU_ARGS=""
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}${CRASH_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy
