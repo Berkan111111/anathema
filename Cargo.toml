@@ -6,6 +6,7 @@ members = [
     "crates/anathema-media",
     "crates/anathema-setup",
     "crates/anathema-test",
+    "crates/anathema-translate",
     "crates/anathema-update",
     "crates/anathema-xboot",
 ]
@@ -15,6 +16,7 @@ default-members = [
     "crates/anathema-kc",
     "crates/anathema-media",
     "crates/anathema-setup",
+    "crates/anathema-translate",
 ]
 
 [profile.release]
