@@ -202,6 +202,23 @@ One hardware fact in `AnathemaHDA.cpp` (`eapdToVerb`) comes from Linux, `sound/h
 (GPL-2.0-or-later): on the Realtek codecs 10ec:0899, 0900, 0b00, 1168 and 1220, coefficient 7 bit 1 has to be clear for
 the EAPD verb to control the amplifier. No Linux code was copied; the code is Anathema's own.
 
+## OpenBSD dwiic_acpi (I2C controllers in ACPI mode)
+
+`tools/m27/kext/AnathemaI2CHID` follows OpenBSD's `sys/dev/acpi/dwiic_acpi.c` (rev 1.23, ISC; Copyright (c) 2015,
+2016 joshua stein) for the Haswell and Broadwell controllers in ACPI mode (`INT33C2`, `INT33C3`, `INT3432`,
+`INT3433`), the clock gate at 0x800, the bus timing from `SSCN` and `FMCN`, and a device's GpioInt
+interrupt; no code was copied from it.
+
+## OpenBSD amdgpio (AMD GPIO controller)
+
+`tools/m27/kext/AnathemaAMDGPIO/amdgpio.cpp` and `amdgpio.h` are a port of OpenBSD's `sys/dev/acpi/amdgpio.c`
+(rev 1.12, 2025/06/16, ISC; Copyright (c) 2016 Mark Kettenis, (c) 2019 James Hastings) to IOKit, with the file's
+header kept. The changes are listed at the top of `amdgpio.cpp`.
+
+ISC: Permission to use, copy, modify, and distribute this software for any purpose with or without fee is hereby
+granted, provided that the above copyright notice and this permission notice appear in all copies. (The full text,
+with its disclaimer, is in `amdgpio.cpp`.)
+
 ## Wi-Fi interface tables (AnxWiFi80211/abi)
 
 `tools/m27/kext/AnxWiFi80211/abi/` holds facts about Apple's IO80211Family, IOSkywalkFamily and corecapture kexts
