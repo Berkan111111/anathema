@@ -28,5 +28,9 @@ codegen-units = 1
 [profile.release.package.anathema-media]
 opt-level = 3
 
+# Hashing the stick is one core of work for minutes on a PC without SHA instructions.
+[profile.release.package.sha2]
+opt-level = 3
+
 [profile.dev]
 panic = "abort"
