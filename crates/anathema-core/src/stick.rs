@@ -8,6 +8,8 @@ use anathema_setup::fat32;
 use anyhow::{bail, Context, Result};
 use flate2::Crc;
 use sha2::{Digest, Sha256};
+use std::sync::mpsc::{channel, sync_channel};
+use std::thread;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -154,6 +156,41 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(n)
 }
 
+/// Buffers in flight between the thread that moves bytes and the one that hashes them.
+const HASH_DEPTH: usize = 2;
+
+/// SHA-256 of the buffers `io` hands over, computed on its own thread so that hashing overlaps
+/// the disk instead of alternating with it. `io` gets an empty buffer of `CHUNK` bytes, and
+/// returns it through `take` with the number of bytes to hash. Buffers are hashed in the order
+/// they are returned.
+fn hashed(io: impl FnOnce(&mut dyn FnMut() -> Vec<u8>, &mut dyn FnMut(Vec<u8>, usize)) -> Result<()>) -> Result<[u8; 32]> {
+    let (full_tx, full_rx) = sync_channel::<(Vec<u8>, usize)>(HASH_DEPTH);
+    let (free_tx, free_rx) = channel::<Vec<u8>>();
+    for _ in 0..HASH_DEPTH + 1 {
+        let _ = free_tx.send(vec![0u8; CHUNK]);
+    }
+    thread::scope(|s| {
+        let hasher = s.spawn(move || {
+            let mut h = Sha256::new();
+            for (buf, n) in full_rx {
+                h.update(&buf[..n]);
+                // nobody waits for the last buffers
+                let _ = free_tx.send(buf);
+            }
+            <[u8; 32]>::from(h.finalize())
+        });
+        // both channels only fail if the hasher has panicked, which `join` reports
+        let mut next = || free_rx.recv().unwrap_or_else(|_| vec![0u8; CHUNK]);
+        let mut take = |buf: Vec<u8>, n: usize| {
+            let _ = full_tx.send((buf, n));
+        };
+        let result = io(&mut next, &mut take);
+        drop(full_tx);
+        let digest = hasher.join().map_err(|_| anyhow::anyhow!("the hashing thread failed"))?;
+        result.map(|()| digest)
+    })
+}
+
 pub fn run(a: &Args) -> Result<()> {
     // Checked first, so a wrong confirmation is reported even before `build` has run.
     if a.need("confirm")? != a.need("disk")? {
@@ -209,21 +246,22 @@ pub fn run(a: &Args) -> Result<()> {
         put(&mut dev, ESP_START + (i * CHUNK) as u64, c)?;
     }
     // the container. A new image file is already zero, so zero chunks are skipped there
-    let mut apfs_hash = Sha256::new();
-    let mut buf = vec![0u8; CHUNK];
     let (mut done, mut prog) = (0u64, ev::Progress::new("bytes"));
-    loop {
-        let n = read_full(&mut src, &mut buf)?;
-        if n == 0 {
-            break;
+    let apfs_hash = hashed(|next, take| {
+        loop {
+            let mut buf = next();
+            let n = read_full(&mut src, &mut buf)?;
+            if n == 0 {
+                return Ok(());
+            }
+            if !(is_image && buf[..n].iter().all(|&b| b == 0)) {
+                put(&mut dev, APFS_START + done, &buf[..n])?;
+            }
+            take(buf, n);
+            done += n as u64;
+            prog.at(done, apfs_bytes);
         }
-        apfs_hash.update(&buf[..n]);
-        if !(is_image && buf[..n].iter().all(|&b| b == 0)) {
-            put(&mut dev, APFS_START + done, &buf[..n])?;
-        }
-        done += n as u64;
-        prog.at(done, apfs_bytes);
-    }
+    })?;
     anyhow::ensure!(done == apfs_bytes, "{} changed while being written", apfs.display());
     dev.sync_all()?;
     for (lba, data) in &table {
@@ -234,25 +272,28 @@ pub fn run(a: &Args) -> Result<()> {
     ev::step("verify", "Reading the stick back");
     drop_cache(&dev);
     let mut check = |at: u64, len: u64, want: [u8; 32], what: &str, progress: bool| -> Result<()> {
-        let mut h = Sha256::new();
         let (mut done, mut prog) = (0u64, ev::Progress::new("bytes"));
         dev.seek(SeekFrom::Start(at))?;
-        while done < len {
-            let n = (len - done).min(CHUNK as u64) as usize;
-            dev.read_exact(&mut buf[..n])?;
-            h.update(&buf[..n]);
-            done += n as u64;
-            if progress {
-                prog.at(done, len);
+        let got = hashed(|next, take| {
+            while done < len {
+                let n = (len - done).min(CHUNK as u64) as usize;
+                let mut buf = next();
+                dev.read_exact(&mut buf[..n])?;
+                take(buf, n);
+                done += n as u64;
+                if progress {
+                    prog.at(done, len);
+                }
             }
-        }
-        if <[u8; 32]>::from(h.finalize()) != want {
+            Ok(())
+        })?;
+        if got != want {
             bail!("{what} reads back differently: the stick is faulty or was removed");
         }
         Ok(())
     };
     check(ESP_START, ESP_BYTES, esp_hash.finalize().into(), "the EFI partition", false)?;
-    check(APFS_START, apfs_bytes, apfs_hash.finalize().into(), "the macOS volume", true)?;
+    check(APFS_START, apfs_bytes, apfs_hash, "the macOS volume", true)?;
     for (lba, data) in &table {
         check(lba * SECTOR, data.len() as u64, Sha256::digest(data).into(), "the partition table", false)?;
     }
@@ -288,6 +329,22 @@ fn drop_cache(f: &File) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashing_on_a_thread_gives_the_same_digest() {
+        let data: Vec<u8> = (0..CHUNK * 5 + 123).map(|i| (i * 7 + i / 251) as u8).collect();
+        let got = hashed(|next, take| {
+            for c in data.chunks(CHUNK) {
+                let mut buf = next();
+                buf[..c.len()].copy_from_slice(c);
+                take(buf, c.len());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got, <[u8; 32]>::from(Sha256::digest(&data)));
+        assert!(hashed(|_, _| fail("x", "y", "z")).is_err());
+    }
 
     #[test]
     fn gpt_headers_checksum() {

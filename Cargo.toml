@@ -23,5 +23,9 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 
+# Hashing the stick is one core of work for minutes on a PC without SHA instructions.
+[profile.release.package.sha2]
+opt-level = 3
+
 [profile.dev]
 panic = "abort"
