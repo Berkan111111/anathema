@@ -104,30 +104,32 @@ jobs:
         run: cargo test --locked --release -p anathema-core -p anathema-rootapply -p anathema-media
       - name: LLVM ${{ env.LLVM }} (official release, pinned)
         run: |
+          T=$(cygpath -m "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")  # D:/a/_temp on windows: msys tools and windows exes both take it
           if [ "${{ matrix.host }}" = windows ]; then
             name="clang+llvm-$LLVM-x86_64-pc-windows-msvc.tar.zst"; sum=b2be33385ddc86e83511417a060de927ae8b09d1f3017cc3cdce5c73cd5029d7
           else
             name="LLVM-$LLVM-Linux-X64.tar.zst"; sum=c3107384835f788768f614db610e87fba7077f125ca950eb02a78bab0a308065
           fi
-          curl -sSfL -o "$RUNNER_TEMP/llvm.tar.zst" "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/$name"
-          echo "$sum  $RUNNER_TEMP/llvm.tar.zst" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/llvm"
-          zstd -dc --long=31 "$RUNNER_TEMP/llvm.tar.zst" | tar --force-local -xf - -C "$RUNNER_TEMP/llvm" --strip-components=1 --wildcards '*/bin/clang*' '*/lib/clang/*/include/*'
-          "$RUNNER_TEMP/llvm/bin/clang" --version | head -1
+          curl -sSfL -o "$T/llvm.tar.zst" "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/$name"
+          echo "$sum  $T/llvm.tar.zst" | sha256sum -c -
+          mkdir -p "$T/llvm"
+          zstd -dc --long=31 "$T/llvm.tar.zst" | tar --force-local -xf - -C "$T/llvm" --strip-components=1 --wildcards '*/bin/clang*' '*/lib/clang/*/include/*'
+          "$T/llvm/bin/clang" --version | head -1
       - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
         with:
           name: aot-inputs
           path: ${{ runner.temp }}/in
       - name: Translate
         run: |
+          T=$(cygpath -m "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")  # D:/a/_temp on windows: msys tools and windows exes both take it
           exe=; [ "${{ matrix.host }}" = windows ] && exe=.exe
-          export M27AOT_CC="$RUNNER_TEMP/llvm/bin/clang$exe"
+          export M27AOT_CC="$T/llvm/bin/clang$exe"
           aot="tools/m27/aot/target/release/m27aot$exe"
           mkdir -p out
-          for p in "$RUNNER_TEMP"/in/progs/*; do
+          for p in "$T"/in/progs/*; do
             n=$(basename "$p")
             start=$(date +%s)
-            "$aot" "$p" -o "out/$n.x86" --work "work-$n" --jobs 4 --portable --rt-objs "$RUNNER_TEMP/in/rt" --name "$n"
+            "$aot" "$p" -o "out/$n.x86" --work "work-$n" --jobs 4 --portable --rt-objs "$T/in/rt" --name "$n"
             echo "$n $(( $(date +%s) - start ))s"
           done
           (cd out && sha256sum * | sort -k2) | tee sums-${{ matrix.host }}.txt
