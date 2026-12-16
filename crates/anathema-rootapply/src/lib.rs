@@ -689,6 +689,18 @@ impl Applier {
         self.t.chown(du, 0, 0);
         self.t.chmod(du, 0o644);
 
+        // --test-vm (test machines only): the boot marker and nocry-adbd, an UNAUTHENTICATED root shell on the VirtIO
+        // console and a TCP port, as the engine's m27-vm does
+        let vm = pay.join("vm");
+        if vm.join("nocry-adbd").is_file() {
+            say("== test vm: boot marker, nocry-adbd (unauthenticated root shell)");
+            self.t.mkdir_p("/usr/local/sbin")?;
+            self.inst(&vm.join("nocry-adbd"), "/usr/local/sbin/nocry-adbd", 0o755, 0, 0)?;
+            for p in ["com.anathema.bootmark.plist", "com.anathema.nocry-adbd.plist"] {
+                self.inst(&vm.join(p), &format!("/Library/LaunchDaemons/{p}"), 0o644, 0, 0)?;
+            }
+        }
+
         say("apply done");
         Ok(())
     }

@@ -20,6 +20,9 @@ pub struct Ctx {
     pub image_from_entries: bool,
     /// The clang m27aot compiles with: the installer's own (assets/clang/bin/clang[.exe], or --clang), else PATH.
     pub clang: Option<PathBuf>,
+    /// `--test-vm` (test machines only): the headless kexts, the boot marker and nocry-adbd, an unauthenticated
+    /// root shell (assets/nocry-adbd)
+    pub test_vm: bool,
 }
 
 /// `--deterministic`: the login account's generated uid, its creation time, the build's own time stamp and the
@@ -116,6 +119,7 @@ pub fn run(a: &Args) -> Result<()> {
             Some(o) => return fail("args", format!("--image-from is entries or tree, not {o}"), ""),
         },
         clang: None,
+        test_vm: a.flag("test-vm"),
     };
     let mut ctx = ctx;
     ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
@@ -212,7 +216,10 @@ pub fn run(a: &Args) -> Result<()> {
 
     let aot_dir = ctx.out.join("aot");
     let aot_from = a.opt("aot-from").map(PathBuf::from);
-    let aot_params = format!("{aot_mode} {} {} {:?}", fingerprint(&ctx.assets.join(executable("m27aot"))), fingerprint(&ctx.assets.join("rt")), aot_from);
+    // AOT_REV: bumped when importcheck's output changes for the same inputs (2: re-signing keeps the identifier and
+    // the entitlements; before, every weakened build lost them)
+    const AOT_REV: u32 = 2;
+    let aot_params = format!("r{AOT_REV} {aot_mode} {} {} {:?}", fingerprint(&ctx.assets.join(executable("m27aot"))), fingerprint(&ctx.assets.join("rt")), aot_from);
     steps.run("aot", "Recompiling Apple's arm64 programs for this PC", &aot_params, || root::aot(&ctx, &aot_mode, aot_from.as_deref(), &aot_dir))?;
 
     let tree = ctx.out.join("tree");
@@ -232,17 +239,27 @@ pub fn run(a: &Args) -> Result<()> {
     if carry && !from_entries {
         return fail("args", "--carry-meta needs --image-from entries", "");
     }
-    let root_params = format!("{account_stamp} {} {deterministic}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" });
+    let root_params = format!("{account_stamp} {} {deterministic}{}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
+        return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
+    }
     steps.run("root", "Assembling and patching the system", &root_params, || {
         let _ = std::fs::remove_dir_all(&tree);
         let _ = std::fs::remove_file(&manifest);
         if from_entries {
             // the root is put together in memory when the volume is written; only the payload goes to disk
-            return payload::make(&inputs, &aot_dir, &pay, &account);
+            payload::make(&inputs, &aot_dir, &pay, &account)?;
+            if ctx.test_vm {
+                payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
+            }
+            return Ok(());
         }
         let base = ctx.out.join("base.jsonl");
         root::assemble(&inputs, &aot_dir, &tree, &base)?;
         payload::make(&inputs, &aot_dir, &pay, &account)?;
+        if ctx.test_vm {
+            payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
+        }
         let applied = ctx.out.join("apply.jsonl");
         let mut t = anathema_rootapply::Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base)?);
         t.open_up()?;
@@ -293,7 +310,7 @@ pub fn run(a: &Args) -> Result<()> {
     })?;
 
     let kernel = ctx.out.join("kernel");
-    let kc_params = format!("{} {} {}", kc::stamp(), fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")))
+    let kc_params = format!("{}{} {} {}", kc::stamp(), if ctx.test_vm { " test-vm" } else { "" }, fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")))
         + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
 
