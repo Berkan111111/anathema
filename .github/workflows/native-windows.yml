@@ -6,7 +6,7 @@ name: native windows core
 on:
   push:
     branches: [agent/native-core-26c62]
-    paths: ["crates/**", "tools/m27/aot/**", "tools/m27/windows-bundle.py", "Cargo.lock", ".github/workflows/native-windows.yml"]
+    paths: ["crates/**", "tools/m27/aot/**", "tools/m27/windows-bundle.py", "Cargo.lock", ".cargo/**", ".github/workflows/native-windows.yml"]
   pull_request:
     branches: [main, claude/bundle-26c62]
     paths: ["crates/anathema-core/**", "crates/anathema-media/**", "crates/anathema-rootapply/**", "tools/m27/aot/**", ".github/workflows/native-windows.yml"]
@@ -68,6 +68,17 @@ jobs:
           (cd tools/m27/aot && cargo build --locked --release)
           mkdir -p bin && cp target/release/anathema-core.exe tools/m27/aot/target/release/m27aot.exe bin/
           sha256sum bin/*
+      - name: No Visual C++ runtime DLLs (a clean Windows 11 has none)
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $bad = $false
+          foreach ($exe in Get-ChildItem bin\*.exe) {
+            $deps = & $vs /nologo /dependents $exe.FullName | Where-Object { $_ -match '\.dll\s*$' } | ForEach-Object { $_.Trim() }
+            Write-Host "$($exe.Name): $($deps -join ', ')"
+            if ($deps | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|api-ms-win-crt-)' }) { Write-Host "::error::$($exe.Name) needs the Visual C++ runtime"; $bad = $true }
+          }
+          if ($bad) { exit 1 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-core-bin
