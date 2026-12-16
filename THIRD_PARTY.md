@@ -231,6 +231,47 @@ From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (s
 - `tools/m27/kext/AnathemaIGC/AnathemaIGC.cpp`: ported from `sys/dev/pci/if_igc.c` 1.33 (BSD-2-Clause, Nicole
   Graziano and Netgate).
 
+## OpenBSD ix(4) (AnathemaIX, Intel 82599/X520, X540 and X550 10 gigabit Ethernet)
+
+From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (see
+`tools/m27/kext/AnathemaIX/README.md`):
+
+- `tools/m27/kext/AnathemaIX/ix/`: `sys/dev/pci` `ixgbe.c` 1.29, `ixgbe.h` 1.39, `ixgbe_type.h` 1.42, `ixgbe_phy.c`
+  1.23, `ixgbe_x540.c` 1.13, `ixgbe_x550.c` 1.10, `ixgbe_82599.c` 1.19 (BSD-3-Clause, Intel Corporation). Includes made local; OS glue
+  changes in `ixgbe.h` marked.
+- `tools/m27/kext/AnathemaIX/AnathemaIX.cpp`: ported from `sys/dev/pci/if_ix.c` 1.231 (BSD-3-Clause, Intel
+  Corporation).
+
+## OpenBSD bge(4) and brgphy(4) (AnathemaBGE, Broadcom BCM57765-family Ethernet)
+
+From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (see
+`tools/m27/kext/AnathemaBGE/README.md`):
+
+- `tools/m27/kext/AnathemaBGE/if_bgereg.h` (`sys/dev/pci/if_bgereg.h` 1.137, unchanged up to the softc) and
+  `brgphyreg.h` (`sys/dev/mii/brgphyreg.h` 1.19, unchanged).
+- `tools/m27/kext/AnathemaBGE/bge.cpp`: ported from `sys/dev/pci/if_bge.c` 1.409.
+- `tools/m27/kext/AnathemaBGE/brgphy.cpp`: ported from `sys/dev/mii/brgphy.c` 1.109, with `mii_phy_reset`,
+  `mii_phy_flowstatus` and `mii_phy_update` from `sys/dev/mii/mii_physubr.c` 1.46.
+
+`if_bge.c`, `if_bgereg.h`, `brgphy.c` and `brgphyreg.h` carry Bill Paul's 4-clause BSD licence (Copyright (c) 2000,
+1997-2001 Bill Paul; Copyright (c) 2001 Wind River Systems). Its third clause requires this acknowledgement in all
+advertising materials mentioning features or use of this software:
+
+> This product includes software developed by Bill Paul.
+
+`mii_physubr.c` is 2-clause BSD (Copyright (c) 1998, 1999, 2000 The NetBSD Foundation, Inc.). The full texts and
+disclaimers are in each file.
+
+## OpenBSD aq(4) (AnathemaAQ, Aquantia Atlantic Ethernet)
+
+From OpenBSD src, `sys/dev/pci/if_aq_pci.c` revision 1.42 (see `tools/m27/kext/AnathemaAQ/README.md`), the file's
+header and its three licence notices kept in both files: ISC (Jonathan Matthew, Mike Larkin), BSD-3-Clause (aQuantia
+Corporation) and BSD-2-Clause (Ryo Shimizu; from NetBSD `if_aq.c` 1.27).
+
+- `tools/m27/kext/AnathemaAQ/aq_regs.h`: the AQ1 register and descriptor definitions, unchanged.
+- `tools/m27/kext/AnathemaAQ/AnathemaAQ.cpp`: firmware reboot, MAC reset, firmware mailbox, hardware init, filter,
+  ring, interrupt and link routines ported from the same file.
+
 ## Wi-Fi interface tables (AnxWiFi80211/abi)
 
 `tools/m27/kext/AnxWiFi80211/abi/` holds facts about Apple's IO80211Family, IOSkywalkFamily and corecapture kexts
@@ -282,3 +323,35 @@ All rights reserved.
 Copyright (c) 1997, 1998-2003 Bill Paul <wpaul@windriver.com> (re.c); Copyright (c) 2003 Bill Paul
 <wpaul@windriver.com> (rgephy.c); Copyright (c) 1997, 1998 Bill Paul <wpaul@ctr.columbia.edu> (rtl81x9reg.h).
 All rights reserved.
+
+## OpenBSD rge(4) (AnathemaRGE, Realtek RTL8125 Ethernet)
+
+From OpenBSD src, each file with its ISC header and `$OpenBSD$` revision kept:
+
+- `tools/m27/kext/AnathemaRGE/rge.cpp`: ported from `sys/dev/pci/if_rge.c` 1.52 (ISC, Kevin Lo).
+- `tools/m27/kext/AnathemaRGE/if_rgereg.h`: `sys/dev/pci/if_rgereg.h` 1.23 (ISC, Kevin Lo).
+- `tools/m27/kext/AnathemaRGE/rge_var.h`: portions of `if_rgereg.h` (ISC, Kevin Lo).
+- `tools/m27/kext/AnathemaRGE/rge_r26.cpp`: the RTL8126-only functions of `sys/dev/pci/if_rge.c` 1.52 (ISC, Kevin Lo).
+
+`AnathemaRGE.cpp`, `fetch_firmware.py`, `info.c`, `kmod_glue.c`, `build.sh` and `Info.plist` are Anathema's own.
+
+Realtek's RTL8125 MAC and PHY microcode is not in this repository. `fetch_firmware.py` downloads OpenBSD's
+`sys/dev/microcode/rge/rgemcode.h` at a pinned revision when the kext is built, checks its SHA-256, and compiles the
+RTL8125 and RTL8126 tables in. Realtek permits redistribution in that form with its notice (`rge-license`), which step 70 copies
+next to the stick as `LICENCE.rge_firmware`.
+
+## FreeBSD alc(4) and atphy(4) (AnathemaALC)
+
+`tools/m27/kext/AnathemaALC/` is a port of FreeBSD's alc(4) driver for the Qualcomm Atheros AR816x/AR817x and Killer
+E2200/E2400/E2500 Ethernet controllers, from FreeBSD src (https://github.com/freebsd/freebsd-src, commit
+6f20030f51e890ae2bf653ec420bb57d91e2bcaa). `alc/if_alcreg.h` is FreeBSD's `sys/dev/alc/if_alcreg.h`, unmodified;
+`AnathemaALC.cpp` follows `sys/dev/alc/if_alc.c` and `if_alcvar.h` (the AR816x paths) and, for the PHY, the parts of
+`sys/dev/mii/atphy.c` and `atphyreg.h` alc(4) relies on. All four files are BSD-2-Clause; their notices are kept in
+the files.
+
+Copyright (c) 2009, Pyun YongHyeon <yongari@FreeBSD.org> (if_alc.c, if_alcreg.h, if_alcvar.h); Copyright (c) 2008,
+Pyun YongHyeon (atphy.c, atphyreg.h). All rights reserved.
+
+A binary built from it must reproduce the copyright notice, the two conditions and the disclaimer (in the headers of
+`AnathemaALC.cpp` and `alc/if_alcreg.h`) in its documentation. No code from Linux's alx or from the GPL
+AtherosE2200Ethernet was used.

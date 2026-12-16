@@ -242,6 +242,51 @@ if [ "${M27_NET_RE:-0}" = 1 ]; then
   log "AnathemaRE ($KEXT_BUILD build)"; kext_build AnathemaRE
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.re"
 fi
+# M27_NET_RGE=1 (experimental, needs M27_NET=1; tested only on QEMU's rtl8125 model): AnathemaRGE, a port of OpenBSD's
+# rge(4) for the Realtek RTL8125A/B/D. Realtek's MAC and PHY microcode is compiled in: kext/AnathemaRGE/fetch_firmware.py
+# downloads OpenBSD's rgemcode.h at a pinned revision (hash checked; RGE_MCODE=path for a local copy) when the kext is
+# built, and Realtek's notice is copied next to the stick. The RTL8125CP is left to Apple's AppleEthernetRL, which
+# M27_NET=1 already carries.
+if [ "${M27_NET_RGE:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_RGE=1 needs M27_NET=1 (AnathemaRGE sits on IONetworkingFamily)"
+  log "AnathemaRGE ($KEXT_BUILD build)"; kext_build AnathemaRGE
+  cp "$S/AnathemaRGE_src/rge-license" "$S/LICENCE.rge_firmware"
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.rge"
+fi
+# M27_NET_IX=1 (experimental, needs M27_NET=1; tested only on QEMU's emulated X550/X540/82599, no real card yet): AnathemaIX,
+# a port of OpenBSD's ix(4) for the Intel 82599/X520, X540 and X550 10 gigabit controllers, built here with kextld
+if [ "${M27_NET_IX:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_IX needs M27_NET=1 (AnathemaIX sits on IONetworkingFamily)"
+  log "AnathemaIX ($KEXT_BUILD build)"; kext_build AnathemaIX
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.ix"
+fi
+# M27_NET_ALC=1 (experimental, needs M27_NET=1; tested on QEMU's ar8171 model, an AR8171 that can also pose as an
+# AR8161 or Killer E2200/E2400/E2500): AnathemaALC, our port of FreeBSD's alc(4) for the Qualcomm Atheros AR816x/AR817x
+# and the Killer E2200/E2400/E2500, built here with kextld. It takes the place of the GPLv2 AtherosE2200Ethernet
+# (70-stick.sh M27_NET_3P), which this step never adds.
+if [ "${M27_NET_ALC:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_ALC needs M27_NET=1 (AnathemaALC sits on IONetworkingFamily)"
+  log "AnathemaALC ($KEXT_BUILD build)"; kext_build AnathemaALC
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.alc"
+fi
+# AnathemaBGE, our port of OpenBSD's bge(4) for the Broadcom BCM57765 family, built here with kextld. On every M27_NET=1
+# stick, in place of Apple's AppleBCM5701Ethernet: that one needs an IOMapper (VT-d), which this platform does not
+# have, and cannot start without it ("MyAllocIOBuffer - failed to get physical address"). M27_NET_BGE=0 puts Apple's
+# back, for testing it. Tested only on QEMU's bcm57766 model.
+if [ "${M27_NET_BGE:-${M27_NET:-0}}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_BGE needs M27_NET=1 (AnathemaBGE sits on IONetworkingFamily)"
+  log "AnathemaBGE ($KEXT_BUILD build)"; kext_build AnathemaBGE
+  NET_ROOTS="${NET_ROOTS/ com.apple.iokit.AppleBCM5701Ethernet/} net.summyt.anathema.bge"
+fi
+# AnathemaAQ, an Aquantia Atlantic driver (AQC100-112, and the AQ2 AQC113 family) ported from OpenBSD's aq(4), built here
+# with kextld. On every M27_NET=1 stick, in place of Apple's AppleEthernetAquantiaAqtion: that one needs an IOMapper
+# (VT-d), which this platform does not have, and corrupts traffic without it (see the kext's README). M27_NET_AQ=0
+# puts Apple's back, for testing it. Tested only on QEMU's model.
+if [ "${M27_NET_AQ:-${M27_NET:-0}}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_AQ needs M27_NET=1 (AnathemaAQ sits on IONetworkingFamily)"
+  log "AnathemaAQ ($KEXT_BUILD build)"; kext_build AnathemaAQ
+  NET_ROOTS="${NET_ROOTS/ com.apple.driver.AppleEthernetAquantiaAqtion/} net.summyt.anathema.aq"
+fi
 
 # M27_NET_URE=1 (experimental, needs M27_NET=1; tested on QEMU's usb-rtl8153 and usb-rtl8156 models only, no real
 # adapter yet): Realtek RTL8153 and RTL8156/8156B (2.5G) USB adapters through Apple's own drivers.
