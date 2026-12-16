@@ -38,6 +38,10 @@ Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not worki
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-16
+
+- Windows installer without WSL: destinal's native core is merged onto the 26C62 core branch (#189), and the installer's helper runs `anathema-core.exe` directly, keeping WSL only as a fallback (#185). The Windows core bundle (`tools/m27/windows-bundle.py`, 47 MB, reproducible) carries LLVM 23.1.5's official `clang.exe` pinned by SHA-256. On windows-latest CI, core, rootapply and media tests pass, and m27aot gives byte-identical output on Windows and Linux for 8 test programs with the same clang and runtime. Not yet: a full 26C62 build on real Windows compared with Linux (running on destinal's Windows 11 VM), a boot of that stick, and a timed WSL vs native run on one PC.
+
 ### 2026-12-15
 
 - m27aot: Finder opens Documents. On arm64 a C++ constructor or destructor returns `this` in x0 and the caller goes on with it; the x86_64 ones in Apple's libraries return nothing, so recompiled code used whatever was left in rax as the object (`std::locale`, hence every `std::regex`). The bridge now keeps x0 across them. 63 of the 1,008 programs import such functions, 27 of them more than the standard exception classes (`CoreLocationAgent`, `apsd`, `say`, Music, TV, Freeform). QEMU, 26C62: a rebuilt Finder shows Documents where the old one crashed; `tests/cxx_this_test.cpp` gives the native output.
