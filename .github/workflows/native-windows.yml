@@ -112,7 +112,7 @@ jobs:
           curl -sSfL -o "$RUNNER_TEMP/llvm.tar.zst" "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/$name"
           echo "$sum  $RUNNER_TEMP/llvm.tar.zst" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/llvm"
-          zstd -dc --long=31 "$RUNNER_TEMP/llvm.tar.zst" | tar -xf - -C "$RUNNER_TEMP/llvm" --strip-components=1 --wildcards '*/bin/clang*' '*/lib/clang/*/include/*'
+          zstd -dc --long=31 "$RUNNER_TEMP/llvm.tar.zst" | tar --force-local -xf - -C "$RUNNER_TEMP/llvm" --strip-components=1 --wildcards '*/bin/clang*' '*/lib/clang/*/include/*'
           "$RUNNER_TEMP/llvm/bin/clang" --version | head -1
       - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
         with:
