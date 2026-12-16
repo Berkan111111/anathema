@@ -23,5 +23,10 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 
+# The rest is built for size; the LZBITMAP encoder in here is the bulk of the CPU time of an
+# install on Linux and Windows, and its loops only vectorize at 3.
+[profile.release.package.anathema-media]
+opt-level = 3
+
 [profile.dev]
 panic = "abort"
