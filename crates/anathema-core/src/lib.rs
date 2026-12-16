@@ -208,7 +208,7 @@ pub struct BuildOptions {
     pub test_autologin: bool,
     /// Development only: accept a runtime that is not a pinned Mac/CI build (see `rt.rs`).
     pub allow_dev_rt: bool,
-    /// `tree` or `blobs`: how the installer's files are kept (blobs on Windows when unset).
+    /// `tree`, `blobs` or `packs`: how the installer's files are kept (packs on Windows when unset).
     pub store: Option<String>,
     /// `entries` or `tree`: write the volume straight from the entry lists, or from a tree on the host (entries on
     /// Windows when unset).

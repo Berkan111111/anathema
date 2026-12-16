@@ -103,9 +103,11 @@ pub fn run(a: &Args) -> Result<()> {
         store: match a.opt("store") {
             Some("tree") => m27::Store::Tree,
             Some("blobs") => m27::Store::Blobs,
-            None if cfg!(windows) => m27::Store::Blobs,
+            Some("packs") => m27::Store::Packs,
+            // a few large files: a virus scanner looks at every new file, and 300,000 blobs cost 12-20x there
+            None if cfg!(windows) => m27::Store::Packs,
             None => m27::Store::Tree,
-            Some(o) => return fail("args", format!("--store is tree or blobs, not {o}"), ""),
+            Some(o) => return fail("args", format!("--store is tree, blobs or packs, not {o}"), ""),
         },
         image_from_entries: match a.opt("image-from") {
             Some("entries") => true,
@@ -183,7 +185,11 @@ pub fn run(a: &Args) -> Result<()> {
     let inputs = ctx.out.join("inputs");
     let source_id = if source.starts_with("http") { source.clone() } else { fingerprint(Path::new(&source)) };
     // the tree store keeps the old stamp, so an earlier extraction is still used
-    let extract_params = if ctx.store == m27::Store::Blobs { format!("{source_id} blobs") } else { source_id.clone() };
+    let extract_params = match ctx.store {
+        m27::Store::Tree => source_id.clone(),
+        m27::Store::Blobs => format!("{source_id} blobs"),
+        m27::Store::Packs => format!("{source_id} packs"),
+    };
     steps.run("extract", "Extracting macOS from Apple's installer", &extract_params, || {
         // m27-extract wants new folders; a half extracted part is started over
         for part in ["system", "cryptex-os", "cryptex-rosetta"] {

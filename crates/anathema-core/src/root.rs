@@ -3,7 +3,7 @@
 
 use crate::build::Ctx;
 use crate::ev;
-use crate::inputs::Part;
+use crate::inputs::{Loc, Part};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -60,7 +60,7 @@ pub(crate) struct Entry {
     pub uid: u32,
     pub gid: u32,
     /// the host file with the content (its own extracted name, its first name's for a hard link, or a blob)
-    pub src: PathBuf,
+    pub src: Loc,
     pub target: String,
     /// the installer's time of the content, when known
     pub mtime: Option<u64>,
@@ -253,7 +253,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     let mut queue = Vec::new();
     for rel in &wanted {
         let Some(e) = all.get(rel).filter(|e| e.kind == 'f') else { continue };
-        if slice_of(&head_of(&e.src)?) == Slice::ArmOnly {
+        if slice_of(&e.src.head(4096)?) == Slice::ArmOnly {
             queue.push((rel.clone(), e.src.clone()));
         }
     }
@@ -346,12 +346,12 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
 
 /// What importcheck looks at: the Rosetta cryptex's dyld cache and the system volume. A tree store is asked on the
 /// host as before; a blob store through its entry list.
-pub(crate) fn check_inputs(inputs: &Path, store: anathema_media::m27::Store) -> Result<(Vec<Vec<(String, PathBuf)>>, Vec<crate::importcheck::Layer>)> {
+pub(crate) fn check_inputs(inputs: &Path, store: anathema_media::m27::Store) -> Result<(Vec<Vec<(String, Loc)>>, Vec<crate::importcheck::Layer>)> {
     use crate::importcheck::{cache_files, Layer};
     const CACHE_DIR: &str = "System/x86Support/System/Library/dyld";
     Ok(match store {
         anathema_media::m27::Store::Tree => (vec![cache_files(&inputs.join("cryptex-rosetta").join(CACHE_DIR))], vec![Layer::Dir(inputs.join("system"))]),
-        anathema_media::m27::Store::Blobs => {
+        anathema_media::m27::Store::Blobs | anathema_media::m27::Store::Packs => {
             let rosetta = Part::load(inputs, "cryptex-rosetta")?;
             let system = Part::load(inputs, "system")?;
             (vec![rosetta.files_in(CACHE_DIR)], vec![Layer::Part(std::sync::Arc::new(system))])
@@ -359,12 +359,26 @@ pub(crate) fn check_inputs(inputs: &Path, store: anathema_media::m27::Store) -> 
     })
 }
 
-fn one(tool: &Path, rt: &Path, clang: Option<&Path>, rel: &str, src: &Path, out: &Path, jobs: usize) -> Result<()> {
+fn one(tool: &Path, rt: &Path, clang: Option<&Path>, rel: &str, src: &Loc, out: &Path, jobs: usize) -> Result<()> {
     let name = flat(rel);
     let bin = out.join(format!("{name}.x86"));
     if bin.exists() {
         return Ok(());
     }
+    // m27aot reads a file: a program in a pack is copied out for it, and removed again after
+    let copied = src.is_part().then(|| out.join(format!("{name}.in")));
+    if let Some(c) = &copied {
+        src.copy_to(c)?;
+    }
+    let r = one_from(tool, rt, clang, rel, copied.as_deref().unwrap_or(&src.path), out, jobs, &name, &bin);
+    if let Some(c) = &copied {
+        let _ = fs::remove_file(c);
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn one_from(tool: &Path, rt: &Path, clang: Option<&Path>, rel: &str, src: &Path, out: &Path, jobs: usize, name: &str, bin: &Path) -> Result<()> {
     let tmp = out.join(format!("{name}.x86.tmp"));
     let work = out.join(format!("{name}.work"));
     let _ = fs::remove_dir_all(&work);
@@ -388,7 +402,7 @@ fn one(tool: &Path, rt: &Path, clang: Option<&Path>, rel: &str, src: &Path, out:
     let _ = fs::remove_dir_all(&work);
     ensure!(r.status.success(), "exit {:?}: {}", r.status.code(), String::from_utf8_lossy(&r.stderr).lines().last().unwrap_or_default());
     ensure!(matches!(slice_of(&head_of(&tmp)?), Slice::AsIs), "the output is not thin x86_64");
-    fs::rename(&tmp, &bin)?;
+    fs::rename(&tmp, bin)?;
     Ok(())
 }
 
@@ -418,7 +432,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     let rebuilt: HashSet<String> = fs::read_to_string(aot_dir.join("list.tsv"))?.lines().filter_map(|l| l.split('\t').next()).map(str::to_string).collect();
     for d in MOUNT_POINTS {
         if !all.get(d).is_some_and(|e| e.kind == 'd') {
-            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new() });
+            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: Loc::whole(PathBuf::new()), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new() });
         }
     }
     // the stock x86 caches stay out: the payload brings the patched ones
@@ -447,7 +461,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
             }
             'l' => symlink(&e.target, &dst).with_context(|| format!("linking {}", dst.display()))?,
             'f' => {
-                let head = head_of(&e.src)?;
+                let head = e.src.head(4096)?;
                 match slice_of(&head) {
                     Slice::ArmOnly => {
                         *stats.entry(if rebuilt.contains(rel) { "recompiled" } else { "dropped" }).or_default() += 1;
@@ -455,8 +469,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
                         continue;
                     }
                     Slice::X86(off, len) => {
-                        let mut data = Vec::new();
-                        open_readable(&e.src)?.read_to_end(&mut data)?;
+                        let data = e.src.read()?;
                         let (off, len) = (off as usize, len as usize);
                         let part = data.get(off..off + len).with_context(|| format!("{rel}: bad fat header"))?;
                         fs::write(&dst, part).with_context(|| format!("writing {}", dst.display()))?;
@@ -464,8 +477,8 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
                     }
                     Slice::No | Slice::AsIs => {
                         // a hard link costs no space; fall back where the file system refuses
-                        if fs::hard_link(&e.src, &dst).is_err() {
-                            fs::copy(&e.src, &dst).with_context(|| format!("copying to {}", dst.display()))?;
+                        if e.src.is_part() || fs::hard_link(&e.src.path, &dst).is_err() {
+                            e.src.copy_to(&dst).with_context(|| format!("copying to {}", dst.display()))?;
                         }
                         *stats.entry("copied").or_default() += 1;
                     }

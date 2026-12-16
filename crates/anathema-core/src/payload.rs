@@ -53,9 +53,9 @@ fn caches() -> Vec<String> {
 }
 
 /// Copies the cache, applies the patches that belong to it and re-signs it.
-fn cache(src: &Path, dst: &Path, rel: &str) -> Result<()> {
+fn cache(src: &crate::inputs::Loc, dst: &Path, rel: &str) -> Result<()> {
     fs::create_dir_all(dst.parent().context("no parent")?)?;
-    fs::copy(src, dst).with_context(|| format!("copying {}", src.display()))?;
+    src.copy_to(dst)?;
     let mut perms = fs::metadata(dst)?.permissions();
     #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);

@@ -153,12 +153,20 @@ const META_HEADER: &str = "path\ttype\tmode\tuid\tgid\tflags\tsize\tsha256\ttarg
 /// where the host has them). `Blobs` writes only file contents, one numbered file per inode under `b/`, and leaves
 /// names, links, modes, owners and times to the TSV: no Apple file name, symlink or mode ever has to exist on the
 /// host, which is what a Windows build needs (names with `:` or a trailing dot, 17,000 symlinks, paths past 260).
+///
+/// `Packs` is `Blobs` in a handful of large files: each content is appended to `p/NNN.pack` at a 4 KiB boundary and
+/// the TSV's blob column says `p/NNN.pack@OFFSET` (its length is the size column). A virus scanner that looks at
+/// every new file (Windows Defender) then sees a few files instead of 300,000.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Store {
     #[default]
     Tree,
     Blobs,
+    Packs,
 }
+
+/// A pack is closed and the next one begun once it passes this size.
+const PACK_MAX: u64 = 4 << 30;
 
 /// The blob column's file for blob number `n` (4096 per folder).
 pub fn blob_name(n: u64) -> String {
@@ -169,14 +177,44 @@ struct Sink {
     store: Store,
     root: PathBuf,
     next: u64,
+    /// the open pack and its number
+    pack: Option<(std::fs::File, u64)>,
 }
 
 impl Sink {
     fn new(store: Store, root: &Path) -> Self {
-        Sink { store, root: root.to_path_buf(), next: 0 }
+        Sink { store, root: root.to_path_buf(), next: 0, pack: None }
     }
 
-    /// Where the content of a new file for `rel` goes: (host path, blob column).
+    /// A writer for the content of a new file for `rel`, the host file it is (None in a pack: no times or modes
+    /// are set on it) and the blob column. Contents are written in full before the next `open`.
+    fn open(&mut self, rel: &str) -> Result<(std::io::BufWriter<std::fs::File>, Option<PathBuf>, String)> {
+        use std::io::{Seek, SeekFrom};
+        if self.store == Store::Packs {
+            let need_new = match &mut self.pack {
+                None => true,
+                Some((f, _)) => f.stream_position()? >= PACK_MAX,
+            };
+            if need_new {
+                let n = self.pack.as_ref().map(|(_, n)| n + 1).unwrap_or(0);
+                let p = self.root.join(format!("p/{n:03}.pack"));
+                std::fs::create_dir_all(p.parent().expect("pack folder"))?;
+                let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&p).with_context(|| format!("creating {}", p.display()))?;
+                self.pack = Some((f, n));
+            }
+            let (f, n) = self.pack.as_mut().expect("opened above");
+            let start = f.stream_position()?.div_ceil(4096) * 4096;
+            f.seek(SeekFrom::Start(start))?;
+            // a duplicate handle shares the file position, so the next `open` finds the end where this one left it
+            let w = f.try_clone()?;
+            return Ok((std::io::BufWriter::with_capacity(4 << 20, w), None, format!("p/{n:03}.pack@{start}")));
+        }
+        let (p, blob) = self.file(rel)?;
+        let f = std::fs::File::create(&p).with_context(|| format!("creating {}", p.display()))?;
+        Ok((std::io::BufWriter::with_capacity(4 << 20, f), Some(p), blob))
+    }
+
+    /// Where the content of a new file for `rel` goes, in a store of files: (host path, blob column).
     fn file(&mut self, rel: &str) -> Result<(PathBuf, String)> {
         match self.store {
             Store::Tree => {
@@ -200,6 +238,7 @@ impl Sink {
                 }
                 Ok((p, b))
             }
+            Store::Packs => unreachable!("packs are written through open"),
         }
     }
 
@@ -208,17 +247,31 @@ impl Sink {
     }
 }
 
-/// The host file holding the content of `rel` (no leading slash) in an extracted part, whichever store wrote it.
-pub fn content_of(part_dir: &Path, tsv: &Path, rel: &str) -> Option<PathBuf> {
+/// Where a blob column points: (host file, offset); the length is the row's size. `p/000.pack@8192` or `b/000/000001`.
+pub fn blob_location(part_dir: &Path, blob: &str) -> (PathBuf, u64) {
+    match blob.rsplit_once('@').and_then(|(f, o)| Some((f, o.parse::<u64>().ok()?))) {
+        Some((f, off)) => (part_dir.join(f), off),
+        None => (part_dir.join(blob), 0),
+    }
+}
+
+/// The content of `rel` (no leading slash) in an extracted part, whichever store wrote it.
+pub fn read_content(part_dir: &Path, tsv: &Path, rel: &str) -> Option<Vec<u8>> {
     let named = part_dir.join(rel);
     if named.is_file() {
-        return Some(named);
+        return std::fs::read(named).ok();
     }
     let want = format!("/{rel}");
     let text = std::fs::read_to_string(tsv).ok()?;
     let row: Vec<&str> = text.lines().find(|l| l.split('\t').next() == Some(want.as_str()))?.split('\t').collect();
     let blob = row.get(11).filter(|b| !b.is_empty())?;
-    Some(part_dir.join(blob))
+    let size: u64 = row.get(6)?.parse().ok()?;
+    let (f, off) = blob_location(part_dir, blob);
+    let mut fh = std::fs::File::open(f).ok()?;
+    std::io::Seek::seek(&mut fh, std::io::SeekFrom::Start(off)).ok()?;
+    let mut v = vec![0u8; size as usize];
+    std::io::Read::read_exact(&mut fh, &mut v).ok()?;
+    Some(v)
 }
 
 fn esc(s: &str) -> String {
@@ -318,12 +371,11 @@ pub fn write_tree(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going
                         continue;
                     }
                 }
-                let (path, blob) = sink.file(rel.trim_start_matches('/'))?;
+                let (w, path, blob) = sink.open(rel.trim_start_matches('/'))?;
                 if i.nlink > 1 {
                     links.insert(d.id, (rel.clone(), blob.clone()));
                 }
-                let f = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-                let mut tee = Tee { w: std::io::BufWriter::with_capacity(4 << 20, f), h: sha2::Sha256::new() };
+                let mut tee = Tee { w, h: sha2::Sha256::new() };
                 let res = v.write_file(&i, &mut tee, &mut |_| {}).and_then(|n| {
                     tee.flush()?;
                     Ok(n)
@@ -340,13 +392,13 @@ pub fn write_tree(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going
                     }
                     Err(e) => return Err(e.context(format!("extracting {rel}"))),
                 };
-                if let Ok(f) = tee.w.into_inner() {
+                if let (Ok(f), Some(_)) = (tee.w.into_inner(), &path) {
                     let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(i.mtime));
                     drop(f);
                 }
                 #[cfg(unix)]
-                if sink.tree() {
-                    set_mode(&path, i.mode);
+                if let (true, Some(p)) = (sink.tree(), &path) {
+                    set_mode(p, i.mode);
                 }
                 writeln!(meta, "{}", meta_row(&rel, 'f', i.mode, i.uid, i.gid, i.bsd_flags, i.logical_size(), &sha, "", &xattr_list(v, &i), mt, &blob))?;
                 if last.elapsed() > std::time::Duration::from_secs(2) {
@@ -551,9 +603,7 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
                 if names.is_empty() {
                     continue;
                 }
-                let (first, blob) = sink.file(names[0])?;
-                let f = std::fs::File::create(&first).with_context(|| format!("creating {}", first.display()))?;
-                let mut w = std::io::BufWriter::with_capacity(4 << 20, f);
+                let (mut w, first, blob) = sink.open(names[0])?;
                 let mut h = sha2::Sha256::new();
                 let digest = aa_digest(&e);
                 let mut ah = digest.and_then(|(n, _)| ArchiveHash::new(n));
@@ -598,23 +648,23 @@ pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, f
                     }
                     Err(err) => return Err(err.context(format!("extracting {path}"))),
                 };
-                if let Ok(f) = w.into_inner() {
+                if let (Ok(f), Some(_)) = (w.into_inner(), &first) {
                     if let Some(t) = aa_time(e.mtime) {
                         let _ = f.set_modified(t);
                     }
                 }
                 #[cfg(unix)]
-                if sink.tree() {
-                    set_mode(&first, mode);
+                if let (true, Some(p)) = (sink.tree(), &first) {
+                    set_mode(p, mode);
                 }
                 writeln!(meta, "{}", meta_row(&format!("/{}", names[0]), 'f', mode, uid, gid, flags, e.data_len, &sha, "", &x, mt, &blob))?;
                 for l in &names[1..] {
-                    if sink.tree() {
+                    if let (true, Some(first)) = (sink.tree(), &first) {
                         let d = out.join(l);
                         mkparent(&d)?;
                         clear(&d);
-                        if std::fs::hard_link(&first, &d).is_err() {
-                            std::fs::copy(&first, &d).with_context(|| format!("copying {} to {}", first.display(), d.display()))?;
+                        if std::fs::hard_link(first, &d).is_err() {
+                            std::fs::copy(first, &d).with_context(|| format!("copying {} to {}", first.display(), d.display()))?;
                         }
                     }
                     rep.hardlinks += 1;
@@ -885,8 +935,8 @@ fn installer_system(src: &str, out: &Path, opts: &ExtractOpts) -> Result<(PartRe
     eprintln!("system: all {} payload members read to the end, {decoded} bytes decoded", got.len());
     // the build: the volume's own SystemVersion.plist when it was written, else the installer's boot manifest
     let (mut build, mut version) = (None, None);
-    let version_plist = content_of(&out.join("system"), &out.join("system.tsv"), "System/Library/CoreServices/SystemVersion.plist");
-    if let Some(text) = version_plist.and_then(|p| std::fs::read_to_string(p).ok()) {
+    let version_plist = read_content(&out.join("system"), &out.join("system.tsv"), "System/Library/CoreServices/SystemVersion.plist");
+    if let Some(text) = version_plist.and_then(|b| String::from_utf8(b).ok()) {
         if let Ok(p) = plist::parse(&text) {
             build = p.get("ProductBuildVersion").and_then(plist::Value::as_str).map(str::to_string);
             version = p.get("ProductVersion").and_then(plist::Value::as_str).map(str::to_string);
@@ -1315,10 +1365,10 @@ mod tests {
         on_host.sort();
         // one blob per inode (three files, the hard links share theirs), nothing else
         assert_eq!(on_host, ["b/000/000000", "b/000/000001", "b/000/000002"]);
-        assert_eq!(content_of(&blobs, &blobs.with_extension("none"), "usr/bin/tool"), None);
+        assert_eq!(read_content(&blobs, &blobs.with_extension("none"), "usr/bin/tool"), None);
         std::fs::write(blobs.with_extension("tsv"), &mb).unwrap();
-        assert_eq!(content_of(&blobs, &blobs.with_extension("tsv"), "usr/bin/tool2"), Some(blobs.join(blob_of("/usr/bin/tool2"))));
-        assert_eq!(content_of(&tree, &blobs.with_extension("none"), "usr/bin/tool2"), Some(tree.join("usr/bin/tool2")));
+        assert_eq!(read_content(&blobs, &blobs.with_extension("tsv"), "usr/bin/tool2").unwrap(), b"hello");
+        assert_eq!(read_content(&tree, &blobs.with_extension("none"), "usr/bin/tool2").unwrap(), b"hello");
         let _ = std::fs::remove_file(blobs.with_extension("tsv"));
         #[cfg(unix)]
         {
@@ -1327,6 +1377,49 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&tree);
         let _ = std::fs::remove_dir_all(&blobs);
+    }
+
+    /// The pack store: the same rows as the tree (blob column aside), contents at 4 KiB boundaries in one pack, hard
+    /// links pointing at their first name's place, and nothing else on the host.
+    #[test]
+    fn aa_packs_match_the_tree() {
+        let mut links = HardLinks::new();
+        links.insert("usr/bin/tool".into(), vec!["usr/bin/tool2".into(), "var/tool3".into()]);
+        let (tree, packs) = (tmp("pk-tree"), tmp("pk-packs"));
+        let (mut mt, mut mp) = (Vec::new(), Vec::new());
+        write_aa_tree(&sample_archive(false)[..], &tree, &mut mt, &Filter::default(), &links, false, Store::Tree).unwrap();
+        write_aa_tree(&sample_archive(false)[..], &packs, &mut mp, &Filter::default(), &links, false, Store::Packs).unwrap();
+        let (rt, rp) = (rows(&mt), rows(&mp));
+        assert_eq!(rt.len(), rp.len());
+        let tsv = packs.with_extension("tsv");
+        std::fs::write(&tsv, &mp).unwrap();
+        for (a, b) in rt.iter().zip(&rp) {
+            assert_eq!(a[..11], b[..11], "row {}", a[0]);
+            if matches!(b[1].as_str(), "f" | "h") {
+                let (f, off) = blob_location(&packs, &b[11]);
+                assert_eq!(off % 4096, 0, "{}", b[11]);
+                assert!(f.ends_with("p/000.pack"));
+                let named = std::fs::read(tree.join(a[0].trim_start_matches('/'))).unwrap();
+                assert_eq!(read_content(&packs, &tsv, a[0].trim_start_matches('/')).unwrap(), named, "{}", a[0]);
+            }
+        }
+        let blob_of = |p: &str| rp.iter().find(|r| r[0] == p).unwrap()[11].clone();
+        assert_eq!(blob_of("/usr/bin/tool"), blob_of("/var/tool3"));
+        assert_ne!(blob_of("/usr/bin/tool"), blob_of("/usr/bin/empty"));
+        let mut on_host: Vec<String> = Vec::new();
+        for e in std::fs::read_dir(packs.join("p")).unwrap() {
+            on_host.push(e.unwrap().file_name().to_string_lossy().into_owned());
+        }
+        assert_eq!(on_host, ["000.pack"]);
+        assert_eq!(std::fs::read_dir(&packs).unwrap().count(), 1, "only p/ in the part folder");
+        let _ = std::fs::remove_file(&tsv);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(tree.join("usr/bin"), std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::remove_dir_all(&tree);
+        let _ = std::fs::remove_dir_all(&packs);
     }
 
     #[test]

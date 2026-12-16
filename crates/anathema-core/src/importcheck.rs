@@ -43,7 +43,7 @@ const CHECKED_TYPES: [u32; 3] = [MH_EXECUTE, MH_DYLIB, MH_BUNDLE];
 pub struct Inputs {
     /// dyld cache sets (the system cache, the DriverKit one), each as (file name, host file) for
     /// dyld_shared_cache_x86_64[.NN]: the host file may be an extracted blob of another name
-    pub caches: Vec<Vec<(String, PathBuf)>>,
+    pub caches: Vec<Vec<(String, crate::inputs::Loc)>>,
     /// source roots for "does the root ship a file at this install name", in override order
     pub layers: Vec<Layer>,
     /// root-relative paths m27aot builds (the rel column of list.tsv)
@@ -61,9 +61,9 @@ pub enum Layer {
 }
 
 /// The cache files in a host folder, as `Inputs::caches` takes them.
-pub fn cache_files(dir: &Path) -> Vec<(String, PathBuf)> {
+pub fn cache_files(dir: &Path) -> Vec<(String, crate::inputs::Loc)> {
     std::fs::read_dir(dir)
-        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect())
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| (e.file_name().to_string_lossy().into_owned(), crate::inputs::Loc::whole(e.path()))).collect())
         .unwrap_or_default()
 }
 
@@ -522,18 +522,24 @@ struct DyldCache {
 }
 
 impl DyldCache {
-    fn open(set: &[(String, PathBuf)]) -> Result<DyldCache> {
-        let mut names: Vec<&(String, PathBuf)> = set
+    fn open(set: &[(String, crate::inputs::Loc)]) -> Result<DyldCache> {
+        let mut names: Vec<&(String, crate::inputs::Loc)> = set
             .iter()
             .filter(|(n, _)| n.starts_with("dyld_shared_cache_x86_64") && !(n.ends_with(".map") || n.ends_with(".atlas") || n.ends_with(".symbols")))
             .collect();
-        names.sort();
-        let where_ = set.first().map(|(_, p)| p.display().to_string()).unwrap_or_default();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        let where_ = set.first().map(|(_, p)| p.path.display().to_string()).unwrap_or_default();
         let (mut files, mut maps, mut main) = (Vec::new(), Vec::new(), None);
-        for (_, f) in names {
-            let fh = std::fs::File::open(&f).with_context(|| format!("opening {}", f.display()))?;
+        for (_, loc) in names {
+            let f = &loc.path;
+            let fh = std::fs::File::open(f).with_context(|| format!("opening {}", f.display()))?;
+            let mut opts = memmap2::MmapOptions::new();
+            opts.offset(loc.off);
+            if let Some(n) = loc.len {
+                opts.len(n as usize);
+            }
             // SAFETY: the cache files are read only inputs nothing else writes while the check runs
-            let mm = unsafe { Mmap::map(&fh) }.with_context(|| format!("mapping {}", f.display()))?;
+            let mm = unsafe { opts.map(&fh) }.with_context(|| format!("mapping {}", f.display()))?;
             if mm.len() < 0x20 || &mm[..7] != b"dyld_v1" {
                 continue;
             }
@@ -667,10 +673,10 @@ pub struct CacheSet {
 }
 
 impl CacheSet {
-    pub fn open(sets: &[Vec<(String, PathBuf)>]) -> Result<CacheSet> {
+    pub fn open(sets: &[Vec<(String, crate::inputs::Loc)>]) -> Result<CacheSet> {
         let mut caches = Vec::new();
         for set in sets {
-            if set.iter().any(|(n, p)| n == "dyld_shared_cache_x86_64" && p.is_file()) {
+            if set.iter().any(|(n, p)| n == "dyld_shared_cache_x86_64" && p.path.is_file()) {
                 caches.push(DyldCache::open(set)?);
             }
         }
@@ -768,7 +774,7 @@ impl Shipped<'_> {
                 Layer::Dir(root) => {
                     let real = Self::real(root, rel);
                     let f = root.join(&real);
-                    (real, f.is_file().then_some(f))
+                    (real, f.is_file().then(|| crate::inputs::Loc::whole(f)))
                 }
                 Layer::Part(p) => {
                     let real = p.real(rel);
@@ -780,12 +786,17 @@ impl Shipped<'_> {
                 return true;
             }
             if let Some(f) = f {
-                use std::io::Read;
-                let mut head = Vec::new();
-                let ok = std::fs::File::open(&f).and_then(|fh| fh.take(4096).read_to_end(&mut head));
-                if ok.is_err() {
+                // plain File::open as before (an owner-unreadable file counts as not shipped)
+                let Ok(head) = (|| -> std::io::Result<Vec<u8>> {
+                    use std::io::{Read, Seek, SeekFrom};
+                    let mut fh = std::fs::File::open(&f.path)?;
+                    fh.seek(SeekFrom::Start(f.off))?;
+                    let mut head = Vec::new();
+                    fh.take(f.len.unwrap_or(u64::MAX).min(4096)).read_to_end(&mut head)?;
+                    Ok(head)
+                })() else {
                     continue;
-                }
+                };
                 if has_x86_slice(&head) {
                     return true;
                 }

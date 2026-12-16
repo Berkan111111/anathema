@@ -228,7 +228,7 @@ fn importcheck_parity(inputs: &Path, aot: &Path, r: &mut Report) -> Result<()> {
     let (ch, lh) = crate::root::check_inputs(inputs, Store::Tree)?;
     let (cp, lp) = crate::root::check_inputs(inputs, Store::Blobs)?;
     // as sets: the host lists a folder in its own order, the cache loader sorts the names anyway
-    let names = |c: &Vec<Vec<(String, PathBuf)>>| c.iter().map(|s| s.iter().filter(|(n, _)| n.starts_with("dyld_shared_cache_x86_64")).map(|(n, _)| n.clone()).collect::<std::collections::BTreeSet<_>>()).collect::<Vec<_>>();
+    let names = |c: &Vec<Vec<(String, crate::inputs::Loc)>>| c.iter().map(|s| s.iter().filter(|(n, _)| n.starts_with("dyld_shared_cache_x86_64")).map(|(n, _)| n.clone()).collect::<std::collections::BTreeSet<_>>()).collect::<Vec<_>>();
     if names(&ch) != names(&cp) {
         r.bad("importcheck-caches", format!("host {:?} / entries {:?}", names(&ch), names(&cp)));
     }

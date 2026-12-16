@@ -8,7 +8,7 @@
 //! owners, modes, flags, contents, hard links and inode order. Times differ only where the host path stamps the
 //! build time (folders, links and files made during the build), and there one build time is used.
 
-use crate::root::{head_of, layers, slice_of, Slice, MOUNT_POINTS};
+use crate::root::{layers, slice_of, Slice, MOUNT_POINTS};
 use anathema_media::apfs_tree_write::{Data as AData, Ent, Ino, Kind, Tree as ATree};
 use anathema_rootapply::tree::join;
 use anathema_rootapply::{Data, Fixed, MemFs, Meta, Node, Tree};
@@ -61,7 +61,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
         .collect();
     for d in MOUNT_POINTS {
         if !all.get(d).is_some_and(|e| e.kind == 'd') {
-            all.insert(d.into(), crate::root::Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new() });
+            all.insert(d.into(), crate::root::Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: crate::inputs::Loc::whole(PathBuf::new()), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new() });
         }
     }
     all.retain(|p, _| !p.starts_with("System/Library/dyld/dyld_shared_cache_x86_64"));
@@ -69,7 +69,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
     let mut base = HashMap::new();
     let mut st = Stats::default();
     // one inode per extracted file: the host path hard links every name of it to the same file
-    let mut by_src: HashMap<PathBuf, usize> = HashMap::new();
+    let mut by_src: HashMap<crate::inputs::Loc, usize> = HashMap::new();
     let total = all.len() as u64;
     let mut prog = crate::ev::Progress::new("files");
     for (i, (rel, e)) in all.iter().enumerate() {
@@ -84,7 +84,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
             },
             'l' => m.add(&key, Node::Link(e.target.clone())).with_context(|| format!("linking {key}"))?,
             'f' => {
-                let ino = match slice_of(&head_of(&e.src)?) {
+                let ino = match slice_of(&e.src.head(4096)?) {
                     Slice::ArmOnly => {
                         if rebuilt.contains(rel) {
                             st.recompiled += 1;
@@ -95,19 +95,23 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
                     }
                     Slice::X86(off, len) => {
                         st.thinned += 1;
-                        let have = std::fs::metadata(&e.src).with_context(|| format!("reading {}", e.src.display()))?.len();
+                        let have = e.src.len().with_context(|| format!("{rel}: reading its size"))?;
                         if off.checked_add(len).is_none_or(|end| end > have) {
                             bail!("{rel}: bad fat header");
                         }
                         // a new file on the host path: the build's time
-                        m.add_inode(Data::Slice(e.src.clone(), off, len), None)
+                        m.add_inode(Data::Slice(e.src.path.clone(), e.src.off + off, len), None)
                     }
                     Slice::No | Slice::AsIs => {
                         st.copied += 1;
                         match by_src.get(&e.src) {
                             Some(&i) => i,
                             None => {
-                                let i = m.add_inode(Data::Path(e.src.clone()), e.mtime);
+                                let data = match e.src.len {
+                                    Some(n) => Data::Slice(e.src.path.clone(), e.src.off, n),
+                                    None => Data::Path(e.src.path.clone()),
+                                };
+                                let i = m.add_inode(data, e.mtime);
                                 by_src.insert(e.src.clone(), i);
                                 i
                             }
@@ -398,6 +402,16 @@ mod tests {
                             std::fs::write(&host, data).unwrap();
                             b
                         }
+                        Store::Packs => {
+                            use std::io::{Seek, SeekFrom, Write};
+                            let pack = dir.join("p/000.pack");
+                            std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
+                            let mut f = std::fs::OpenOptions::new().create(true).append(false).write(true).open(&pack).unwrap();
+                            let start = f.seek(SeekFrom::End(0)).unwrap().div_ceil(4096) * 4096;
+                            f.seek(SeekFrom::Start(start)).unwrap();
+                            f.write_all(data).unwrap();
+                            format!("p/000.pack@{start}")
+                        }
                     };
                     blobs.insert(p.clone(), blob.clone());
                     (data.len(), String::new(), blob)
@@ -407,7 +421,9 @@ mod tests {
                     if store == Store::Tree {
                         std::fs::hard_link(dir.join(first.trim_start_matches('/')), dir.join(rel)).unwrap();
                     }
-                    (0, first.clone(), blobs[&first].clone())
+                    // as m27-extract writes it: the size of the content it shares
+                    let size = rows.iter().find(|r| r.0 == first).map(|r| r.5.len()).unwrap_or(0);
+                    (size, first.clone(), blobs[&first].clone())
                 }
                 'l' => {
                     let t = String::from_utf8(data.clone()).unwrap();
@@ -572,6 +588,27 @@ mod tests {
         let back = read_image(&ib);
         assert!(back["/usr/bin/plain"].starts_with("f plain n2"));
         assert_eq!(back["/usr/bin/fat"], "f x86_64 slice!!!! n1 0:0 644");
+        // the same from a pack store: the same volume, byte for byte
+        let pk_dir = d.join("packs");
+        let (inp_p, aot_p) = inputs(&pk_dir, Store::Packs);
+        assert!(std::fs::read_dir(inp_p.join("system")).unwrap().count() == 1, "only p/");
+        let pay_p = payload(&pk_dir, &aot_p);
+        let (packed, _) = build(&inp_p, &aot_p, &pay_p, &fixed(), T_BUILD, false).unwrap();
+        assert_eq!(names(&describe(&packed)), names(&b));
+        for (i, (x, y)) in packed.inodes.iter().zip(&new.inodes).enumerate() {
+            let strip = |x: &Ino| {
+                let mut y = x.clone();
+                y.data = AData::None;
+                format!("{y:?}")
+            };
+            assert_eq!(strip(x), strip(y), "inode #{i}");
+            if matches!(x.kind, Kind::File) {
+                assert_eq!(content(&packed, i), content(&new, i), "content of inode #{i}");
+            }
+        }
+        let ic = d.join("packs.img");
+        anathema_media::apfs_tree_write::write(&packed, &ic, &opts()).unwrap();
+        assert!(std::fs::read(&ic).unwrap() == std::fs::read(&ib).unwrap(), "the pack store gives another volume");
         let _ = std::fs::remove_dir_all(&d);
     }
 

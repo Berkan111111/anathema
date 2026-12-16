@@ -37,6 +37,66 @@ fn xattr_values(s: &str) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+/// Where a file's content is on the host: a whole file, or `len` bytes of a pack from `off`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Loc {
+    pub path: PathBuf,
+    pub off: u64,
+    /// None: to the end of the file
+    pub len: Option<u64>,
+}
+
+impl Loc {
+    pub fn whole(path: PathBuf) -> Loc {
+        Loc { path, off: 0, len: None }
+    }
+
+    /// Part of a host file (a slice of a pack).
+    pub fn is_part(&self) -> bool {
+        self.len.is_some()
+    }
+
+    pub fn len(&self) -> Result<u64> {
+        match self.len {
+            Some(n) => Ok(n),
+            None => Ok(std::fs::metadata(&self.path).with_context(|| format!("reading {}", self.path.display()))?.len().saturating_sub(self.off)),
+        }
+    }
+
+    pub fn open(&self) -> Result<std::io::Take<std::fs::File>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = crate::root::open_readable(&self.path)?;
+        f.seek(SeekFrom::Start(self.off))?;
+        Ok(f.take(self.len.unwrap_or(u64::MAX)))
+    }
+
+    /// The first `n` bytes (fewer when it is shorter).
+    pub fn head(&self, n: usize) -> Result<Vec<u8>> {
+        use std::io::Read;
+        let mut v = Vec::with_capacity(n);
+        self.open()?.take(n as u64).read_to_end(&mut v)?;
+        Ok(v)
+    }
+
+    pub fn read(&self) -> Result<Vec<u8>> {
+        use std::io::Read;
+        let mut v = Vec::new();
+        self.open()?.read_to_end(&mut v)?;
+        Ok(v)
+    }
+
+    /// The content as a file of its own at `dst` (a copy; a whole file is copied as is).
+    pub fn copy_to(&self, dst: &Path) -> Result<u64> {
+        if !self.is_part() && self.off == 0 {
+            return std::fs::copy(&self.path, dst).with_context(|| format!("copying {}", self.path.display()));
+        }
+        let mut w = std::io::BufWriter::new(std::fs::File::create(dst).with_context(|| format!("creating {}", dst.display()))?);
+        let n = std::io::copy(&mut self.open()?, &mut w)?;
+        std::io::Write::flush(&mut w)?;
+        Ok(n)
+    }
+}
+
 pub fn unesc(s: &str) -> String {
     s.replace("\\n", "\n").replace("\\t", "\t")
 }
@@ -88,15 +148,24 @@ impl Part {
         self.rows.get(rel.trim_start_matches('/'))
     }
 
-    /// The host file with the content of file row `rel` ('f' or 'h'), as `root.rs` has always named it: a hard
-    /// link's content is its first name's, so all names of one inode give the same path.
-    pub fn content(&self, rel: &str, row: &Row) -> PathBuf {
+    /// Where the content of file row `rel` ('f' or 'h') is, as `root.rs` has always named it: a hard link's
+    /// content is its first name's, so all names of one inode give the same place.
+    pub fn content(&self, rel: &str, row: &Row) -> Loc {
         if let Some(b) = &row.blob {
-            return self.dir.join(b);
+            let (path, off) = anathema_media::m27::blob_location(&self.dir, b);
+            if !b.contains('@') {
+                return Loc::whole(path);
+            }
+            // a hard link's place and length are its first name's: one inode, one Loc
+            let len = match row.kind {
+                'h' => self.rows.get(row.target.trim_start_matches('/')).map(|r| r.size).unwrap_or(row.size),
+                _ => row.size,
+            };
+            return Loc { path, off, len: Some(len) };
         }
         match row.kind {
-            'h' => self.dir.join(row.target.trim_start_matches('/')),
-            _ => self.dir.join(rel),
+            'h' => Loc::whole(self.dir.join(row.target.trim_start_matches('/'))),
+            _ => Loc::whole(self.dir.join(rel)),
         }
     }
 
@@ -105,7 +174,7 @@ impl Part {
         if row.mtime.is_some() {
             return row.mtime;
         }
-        let m = std::fs::metadata(self.content(rel, row)).ok()?.modified().ok()?;
+        let m = std::fs::metadata(self.content(rel, row).path).ok()?.modified().ok()?;
         Some(m.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0))
     }
 
@@ -145,21 +214,21 @@ impl Part {
     }
 
     /// The regular files directly in folder `dir` (symlinks followed): (name, content).
-    pub fn files_in(&self, dir: &str) -> Vec<(String, PathBuf)> {
+    pub fn files_in(&self, dir: &str) -> Vec<(String, Loc)> {
         let real = self.real(dir);
         let prefix = if real.is_empty() { String::new() } else { format!("{real}/") };
-        let mut out: Vec<(String, PathBuf)> = self
+        let mut out: Vec<(String, Loc)> = self
             .order
             .iter()
             .filter_map(|k| k.strip_prefix(&prefix).filter(|n| !n.is_empty() && !n.contains('/')).map(|n| (n.to_string(), k)))
             .filter_map(|(n, k)| self.file(k).map(|f| (n, f)))
             .collect();
-        out.sort();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
 
     /// The content of the regular file at `rel` after resolving symlinks, if there is one.
-    pub fn file(&self, rel: &str) -> Option<PathBuf> {
+    pub fn file(&self, rel: &str) -> Option<Loc> {
         let real = self.real(rel);
         let row = self.rows.get(&real)?;
         matches!(row.kind, 'f' | 'h').then(|| self.content(&real, row))
@@ -187,15 +256,15 @@ mod tests {
         assert_eq!(p.order.len(), 9);
         let r = p.get("/usr/lib/libz.1.dylib").unwrap();
         assert_eq!((r.kind, r.mode, r.flags, r.size, r.mtime), ('f', 0o755, 0x20, 3, Some(7)));
-        assert_eq!(p.content("usr/lib/libz.1.dylib", r), PathBuf::from("/in/system/b/000/000000"));
+        assert_eq!(p.content("usr/lib/libz.1.dylib", r), Loc::whole(PathBuf::from("/in/system/b/000/000000")));
         assert!(p.get("usr/lib/a\tb").is_some(), "escaped tab");
         assert_eq!(p.real("usr/lib/libz.dylib"), "usr/lib/libz.1.dylib");
         assert_eq!(p.real("usr/lib/abs"), "usr/lib/libz.1.dylib");
         assert_eq!(p.real("usr/lib/up/lib/abs"), "usr/lib/libz.1.dylib");
         assert_eq!(p.real("usr/lib/missing/x"), "usr/lib/missing/x");
         assert_eq!(p.real("usr/lib/loop"), "usr/lib/loop");
-        assert_eq!(p.file("/usr/lib/abs"), Some(PathBuf::from("/in/system/b/000/000000")));
-        assert_eq!(p.file("usr/lib/libz.hard"), Some(PathBuf::from("/in/system/b/000/000000")));
+        assert_eq!(p.file("/usr/lib/abs"), Some(Loc::whole(PathBuf::from("/in/system/b/000/000000"))));
+        assert_eq!(p.file("usr/lib/libz.hard"), Some(Loc::whole(PathBuf::from("/in/system/b/000/000000"))));
         assert_eq!(p.file("usr/lib"), None);
         let names: Vec<String> = p.files_in("usr/lib/up/lib").into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["a\tb", "abs", "libz.1.dylib", "libz.dylib", "libz.hard"]);
@@ -203,7 +272,11 @@ mod tests {
         let old = "h\n/x\tf\t644\t0\t0\t0\t1\t\t\t\n/y\th\t644\t0\t0\t0\t1\t\t/x\t\n";
         let o = Part::parse(old, PathBuf::from("/in/system"), "system").unwrap();
         assert_eq!(o.get("x").unwrap().mtime, None);
-        assert_eq!(o.file("y"), Some(PathBuf::from("/in/system/x")));
+        assert_eq!(o.file("y"), Some(Loc::whole(PathBuf::from("/in/system/x"))));
+        // a pack row: the place in the pack, its length from the size column
+        let packed = "h\n/z\tf\t644\t0\t0\t0\t7\t\t\t\t1\tp/002.pack@8192\n";
+        let k = Part::parse(packed, PathBuf::from("/in/system"), "system").unwrap();
+        assert_eq!(k.file("z"), Some(Loc { path: PathBuf::from("/in/system/p/002.pack"), off: 8192, len: Some(7) }));
     }
 
     /// Symlinks resolved in the entry list the way importcheck resolves them on the host tree, on random trees of
