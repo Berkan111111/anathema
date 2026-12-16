@@ -179,11 +179,13 @@ struct Sink {
     next: u64,
     /// the open pack and its number
     pack: Option<(std::fs::File, u64)>,
+    /// where the last content in the pack began: an empty one leaves the position where it was
+    last_start: Option<u64>,
 }
 
 impl Sink {
     fn new(store: Store, root: &Path) -> Self {
-        Sink { store, root: root.to_path_buf(), next: 0, pack: None }
+        Sink { store, root: root.to_path_buf(), next: 0, pack: None, last_start: None }
     }
 
     /// A writer for the content of a new file for `rel`, the host file it is (None in a pack: no times or modes
@@ -201,9 +203,16 @@ impl Sink {
                 std::fs::create_dir_all(p.parent().expect("pack folder"))?;
                 let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&p).with_context(|| format!("creating {}", p.display()))?;
                 self.pack = Some((f, n));
+                self.last_start = None;
             }
             let (f, n) = self.pack.as_mut().expect("opened above");
-            let start = f.stream_position()?.div_ceil(4096) * 4096;
+            let mut start = f.stream_position()?.div_ceil(4096) * 4096;
+            // every content its own place, also after an empty one: a place is a content's identity (two files
+            // that are not hard links must never look like one)
+            if self.last_start == Some(start) {
+                start += 4096;
+            }
+            self.last_start = Some(start);
             f.seek(SeekFrom::Start(start))?;
             // a duplicate handle shares the file position, so the next `open` finds the end where this one left it
             let w = f.try_clone()?;
@@ -1406,6 +1415,9 @@ mod tests {
         let blob_of = |p: &str| rp.iter().find(|r| r[0] == p).unwrap()[11].clone();
         assert_eq!(blob_of("/usr/bin/tool"), blob_of("/var/tool3"));
         assert_ne!(blob_of("/usr/bin/tool"), blob_of("/usr/bin/empty"));
+        // every f row its own place, the empty file too
+        let places: std::collections::HashSet<&String> = rp.iter().filter(|r| r[1] == "f").map(|r| &r[11]).collect();
+        assert_eq!(places.len(), rp.iter().filter(|r| r[1] == "f").count());
         let mut on_host: Vec<String> = Vec::new();
         for e in std::fs::read_dir(packs.join("p")).unwrap() {
             on_host.push(e.unwrap().file_name().to_string_lossy().into_owned());

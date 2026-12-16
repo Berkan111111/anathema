@@ -46,7 +46,10 @@ const OVERRIDES: [&str; 7] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 4] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 5] = [
+    // answers dyld's launch policy question, which nothing does while Apple's AMFI is codeless: without it dyld
+    // denies @executable_path/@rpath loads. It relaxes a security check (its policy.c; as 70-stick-portable.sh)
+    ("AnathemaAMFI.kext", "net.summyt.anathema.amfi"),
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
     ("AnathemaHDA.kext", "net.summyt.anathema.hda"),
