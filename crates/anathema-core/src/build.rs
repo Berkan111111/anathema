@@ -165,6 +165,7 @@ pub fn run(a: &Args) -> Result<()> {
             systemos: None,
             plan: false,
             filter: Vec::new(),
+            full_images: false,
         };
         m27::extract(&source, &inputs, &opts)
     })?;
