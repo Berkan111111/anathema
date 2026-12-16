@@ -61,7 +61,7 @@ const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 5;
+const LINK_REV: u32 = 6;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
