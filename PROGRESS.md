@@ -6,7 +6,7 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-15.
+Updated 2026-12-16.
 
 Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 26C62 on 2026-12-15 (loader, kernel and desktop). The Dell and HP columns were last booted on the 27.3 release candidate (26C5056a) and have not been re-run on 26C62. ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
 
@@ -30,10 +30,10 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 ### Reading the results
 
-- **QEMU** combines results from several runs. The single-CPU `full5` image reached Finder and drew Dock icons with all [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt) and no Tahoe stand-ins. The last two rows track what the image contains, independently of app stability. Spotlight's `mds` still crashed. Audio can take about two minutes to start.
+- **QEMU** combines results from several runs. The [26C62 build](#2026-12-15) reached Finder, Dock and the menu bar clock with four CPUs. The single-CPU `full5` test used the earlier build with [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt). The last two rows describe image contents. Individual apps still have [known issues](tools/m27/aot/KNOWN-ISSUES.md), including missing menu-bar status items.
 - **Dell** results come from an older 27.3 image on internal SATA with `cpus=1` and software rendering. A tester entered a password, used a USB keyboard and mouse and saw the installer agreement. This leaves the new 27-only image and a complete native installation unverified.
 - **HP** results cover [Coffee Lake recovery (PR #57)](https://github.com/summythq/anathema/pull/57), including partial Metal on UHD 630. Desktop login and the 27-only build were outside that test.
-- **Ryzen B550** reached WindowServer on an earlier image. It exited after about 90 seconds. See [hardware reports](docs/hardware.md#tested-machines) for the scope of each test.
+- **Ryzen B550** reached WindowServer for about 90 seconds on an earlier image. A separate beta1 USB boot stopped on a UEFI console write before kernel handoff. See [hardware reports](docs/hardware.md#tested-machines).
 
 ## Log
 
@@ -41,6 +41,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-16
 
+- [Documentation review](docs/product-plan.md) against `4d5065f` separates the [26C62 Linux build](docs/m27-linux.md) from installer branches and records the optional companion overlay. No new boot test.
 - 2026-12-16 Menu-bar apps: other apps' status items are created but not placed while fix273mb keeps MenuBarAgent off (known issue D6 in `tools/m27/aot/KNOWN-ISSUES.md`); with MenuBarAgent on, its bar window never comes on screen. Root cause still open. Menu-bar apps work through their hotkeys and windows (Maccy, built from source, runs with #223)
 - arm64 app translation: `anathema-translated --install` now puts the translated app in place itself (atomic exchange, original kept, `--undo` restores it). It is off by default and leaves downloaded (quarantined) apps untouched. An installed app's developer signature is replaced by an ad-hoc one. Unit tested on macOS, not yet run in a guest.
 - arm64 app translation: bundles that were changed are now resealed (`_CodeSignature/CodeResources`, nested code first), so `codesign --verify --deep --strict` passes on a Mac for Secretive, Ollamac and NetNewsWire after install. Login item registration in a guest is not yet tested.

@@ -1,4 +1,7 @@
-# Anathema m27 beta: macOS 27.3 on x86_64
+# Anathema m27 beta archive (26C5056a)
+
+> [!WARNING]
+> These are historical beta notes. Rebuild older sticks for the [keyboard privacy fix](../../../ARCHITECTURE.md#security-limitations). Use the [26C62 tester guide](../../../docs/install.md) and [current hardware reports](../../../docs/hardware.md) for new tests.
 
 The first public build of the 27.3 pipeline. You build your own install stick from your own Apple media. It boots
 macOS 27.3 (26C5056a) on an x86_64 machine with Anathema's own UEFI loader, and it can install itself onto an
@@ -6,8 +9,8 @@ internal disk.
 
 ## Status
 
-Tested in QEMU/KVM only. **Nobody has booted this on a real PC yet.** If you try it on hardware, you are the first:
-please report what happened (serial log, a photo of the screen) in #builds.
+At the time of this beta test, the team had only run this image in QEMU/KVM.
+
 
 What works in QEMU (2026-12-07, release candidate `stick-final`):
 
