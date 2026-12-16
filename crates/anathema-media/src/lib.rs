@@ -30,3 +30,4 @@ pub mod ridiff;
 pub mod zip;
 pub mod tahoe;
 pub mod m27;
+pub mod trustcache;
