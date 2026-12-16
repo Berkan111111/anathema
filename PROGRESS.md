@@ -36,6 +36,13 @@ Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not worki
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-15
+
+- anathema-core (branch native-core): the build writes the macOS volume straight from the installer's entry lists, without a tree on the host (`--image-from entries`, the Windows default), from named files, per-file blobs or a few pack files (`--store`; packs on Windows). On 26C5056a the volumes are byte for byte the old host-tree path's; apfsck clean, apfs-fuse readback equal.
+- anathema-core: importcheck re-signed every m27aot build it weakened without its identifier and entitlements (it asked m27aot, which reads arm64 only). loginwindow then got no session from WindowServer and quit every 10 s: no desktop. Fixed (22bf638); the stick from the entry-list path boots to the desktop in QEMU (Anthem), and again after a restart.
+- anathema-core links AnathemaAMFI when the installer's assets carry it, as the pipeline's sticks do. **Relaxes a security check:** it answers dyld's launch policy question while Apple's AMFI is codeless, so @executable_path/@rpath loads are allowed.
+- anathema-core `--test-vm` (test machines only, like `--test-autologin`): IOSerialFamily, AppleVirtIO and ApplePVPanic in the collection, the boot marker and nocry-adbd. **Relaxes a security check:** nocry-adbd is an unauthenticated root shell on the VirtIO console and TCP port 5555. Never for a real install.
+
 ### 2026-12-13
 
 - [Single-stick diagnostic logs](docs/boot-report.md#persistent-single-stick-logs) are opt-in for the r273 pipeline. Linux image creation and synthetic Windows recovery passed, including a torn save. Staging now checks the Mach-O header because `file` described the same Intel CI binary in different word orders. Opt-in and opt-out passed with the artifact. No physical USB write or boot test.
