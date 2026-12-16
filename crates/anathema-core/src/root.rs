@@ -536,6 +536,28 @@ mod tests {
     }
 
     #[test]
+    fn x86support_stays_out_of_the_root() {
+        let d = std::env::temp_dir().join(format!("anathema-layers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("system")).unwrap();
+        fs::create_dir_all(d.join("cryptex-rosetta")).unwrap();
+        fs::write(d.join("system.tsv"), "header\n").unwrap();
+        let rows: String = [
+            "System/Library/Rosetta",
+            "System/Library/dyld/dyld_shared_cache_x86_64",
+            "System/x86Support",
+            "System/x86Support/System/Library/dyld/dyld_shared_cache_x86_64",
+        ]
+        .iter()
+        .map(|p| format!("/{p}\tf\t644\t0\t0\t1\t0\t0\t\n"))
+        .collect();
+        fs::write(d.join("cryptex-rosetta.tsv"), format!("header\n{rows}")).unwrap();
+        let got: Vec<String> = layers(&d).unwrap().into_keys().collect();
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(got, ["System/Library/Rosetta", "System/Library/dyld/dyld_shared_cache_x86_64"]);
+    }
+
+    #[test]
     fn aot_lists() {
         assert!(aot_list("minimal").contains("System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"));
         assert!(aot_list("all").len() > 900);
