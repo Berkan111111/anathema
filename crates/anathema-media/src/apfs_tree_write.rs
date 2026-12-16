@@ -717,6 +717,39 @@ impl Geo {
 
 // ---------------------------------------------------------------- data copy
 
+/// File data on its way out. Blocks are allocated one after another, within a file and from one file to the next,
+/// so runs of them go out as one write instead of one per block.
+struct Coalesce {
+    /// block address of the first byte of `buf`
+    at: u64,
+    buf: Vec<u8>,
+}
+
+impl Coalesce {
+    const BYTES: usize = 1 << 20;
+
+    fn new() -> Coalesce {
+        Coalesce { at: 0, buf: Vec::with_capacity(Self::BYTES) }
+    }
+
+    fn block(&mut self, out: &Out, addr: u64, blk: &[u8]) -> Result<()> {
+        if self.buf.len() + blk.len() > Self::BYTES || self.at + self.buf.len() as u64 / BSU != addr {
+            self.flush(out)?;
+            self.at = addr;
+        }
+        self.buf.extend_from_slice(blk);
+        Ok(())
+    }
+
+    fn flush(&mut self, out: &Out) -> Result<()> {
+        if !self.buf.is_empty() {
+            out.block(self.at, &self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+}
+
 struct Extent {
     logical: u64,
     bytes: u64,
@@ -738,7 +771,7 @@ impl Stream {
 
 /// Copies `size` bytes into freshly allocated blocks; zero runs of at least
 /// HOLE_MIN_BLOCKS blocks become holes when `holes` is set.
-fn copy_stream(out: &Out, alloc: &mut Alloc, src: &mut dyn Read, size: u64, holes: bool, phys: &mut Vec<(u64, u64)>) -> Result<Stream> {
+fn copy_stream(out: &Out, pending: &mut Coalesce, alloc: &mut Alloc, src: &mut dyn Read, size: u64, holes: bool, phys: &mut Vec<(u64, u64)>) -> Result<Stream> {
     let mut st = Stream { size, extents: vec![], sparse: 0 };
     if size == 0 {
         return Ok(st);
@@ -789,12 +822,12 @@ fn copy_stream(out: &Out, alloc: &mut Alloc, src: &mut dyn Read, size: u64, hole
                     flush(&mut st, phys, (true, zero_buf_start, zero_pending, 0));
                 } else {
                     for z in 0..zero_pending {
-                        data_block(out, alloc, &mut run, &mut st, phys, zero_buf_start + z, &zero_block, &flush)?;
+                        data_block(out, pending, alloc, &mut run, &mut st, phys, zero_buf_start + z, &zero_block, &flush)?;
                     }
                 }
                 zero_pending = 0;
             }
-            data_block(out, alloc, &mut run, &mut st, phys, lb, blk, &flush)?;
+            data_block(out, pending, alloc, &mut run, &mut st, phys, lb, blk, &flush)?;
         }
         done_blocks += nb;
     }
@@ -806,7 +839,7 @@ fn copy_stream(out: &Out, alloc: &mut Alloc, src: &mut dyn Read, size: u64, hole
             flush(&mut st, phys, (true, zero_buf_start, zero_pending, 0));
         } else {
             for z in 0..zero_pending {
-                data_block(out, alloc, &mut run, &mut st, phys, zero_buf_start + z, &zero_block, &flush)?;
+                data_block(out, pending, alloc, &mut run, &mut st, phys, zero_buf_start + z, &zero_block, &flush)?;
             }
         }
     }
@@ -819,6 +852,7 @@ fn copy_stream(out: &Out, alloc: &mut Alloc, src: &mut dyn Read, size: u64, hole
 #[allow(clippy::too_many_arguments)]
 fn data_block(
     out: &Out,
+    pending: &mut Coalesce,
     alloc: &mut Alloc,
     run: &mut Option<(bool, u64, u64, u64)>,
     st: &mut Stream,
@@ -828,7 +862,7 @@ fn data_block(
     flush: &dyn Fn(&mut Stream, &mut Vec<(u64, u64)>, (bool, u64, u64, u64)),
 ) -> Result<()> {
     let p = alloc.take(1)?;
-    out.block(p, blk)?;
+    pending.block(out, p, blk)?;
     match run {
         Some((false, start, n, ps)) if *ps + *n == p && *start + *n == lb => *n += 1,
         _ => {
@@ -977,6 +1011,7 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
     let mut rep = Report::default();
     let t0 = std::time::Instant::now();
     let mut last = std::time::Instant::now();
+    let mut pending = Coalesce::new();
     for i in 0..ni {
         let ino = &tree.inodes[i];
         if matches!(ino.kind, Kind::File) && ino.size > 0 {
@@ -986,11 +1021,11 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
                     let mut fh = File::open(path).with_context(|| format!("opening {}", path.display()))?;
                     let len = fh.metadata()?.len();
                     ensure!(len == ino.size, "{}: size changed ({} != {})", path.display(), len, ino.size);
-                    copy_stream(&out, &mut alloc, &mut fh, ino.size, true, &mut p)?
+                    copy_stream(&out, &mut pending, &mut alloc, &mut fh, ino.size, true, &mut p)?
                 }
                 Data::Bytes(b) => {
                     ensure!(b.len() as u64 == ino.size, "inode {i}: data size mismatch");
-                    copy_stream(&out, &mut alloc, &mut &b[..], ino.size, true, &mut p)?
+                    copy_stream(&out, &mut pending, &mut alloc, &mut &b[..], ino.size, true, &mut p)?
                 }
                 Data::None => bail!("inode {i}: regular file of {} bytes without data", ino.size),
             };
@@ -1004,7 +1039,7 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
                 let id = next_obj;
                 next_obj += 1;
                 let mut p = Vec::new();
-                let st = copy_stream(&out, &mut alloc, &mut &v[..], v.len() as u64, false, &mut p)?;
+                let st = copy_stream(&out, &mut pending, &mut alloc, &mut &v[..], v.len() as u64, false, &mut p)?;
                 phys.extend(p.into_iter().map(|(a, b)| (a, b, id)));
                 xstreams.insert((i, xi), (id, st));
             }
@@ -1014,6 +1049,7 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
             last = std::time::Instant::now();
         }
     }
+    pending.flush(&out)?;
     if rep.data_bytes > 1 << 30 {
         eprintln!("\rdata {:.2} GB in {:.0}s", rep.data_bytes as f64 / 1e9, t0.elapsed().as_secs_f64());
     }
