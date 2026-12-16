@@ -49,7 +49,7 @@ mod uefi_app {
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA, LOG_AREA_LEN, LOG_AREA_MAGIC, LOG_HDR_LEN, LOG_AREA_PA, LOG_PANIC_LEN, LOG_RING_LEN, LOG_SERIAL_LEN, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA, build_kputc_cave, kputc_site_patch, MSGBUF_PA, MSG_MAGIC, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
         CP_PA, CP_TEXT_INIT_PA, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, LOG_PA,
-        MARKER_MAGIC, NOKEXT_PATCHES, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA, WORK_INTERVAL_PATCHES,
+        MARKER_MAGIC, NOKEXT_PATCHES, PLATFORM_UUID_DONE_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA, WORK_INTERVAL_PATCHES,
     };
     use core::arch::asm;
     use uefi::boot::{self, AllocateType, MemoryType};
@@ -2307,7 +2307,7 @@ mod uefi_app {
             // gIOPlatformUUIDAndSerialDone: on intel the platform uuid is only published once the nvram
             // driver registers, and the security-extension step waits forever for it. until nvram has
             // runtime services behind it, mark it done so the kernel moves on.
-            *((0x10_536e0u64) as *mut u8) = 1;
+            *(PLATFORM_UUID_DONE_PA as *mut u8) = 1;
             if cp_blob.len() >= 0x100 {
                 install_commpage(&cp_blob);
             }

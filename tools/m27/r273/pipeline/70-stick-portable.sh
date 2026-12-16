@@ -3,7 +3,7 @@
 # no Apple tools: GNU md5sum/stat-free, mkfs.vfat + mtools for the image (no root, no loop mount, as usb/make_stick.sh).
 #   usage: 70-stick-portable.sh                  build everything
 #          70-stick-portable.sh --set-uuid [UUID]  after step 80: set boot-uuid in the finished stick image
-#   inputs : KDK 26C5056a under $KDK_DIR (a path; where they come from is not this script's business),
+#   inputs : KDK M27_KDK_BUILD (builds.conf) under $KDK_DIR (a path; where they come from is not this script's business),
 #            our kexts (AnathemaACPIPlatform, AnathemaAccel, AnathemaUSBMap): built from source on macOS with Xcode.
 #            Off a Mac the default is Mac-built copies: ACPI_KEXT=, USBMAP_KEXT= (.kext dirs) and ACCEL_KEXT= (the
 #            .kext dir or a .tar.gz from kext/AnathemaAccel/package_prebuilt.sh; default
@@ -13,6 +13,7 @@
 #            the loader: LOADER_EFI=path or $WORK/prebuilt/BOOTX64.EFI, else built with cargo (needs the
 #            x86_64-unknown-uefi rust target),
 #            $WORK/target_uuid if it exists (else a placeholder: the stick is not bootable until --set-uuid)
+#   env    : M27_CPUS=0 leaves cpus=1 out of the boot-args (every processor starts)
 #   outputs: $WORK/stick/{xkernel,xkc.bin,BOOTX64.EFI,xcp*.bin,xmark.bin,xargs.txt,xpatch-amd,stick.img}
 # Needs: python3 mkfs.vfat mmd mcopy mdir md5sum (+ cargo when no prebuilt loader). DEB=local: DEBDIR is a local path.
 set -euo pipefail
@@ -432,7 +433,8 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # full m27aot crash reports (symbol names, exception text, registers) on the local console: on for these test sticks,
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${CRASH_ARGS}${LAPTOP_ARGS}" >"$S/xargs.txt"
+CPU_ARGS=" cpus=1"; [ "${M27_CPUS:-1}" = 0 ] && CPU_ARGS=""
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${CRASH_ARGS}${LAPTOP_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy, written with mkfs.vfat + mtools (no mount, no root)
