@@ -113,7 +113,7 @@ fn nothing_is_written_past_used_blocks() {
     let tree = sample();
     let uuid = apfs_tree_write::parse_uuid("117AD55B-698C-4DC9-BD99-2B66D567A99E").unwrap();
     let img = tmp("prefix.img");
-    let o = Opts { size: Some(256 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt: false };
+    let o = Opts { size: Some(256 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt: false, time: None };
     let r = apfs_tree_write::write(&tree, &img, &o).unwrap();
     assert_eq!(r.part_offset, 0);
     assert_eq!(r.container_blocks, (256 << 20) / 4096);
