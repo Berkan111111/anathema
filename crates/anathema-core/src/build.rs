@@ -211,6 +211,8 @@ pub fn run(a: &Args) -> Result<()> {
     let size_arg = a.opt("size").map(str::to_string);
     // "auto3": sized from the writer's block estimate + HEADROOM
     steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto3"), || {
+        // a stale value must never describe a new image
+        let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
         let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
         let (t, stats) = apfs_tree::load(&tree, &m)?;
         ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
@@ -236,6 +238,11 @@ pub fn run(a: &Args) -> Result<()> {
             ev::warn(format!("the stick needs {:.2} GB: more than the {:.1} GB of the smallest 32 GB stick", (size + STICK_OVERHEAD) as f64 / 1e9, SMALLEST_STICK as f64 / 1e9));
         }
         std::fs::rename(&part, &apfs)?;
+        // the writer allocates linearly: everything from here to the end of the container is free space
+        let used = ctx.out.join("apfs.used");
+        let used_part = ctx.out.join("apfs.used.part");
+        std::fs::write(&used_part, format!("{}\n", r.used_blocks * 4096 + r.part_offset))?;
+        std::fs::rename(&used_part, &used)?;
         std::fs::write(&uuid_file, apfs_tree_write::fmt_uuid(&vol_uuid).to_uppercase())?;
         ev::log(format!(
             "{} files, {:.1} GB, container {:.2} GB of which {:.2} GB used ({:.2} GB free; estimate {:.2} GB)",
