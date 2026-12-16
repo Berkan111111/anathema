@@ -1785,20 +1785,27 @@ mod uefi_app {
         };
         println!("{}", igpu_note);
         let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref(), &display_extra, &usb_extra);
-        // no _S3 (Modern Standby laptops have S0ix only) or \anathema\xnosleep: macOS must not try an S3 the firmware
-        // cannot do, so the tree gets /defaults/sleep-disabled. After the loader's own ACPI tables are in.
+        // \anathema\xnosleep: the tree gets /defaults/sleep-disabled and the kernel refuses to sleep. Without an _S3
+        // (Modern Standby laptops have S0ix only) that is not needed: AnathemaACPIPlatform tells macOS so, which then
+        // goes no further than its dark state, display off and everything else on. After the loader's own ACPI tables are in.
         let force_nosleep = fs.read(cstr16!("\\anathema\\xnosleep")).is_ok();
         let s3 = aml_tables().map(|t| anathema_xboot::acpi::aml_names_s3(&t));
         let sleep_note = alloc::format!("sleep: {}\n", match (force_nosleep, s3) {
             (true, _) => "\\anathema\\xnosleep: /defaults/sleep-disabled = 1",
-            (false, Some(false)) => "no _S3 in the DSDT/SSDTs: /defaults/sleep-disabled = 1",
+            (false, Some(false)) => "no _S3 in the DSDT/SSDTs, macOS only turns the display off",
             (false, Some(true)) => "firmware has _S3, sleep left to macOS",
             (false, None) => "no DSDT found, sleep left to macOS",
         });
         println!("{}", sleep_note.trim_end());
         let mut dt = dt;
-        if force_nosleep || s3 == Some(false) {
+        if force_nosleep {
             anathema_xboot::dt::add_sleep_disabled(&mut dt);
+        }
+        // filled in once the load area is known, which depends on the size of this tree (see s3.rs)
+        let want_s3 = !force_nosleep && s3 != Some(false);
+        let s3_node_at = dt.len();
+        if want_s3 {
+            anathema_xboot::dt::add_child(&mut dt, anathema_xboot::s3::s3_node(0, &[]));
         }
         let boot_args_pa = base;
         let dt_pa = base + 0x1000;
@@ -1854,6 +1861,50 @@ mod uefi_app {
             if k_lo < ksize_end && k_hi > kaddr {
                 return fail("the kext buffer overlaps the load area");
             }
+        }
+
+        // what the firmware owns under the load area, kept for S3 (s3.rs): found here, copied after ExitBootServices
+        // below. Nothing in this may stop the boot: whatever is wrong, the kernel is told not to sleep instead.
+        let mut s3_regions: Vec<anathema_xboot::s3::Region> = Vec::new();
+        let mut s3_note = String::from("s3: not offered\n");
+        if want_s3 {
+            use anathema_xboot::s3;
+            let cr3: u64;
+            unsafe { asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack)) };
+            let found = boot::memory_map(MemoryType::LOADER_DATA).ok().map(|mm| {
+                s3::firmware_ranges(mm.entries().map(|e| (e.ty.0, e.phys_start, e.page_count)), kaddr, ksize_end)
+            });
+            let block = s3::usable(found, |pa| unsafe { fw_page_writable(cr3, pa).is_some() }).and_then(|ranges| {
+                let pages = s3::block_pages(&ranges) as usize;
+                match boot::allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::RESERVED, pages) {
+                    Ok(p) if p.as_ptr() as u64 >= ksize_end => Ok((p.as_ptr(), pages, ranges)),
+                    _ => Err("no free memory for the copies"),
+                }
+            });
+            match block {
+                Ok((p, pages, ranges)) => {
+                    let block = p as u64;
+                    unsafe {
+                        core::ptr::write_bytes(p, 0, pages * 4096);
+                        write_identity_tables_and_gdt(core::slice::from_raw_parts_mut(p, 7 * 4096), block);
+                    }
+                    s3_regions = s3::layout(block, &ranges);
+                    dt.truncate(s3_node_at);
+                    dt.extend(s3::s3_node(block, &s3_regions));
+                    s3_note = alloc::format!("s3: block {:#x}, {} pages; firmware memory under the kernel:", block, pages);
+                    for r in &s3_regions {
+                        let _ = write!(s3_note, " {:#x}+{:#x}", r.pa, r.len);
+                    }
+                    s3_note.push_str(if s3_regions.is_empty() { " none\n" } else { "\n" });
+                }
+                Err(why) => {
+                    // the property is smaller than the node that goes, so nothing behind the tree moves
+                    anathema_xboot::dt::drop_last_child(&mut dt, s3_node_at);
+                    anathema_xboot::dt::add_sleep_disabled(&mut dt);
+                    s3_note = alloc::format!("s3: {}: /defaults/sleep-disabled = 1\n", why);
+                }
+            }
+            print!("{}", s3_note);
         }
 
         // identity map of the first 4 GB with 2 MB pages, plus a small GDT, both below 4 GB
@@ -2087,6 +2138,7 @@ mod uefi_app {
             }
         }
         hw.push_str(&sleep_note);
+        hw.push_str(&s3_note);
         if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
             hw.push_str(&alloc::format!("memory map entries: {}\n", mm.entries().count()));
             for e in mm.entries() {
@@ -2223,6 +2275,9 @@ mod uefi_app {
             paint_band(16, 0x0000_00ff); // blue: boot services left, cr0.wp off
         }
 
+        for r in s3_regions.iter() {
+            unsafe { core::ptr::copy_nonoverlapping(r.pa as *const u8, r.firmware as *mut u8, r.len as usize) };
+        }
         unsafe {
             for s in kern.segs.iter() {
                 let dst = s.pa as *mut u8;
