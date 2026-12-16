@@ -39,7 +39,7 @@ jobs:
             clang -arch arm64 -O2 -o "$RUNNER_TEMP/in/progs/$t" $t.c
           done
           clang -arch arm64 -O2 -framework CoreFoundation -o "$RUNNER_TEMP/in/progs/valist_test" valist_test.c
-          clang -arch arm64 -O2 -Wno-deprecated-declarations -framework Accelerate -o "$RUNNER_TEMP/in/progs/packed_stack_test" packed_stack_test.c
+          clang -arch arm64 -O2 -Wno-deprecated-declarations -framework Accelerate -framework CoreFoundation -o "$RUNNER_TEMP/in/progs/packed_stack_test" packed_stack_test.c
           clang++ -arch arm64 -O2 -fobjc-exceptions -framework Foundation -o "$RUNNER_TEMP/in/progs/eh_test" eh_test.mm
           clang++ -arch arm64 -O2 -std=c++17 -o "$RUNNER_TEMP/in/progs/cxx_string_test" cxx_string_test.cpp
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
