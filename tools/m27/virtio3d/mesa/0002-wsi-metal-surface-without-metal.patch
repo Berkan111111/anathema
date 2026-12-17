@@ -373,12 +373,12 @@ index 6308d70..3c3e9e7 100644
  
  void
  wsi_metal_layer_size(const CAMetalLayer *metal_layer,
-@@ -395,3 +415,255 @@ wsi_metal_layer_remove_queue_resident(const CAMetalLayer *metal_layer,
+@@ -395,3 +415,250 @@ wsi_metal_layer_remove_queue_resident(const CAMetalLayer *metal_layer,
     }
  #endif
  }
 +
-+/* ---- presenting through IOSurfaces, for systems without a Metal device ---- */
++/* ---- presenting through IOSurfaces, for drivers that cannot render into a CAMetalLayer's drawables ---- */
 +
 +bool
 +wsi_metal_layer_ios_mode(void)
@@ -387,15 +387,10 @@ index 6308d70..3c3e9e7 100644
 +   static dispatch_once_t once;
 +   dispatch_once(&once, ^{
 +      const char *env = getenv("MESA_WSI_METAL_IOSURFACE");
-+      if (env) {
-+         mode = atoi(env) != 0;
-+      } else {
-+         @autoreleasepool {
-+            id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-+            mode = device == nil;
-+            [device release];
-+         }
-+      }
++      /* Venus and lavapipe cannot render into a CAMetalLayer's drawables, whether or not the system has a Metal
++       * device (Anathema's Metal layer gives one, and the drawable path then called a missing function): always
++       * present through IOSurfaces unless MESA_WSI_METAL_IOSURFACE=0 says otherwise */
++      mode = env ? atoi(env) != 0 : 1;
 +   });
 +   return mode;
 +}

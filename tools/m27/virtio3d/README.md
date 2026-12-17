@@ -102,12 +102,13 @@ leave the weak entrypoints nothing implements unresolved (`-undefined dynamic_lo
 and dead-strip; `vn_renderer_create` uses the Anathema backend on Apple; VK_EXT_map_memory_placed and
 VK_EXT_physical_device_drm are not offered there. vulkaninfo is built without its Metal surface (AppKit).
 
-**Window surfaces** (patch 0002): `VK_EXT_metal_surface`, `VK_MVK_macos_surface` and `VK_KHR_swapchain`. These
-guests have no Metal device, so CAMetalLayer gives no drawables: each frame is blitted on the GPU to a host-visible
+**Window surfaces** (patch 0002): `VK_EXT_metal_surface`, `VK_MVK_macos_surface` and `VK_KHR_swapchain`. Venus and
+lavapipe cannot render into a CAMetalLayer's drawables (also where the Metal layer gives the system a Metal device),
+so each frame is blitted on the GPU to a host-visible
 buffer, copied once by the CPU into one of the swapchain's IOSurfaces and set as the layer's contents, which
 WindowServer composites. FIFO is paced by a CVDisplayLink, one present per refresh. Formats: BGRA8 (UNORM, SRGB).
 Venus presents synchronously on macOS (no async present thread). `MESA_WSI_METAL_IOSURFACE_STATS=1` prints the
-time each present spends copying, waiting and committing; `MESA_WSI_METAL_IOSURFACE=0/1` forces the mode.
+time each present spends copying, waiting and committing; `MESA_WSI_METAL_IOSURFACE=0` tries the drawable path instead.
 Measured, `docs/gpu-acceleration.md` stage 3b: 72 fps FIFO on a 75 Hz display, 875 fps IMMEDIATE at 640×480, 285 at
 1920×927.
 
