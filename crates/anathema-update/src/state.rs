@@ -36,6 +36,24 @@ impl Paths {
     pub fn install(&self) -> PathBuf {
         self.abs("/Library/Anathema/install.json")
     }
+    pub fn app_pending(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Updates/app-pending.json")
+    }
+    /// The highest serial of a list of withdrawn updates accepted so far.
+    pub fn revoked_serial(&self) -> PathBuf {
+        self.abs("/Library/Anathema/revoked-serial")
+    }
+    /// The installed app's version. Info.plist in /Applications can be edited by admins, so it is not trusted.
+    pub fn app_version(&self) -> PathBuf {
+        self.abs("/Library/Anathema/app-version")
+    }
+    /// The helper launchd runs: root owned, never inside the admin writable /Applications.
+    pub fn helper(&self) -> PathBuf {
+        self.abs("/Library/Anathema/anathema-update-helper")
+    }
+    pub fn applications(&self) -> PathBuf {
+        self.abs("/Applications")
+    }
     pub fn log(&self) -> PathBuf {
         self.abs("/Library/Logs/Anathema/updater.log")
     }

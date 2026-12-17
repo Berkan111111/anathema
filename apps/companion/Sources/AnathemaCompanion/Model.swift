@@ -61,7 +61,7 @@ enum InstallPhase: Equatable, Sendable {
     }
 }
 
-/// The only setting. On by default.
+/// The only setting (on by default), and which finished job has already been reported.
 struct Preferences {
     static let autoCheckKey = "checkForUpdatesAutomatically"
     var defaults: UserDefaults
@@ -69,6 +69,12 @@ struct Preferences {
     var autoCheck: Bool {
         get { defaults.object(forKey: Self.autoCheckKey) as? Bool ?? true }
         nonmutating set { defaults.set(newValue, forKey: Self.autoCheckKey) }
+    }
+
+    /// The "at" of the last result from status.json the user was told about.
+    var toldResult: Date? {
+        get { defaults.object(forKey: "toldUpdateResult") as? Date }
+        nonmutating set { defaults.set(newValue, forKey: "toldUpdateResult") }
     }
 }
 
@@ -83,6 +89,14 @@ final class CompanionModel {
     let provider: any SystemInfoProvider
     let compatProvider: CompatProvider
     let checker: UpdateChecker?
+    let appChecker: UpdateChecker?
+    var appStatus: UpdateStatus = .unchecked
+    var appInstall: AppInstallPhase = .idle
+    /// The new app could not be opened: the helper is about to put the old one back, so there is no second try yet.
+    var appRetryHeld = false
+    /// Something that went wrong while the app was closed, shown on the Updates screen.
+    var notice: String?
+    @ObservationIgnored private var readLastResult = false
     let prefs: Preferences
     /// AppKit: SwiftUI has no "show this file in Finder" action (openURL only opens). Replaceable in tests.
     let reveal: (URL) -> Void
@@ -118,13 +132,14 @@ final class CompanionModel {
     }
 
     init(appVersion: String, provider: any SystemInfoProvider, compatProvider: CompatProvider, checker: UpdateChecker?,
-         prefs: Preferences,
+         appChecker: UpdateChecker? = nil, prefs: Preferences,
          reveal: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
          home: URL = FileManager.default.homeDirectoryForCurrentUser,
          desktop: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"),
          now: @escaping () -> Date = { Date() }, services: UpdateServices? = nil) {
         self.appVersion = appVersion; self.provider = provider; self.compatProvider = compatProvider; self.checker = checker
+        self.appChecker = appChecker
         self.prefs = prefs; self.reveal = reveal; self.home = home; self.desktop = desktop; self.now = now; self.services = services
     }
 
@@ -148,11 +163,51 @@ final class CompanionModel {
     /// Runs on launch. Does nothing at all when the switch is off.
     func launch() async {
         await loadHardware()
+        // only now is the app known to work, which is what the helper is waiting to hear
+        confirmLaunch()
+        showLastResult()
         if autoCheck { await checkForUpdates(manual: false) }
     }
 
+    /// What status.json says about a job that ended while nobody was looking. Read once.
+    private func showLastResult() {
+        guard !readLastResult, let services else { return }
+        readLastResult = true
+        guard let data = try? Data(contentsOf: services.channel.paths.status), let s = HelperStatus.parse(data), let at = s.at else { return }
+        let version = s.version ?? ""
+        switch s.state {
+        case .failed where s.action == .applyApp:
+            if s.message.contains("did not start, so") {
+                tell("The app was not updated. Version \(version) did not start, so your previous version was put back.", at: at)
+            } else {
+                tell(s.message.isEmpty ? "The app was not updated." : s.message, at: at)
+            }
+        // an undo the user asked for is "rolled-back" too
+        case .rolledBack where s.message.contains("did not start"):
+            tell(info.install.map { "The last update did not start, so Anathema went back to version \($0.system)." } ?? s.message, at: at)
+        case .done where s.action == .apply && !version.isEmpty && install == .idle:
+            if let boot = services.bootTime(), at > boot { install = .installed(version: version) }
+        default:
+            break
+        }
+    }
+
+    private func tell(_ text: String, at: Date) {
+        guard prefs.toldResult != at else { return }
+        prefs.toldResult = at
+        notice = text
+        section = .updates
+    }
+
+    /// Both checks: the system first, then the app.
     func checkForUpdates(manual: Bool) async {
-        guard let checker, !install.busy else { return }
+        guard !install.busy, !appInstall.busy else { return }
+        await checkForSystemUpdate(manual: manual)
+        await checkForAppUpdate(manual: manual)
+    }
+
+    private func checkForSystemUpdate(manual: Bool) async {
+        guard let checker else { return }
         if manual { update = .checking }
         manifest = nil
         switch await checker.outcome(useCache: !manual) {
@@ -178,14 +233,15 @@ final class CompanionModel {
 
     // MARK: install and undo
 
-    var canUndo: Bool { info.install?.previous != nil && services != nil && !install.busy }
+    var canUndo: Bool { info.install?.previous != nil && services != nil && !install.busy && !appInstall.busy }
 
     var undoVersion: String? { info.install?.previous?.system }
 
     /// Downloads, verifies and installs the available update through the root helper.
     func installUpdate() async {
-        guard let services, case .available(let u) = update, !install.busy else { return }
+        guard let services, case .available(let u) = update, !install.busy, !appInstall.busy else { return }
         restartFailed = false
+        notice = nil
         install = .preparing
         guard await prepareHelper(services) else { return }
         guard let assets = u.assets else {
@@ -199,6 +255,8 @@ final class CompanionModel {
                 await stageProgress(p)
             }
             manifest = staged.manifest
+            // fetched now, not when the update was offered: it may have been withdrawn since
+            try await clearance(checker, for: u.version).write(into: staged.dir)
             install = .installing(step: nil, progress: 0)
             let (_, at) = try services.channel.write(HelperRequest(action: .apply, staged: staged.dir.path))
             let end = try await services.channel.wait(for: .apply, since: at) { [self] s in await helperProgress(s, action: .apply) }
@@ -211,14 +269,22 @@ final class CompanionModel {
         } catch is CancellationError {
             install = .idle
         } catch {
+            if error as? RevocationError == .withdrawn { update = .unchecked; manifest = nil }
             install = .failed(Self.failure(error, retry: .apply))
         }
+    }
+
+    /// Throws unless a fresh list of withdrawn updates says `version` may be applied.
+    func clearance(_ checker: UpdateChecker?, for version: String) async throws -> SignedRevocations {
+        guard let checker else { throw RevocationError.unavailable("no update check") }
+        return try await checker.clearance(for: version)
     }
 
     /// Asks the helper to put the previous version back.
     func undoLastUpdate() async {
         guard let services, canUndo else { return }
         restartFailed = false
+        notice = nil
         install = .preparing
         guard await prepareHelper(services, retry: .rollback) else { return }
         do {
@@ -257,7 +323,7 @@ final class CompanionModel {
         case .ready: return true
         case .needsApproval: install = .needsApproval; return false
         case .unavailable(let why):
-            install = .failed(UpdateFailure(message: "The installer service could not be started.", todo: "Restart your Mac and try again.",
+            install = .failed(UpdateFailure(message: "Anathema could not start the update.", todo: "Restart your Mac and try again.",
                                             details: why, retry: retry))
             return false
         }
@@ -282,13 +348,15 @@ final class CompanionModel {
 
     static func failure(_ error: Error, retry: HelperAction) -> UpdateFailure {
         switch error {
+        case let e as RevocationError:
+            return UpdateFailure(message: e.plain, todo: "Nothing was installed.", details: e.technical, retry: retry)
         case let e as StageError:
             return UpdateFailure(message: e.plain, todo: "Nothing was installed. Try again later.", details: e.technical, retry: retry)
         case HelperError.timedOut:
-            return UpdateFailure(message: "The installer service did not answer.", todo: "Restart your Mac and try again.",
+            return UpdateFailure(message: "Anathema could not start the update.", todo: "Restart your Mac and try again.",
                                  details: "no result in status.json after 10 minutes", retry: retry)
         case HelperError.cannotWriteRequest(let why):
-            return UpdateFailure(message: "The update could not be handed to the installer service.", todo: "Restart your Mac and try again.",
+            return UpdateFailure(message: "Anathema could not start the update.", todo: "Restart your Mac and try again.",
                                  details: why, retry: retry)
         default:
             return UpdateFailure(message: "The update could not be installed.", todo: "Try again. If it keeps happening, tell us in Report.",
@@ -301,7 +369,9 @@ final class CompanionModel {
         if let step = s.step { lines.append("step: \(step)") }
         if !s.message.isEmpty { lines.append(s.message) }
         let what = retry == .rollback ? "The previous version could not be put back." : "The update could not be installed."
-        return UpdateFailure(message: what, todo: "Press Try again. If it keeps happening, tell us in Report.",
+        // the helper's own reason is plain words ("not enough free space"), so it leads when there is one
+        return UpdateFailure(message: s.message.isEmpty ? what : s.message,
+                             todo: s.message.isEmpty ? "Press Try again. If it keeps happening, tell us in Report." : "If it keeps happening, tell us in Report.",
                              details: lines.joined(separator: "\n"), retry: retry)
     }
 
