@@ -6,33 +6,34 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-16.
+Updated 2026-12-17.
 
-Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 26C62 on 2026-12-15 (loader, kernel and desktop). The Dell and HP columns were last booted on the 27.3 release candidate (26C5056a) and have not been re-run on 26C62. ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
+Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 26C62 on 2026-12-15 (loader, kernel and desktop). The Dell, HP and Ryzen columns were last booted on the 27.3 release candidate (26C5056a) and have not been re-run on 26C62. ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
 
-| | QEMU | Dell OptiPlex 9020 (Haswell) | HP ProDesk 400 G5 (Coffee Lake) |
-|---|---|---|---|
-| Loader and macOS 27 kernel | ✅ | ✅ | ✅ |
-| Login window and password unlock | ✅ | ✅ | untested |
-| Full desktop (menu bar, Finder, Dock) | ✅ | ✅ | untested |
-| USB keyboard and mouse | ✅ | ✅ | ✅ |
-| Ethernet and internet | ✅ | untested | ✅ |
-| Audio | 🟡 | untested | untested |
-| Sleep and wake (S3) | ✅ headless, or with AnathemaFB | untested | untested |
-| Graphics acceleration (Metal) | ❌ | untested | 🟡 |
-| Multi-core | 🟡 | untested | ✅ |
-| Wi-Fi (Intel AX200, AX201, AX101, AX203, AX210, AX211, 9260, 9560, 9462) | 🟡 emulated cards | ➖ | untested |
-| Wi-Fi (Qualcomm WCN6855, QCA6390) | 🟡 emulated cards | ➖ | untested |
-| Wi-Fi (MediaTek MT7921, MT7922) | 🟡 emulated cards | ➖ | untested |
-| Same hardware UUID on every boot | ❌ | ❌ | ❌ |
-| Zero Tahoe (macOS 26) kexts | ✅ | ❌ | ❌ |
-| Zero Tahoe userspace | ✅ | ❌ | ❌ |
+| | QEMU | Dell OptiPlex 9020 (Haswell) | HP ProDesk 400 G5 (Coffee Lake) | Ryzen 5 5500 (A520MHP) |
+|---|---|---|---|---|
+| Loader and macOS 27 kernel | ✅ | ✅ | ✅ | ✅ |
+| Login window and password unlock | ✅ | ✅ | untested | untested |
+| Full desktop (menu bar, Finder, Dock) | ✅ | ✅ | untested | ✅ |
+| USB keyboard and mouse | ✅ | ✅ | ✅ | untested |
+| Ethernet and internet | ✅ | untested | ✅ | untested |
+| Audio | 🟡 | untested | untested | untested |
+| Sleep and wake (S3) | ✅ headless, or with AnathemaFB | untested | untested | untested |
+| Graphics acceleration (Metal) | ❌ | untested | 🟡 | untested |
+| Multi-core | 🟡 | untested | ✅ | untested (`cpus=1`) |
+| Wi-Fi (Intel AX200, AX201, AX101, AX203, AX210, AX211, 9260, 9560, 9462) | 🟡 emulated cards | ➖ | untested | untested |
+| Wi-Fi (Qualcomm WCN6855, QCA6390) | 🟡 emulated cards | ➖ | untested | untested |
+| Wi-Fi (MediaTek MT7921, MT7922) | 🟡 emulated cards | ➖ | untested | untested |
+| Same hardware UUID on every boot | ❌ | ❌ | ❌ | untested |
+| Zero Tahoe (macOS 26) kexts | ✅ | ❌ | ❌ | untested |
+| Zero Tahoe userspace | ✅ | ❌ | ❌ | untested |
 
 ### Reading the results
 
 - **QEMU** combines results from several runs. The [26C62 build](#2026-12-15) reached Finder, Dock and the menu bar clock with four CPUs. The single-CPU `full5` test used the earlier build with [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt). The last two rows describe image contents. Individual apps still have [known issues](tools/m27/aot/KNOWN-ISSUES.md), including missing menu-bar status items.
 - **Dell** results come from an older 27.3 image on internal SATA with `cpus=1` and software rendering. A tester entered a password, used a USB keyboard and mouse and saw the installer agreement. This leaves the new 27-only image and a complete native installation unverified.
 - **HP** results cover [Coffee Lake recovery (PR #57)](https://github.com/summythq/anathema/pull/57), including partial Metal on UHD 630. Desktop login and the 27-only build were outside that test.
+- **Ryzen A520MHP** reached the desktop on a locally repaired 26C5056a image installed on a 75 GB SATA partition. The USB loader used the console fallback from `4d5fa89` and booted with `cpus=1`. See the [native test](#2026-12-17) for details.
 - **Ryzen B550** reached WindowServer for about 90 seconds on an earlier image. A separate beta1 USB boot stopped on a UEFI console write before kernel handoff. See [hardware reports](docs/hardware.md#tested-machines).
 
 ## Log
@@ -41,7 +42,8 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-17
 
-- [Ryzen 5 5500 / A520MHP](docs/hardware.md#tested-machines), local partition installer follow-up. A read-only SHA-256 of the entire physical 75 GB partition matched the staged 26C5056a image. The USB loader parsed the kernel and recognized the kext collection, then panicked printing to UEFI stdout after the USB map. The console fallback from `4d5fa89` alone on the #134 loader passed a simulated write failure and reached graphical login in QEMU. Native retest pending.
+- [Ryzen 5 5500 / A520MHP](docs/hardware.md#tested-machines) native retest with the patched USB loader and the same SATA installation (26C5056a). Tester photos show Finder, the menu bar, Dock, Activity Monitor, Calculator displaying `58 × 3 = 174` and a Terminal prompt despite repeated `dyld` warnings. Activity Monitor showed 0% idle with “My Processes” selected. The cause is unknown.
+- [Ryzen 5 5500 / A520MHP](docs/hardware.md#tested-machines), local partition installer follow-up. A read-only SHA-256 of the entire physical 75 GB partition matched the staged 26C5056a image. The USB loader parsed the kernel and recognized the kext collection, then panicked printing to UEFI stdout after the USB map. The console fallback from `4d5fa89` alone on the #134 loader passed a simulated write failure and reached graphical login in QEMU.
 - Local partition-only experiment with the [online installer #134](https://github.com/summythq/anathema/pull/134) and repaired 26C5056a build. In QEMU a 64 MiB synthetic payload passed cancellation, write, readback and repeat-install refusal. The simulated NTFS source and markers around the target stayed intact. The final installer refused a missing target. In a separate boot, the USB menu loaded a prepopulated 75 GB third SATA partition to the macOS login screen. Physical installation remains untested. Stock #134 still needs a blank disk.
 - [Windows staging #135](https://github.com/summythq/anathema/pull/135) follow-up. On the repaired 26C5056a WSL QEMU/KVM image, tester screenshots show Finder, the menu bar, Dock, wallpaper, About This Mac, System Settings → General and the Notes welcome screen. Activity Monitor listed processes and Calculator showed `58 × 3 = 174`. Despite repeated `dyld` warnings, Terminal reported macOS 27.3 (26C5056a), Darwin 27.3.0 `RELEASE_X86_64` and `hw.ncpu: 1`. The base image has the x86_64 cache under `/System/Library/dyld` and lacks the [Rosetta path link](tools/m27/r273/pipeline/guest/anathema-bootfix.sh#L23-L26). Search and the Apps launcher gave the tester trouble, and one Dock item showed a question mark. No fresh install or physical boot tested.
 - On that WSLg desktop the relative mouse reversed both axes, then the USB tablet intermittently stopped tracking movement while the VM had focus. The tester confirmed normal control with `usb-tablet`, `-display sdl,gl=off,show-cursor=on` and `SDL_MOUSE_AUTO_CAPTURE=0` together.
