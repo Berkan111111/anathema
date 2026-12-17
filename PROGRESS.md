@@ -41,6 +41,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-17
 
+- [Windows staging #135](https://github.com/summythq/anathema/pull/135) (`8c5c9ad`, USB #134, 26C5056a) completed all six stages. SHA-256 and boot UUID matched. A private GPT copy booted Darwin 27.3.0, mounted M27 over AHCI and started launchd in QEMU/KVM on Debian WSL (one EPYC-Rome vCPU, 8 GiB). No login screen or kernel panic observed in 3m36s. Of 681 binaries with saved entitlement files, 563 lacked embedded XML entitlements, including loginwindow in the assembled tree. This matches the issue fixed in [22bf638](https://github.com/summythq/anathema/commit/22bf638). A boot with the fix is still needed to confirm the cause. No physical install.
 - [Windows staging #135](https://github.com/summythq/anathema/pull/135) with USB #134 (26C5056a) reached 1,068 recompiled binaries and 459,030 assembly entries in Debian WSL. The JSON reader closed the pipe during rootapply, which emits plain text alongside events. Both cache keys matched and all 1,068 x86_64 headers were intact. `8c5c9ad` handles these diagnostics during assembly and requires a final build event. All 11 tests passed on Windows and Debian. No image or boot verified.
 
 ### 2026-12-16
