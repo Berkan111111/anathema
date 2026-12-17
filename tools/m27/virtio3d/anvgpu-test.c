@@ -4,7 +4,7 @@
 // submit + wait, and what a careless or hostile client gets (bad handles, bad sizes, a client that dies holding
 // everything). Prints one line per check and "anvgpu-test: PASS" at the end. MIT.
 //   build: clang -target x86_64-apple-macos13 -isysroot SDK -fuse-ld=lld -I../kext/AnathemaFB anvgpu-test.c \
-//          -framework IOKit -framework CoreFoundation -o anvgpu-test
+//          -framework IOKit -framework IOSurface -framework CoreFoundation -o anvgpu-test
 #include "AnathemaVirtGPU.h"
 #include <mach/mach_time.h>
 #include <signal.h>
