@@ -249,7 +249,7 @@ for s in tri.vert tri.frag cube.vert cube.frag; do
 done
 clang $T -fuse-ld=lld -O2 -fobjc-arc -I"$B/hdr/include" -I"$B/vktri" "$here/vktri/vktri.m" -L"$B/stage$PREFIX/lib" -lvulkan \
 	-Wl,-rpath,$PREFIX/lib -framework AppKit -framework QuartzCore -o "$B/vktri/vktri"
-clang $T -fuse-ld=lld -O2 -Wall -I"$repo/tools/m27/kext/AnathemaFB" "$here/anvgpu-test.c" -framework IOKit \
+clang $T -fuse-ld=lld -O2 -Wall -I"$repo/tools/m27/kext/AnathemaFB" "$here/anvgpu-test.c" -framework IOKit -framework IOSurface \
 	-framework CoreFoundation -o "$B/anvgpu-test"
 
 log "package"
