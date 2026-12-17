@@ -1,0 +1,77 @@
+# Anathema.app, the companion app
+
+Images built with the companion overlay include `/Applications/Anathema.app`. It shows hardware and build details, prepares reports and checks for signed system updates. If the app is missing, check [how the image was assembled](#how-it-gets-into-the-image).
+
+## Native only
+
+The interface uses SwiftUI and AppKit. It queries hardware through IOKit and `sysctlbyname` and checks downloads with CryptoKit. The privileged helper is a separate Rust executable in the bundle.
+
+## What it is not
+
+- Not a telemetry client. It sends nothing about the machine unless the user presses a button that opens a page they can read and edit first.
+- Not a launcher or a store. No ads, no recommendations.
+- Not a daemon. It runs when the user opens it, plus one small login item that does the update check if the user left it on.
+
+## Screens
+
+Same look and rules as the installer: brand kit edition 3 (grey desk, white windows, Pixelify for the system voice, condensed Garamond for ours), plain words, one obvious action per screen, details behind a "Details" disclosure.
+
+1. **This Mac.** The dashboard. Top: "Anathema 1.2.3, macOS 27.3 (build)". Then a short list of versions: loader, driver set, core files. Below it the hardware, one row per part with the verdict chip and note from the hardware database ("Works", "Partly works", "Untested", "Not yet"), using the same code as the installer's check screen (`AnathemaKit` compat and hwdb). Technical ids sit under each row's Details.
+2. **Updates.** Shows "You are up to date" or "A new version of Anathema is available" with the release notes and one button. A switch "Check for updates automatically" is on by default and explained in one plain paragraph (see Privacy). Turning it off shows a warning that they will miss fixes.
+3. **Report.** Two buttons: "Report a problem" (issue in `summythq/anathema`) and "Report my hardware" (issue in `summythq/anathema-hwdb`, parts prefilled from the dashboard). Both open the browser on a prefilled page. The user reads and edits all of it there, and nothing is sent by the app. An optional "Attach logs" step lists the exact files that would be included (name, size, where), lets the user untick each one, and puts them in a folder on the Desktop for the user to drag into the issue. The app never uploads them.
+4. **Links.** Discord, GitHub, release notes, the FAQ. A plain list, each opens the browser.
+
+There is no settings sprawl. The only setting is the update check switch.
+
+## Updates
+
+### Release files
+
+[System release tooling](../tools/release/system-update.sh) produces a manifest, its Ed25519 signature and the individual payload files for a `system-vX.Y.Z` release. The [companion](../apps/companion/README.md) verifies the manifest and checks each download's size and SHA-256 before submitting an installation request.
+
+The [helper](../crates/anathema-update/src/lib.rs) handles files on the FAT32 EFI system partition (ESP). The allowed targets are `EFI/BOOT/BOOTX64.EFI` and individual files under `anathema/`. Updating an app or other files on the APFS system volume is outside that scope. Keep Apple binaries out of release assets.
+
+### Staging and confirmation
+
+1. The app submits an apply or rollback request to `/Library/Anathema/Updates/requests/`. Step 45 packages the launch daemon for the privileged helper.
+2. The [Rust updater](../crates/anathema-update/src/updater.rs) rechecks the signed input and writes the ESP through the FAT filesystem library on the raw partition. The app reads progress from `/Library/Anathema/Updates/status.json`.
+3. The helper records the pending update. On a later boot it confirms the new version and removes the pending marker. [Integration tests](../crates/anathema-update/tests/loader_fallback.rs) cover the interaction with the loader.
+
+### Rollback
+
+- Before the swap nothing has changed, so a failure there leaves the system exactly as it was.
+- The helper keeps each replaced file as `<name>.prev` (or a `<name>.prev-absent` marker for a new file) and lists the replaced files in `anathema/update-pending`.
+- If macOS never comes up, the loader counts the boots (`crates/anathema-xboot/src/update.rs`): after three unconfirmed ones it renames the `.prev` files back, restarts, and the helper reports "did not start, so Anathema went back". Every step survives power loss, and when anything is in doubt the boot goes on unchanged. It logs to `anathema/update.log`.
+- Limit: a new loader that cannot run at all cannot count. Recovery then is the install stick.
+
+### Reboot flow
+
+After a successful install the screen offers "Restart now", which sends the restart Apple event to loginwindow (native, no scripting). If macOS refuses, it says to use the Apple menu. Updates never restart the Mac by themselves.
+
+### Undo and what is installed
+
+`/Library/Anathema/install.json` (written by the image build and the helper, read only for the app) holds the installed system, build, component versions, the `previous` set and the last update time. The dashboard shows it (falling back to the app's `bundle.json`), the update check compares against its `system` version, and "Undo last update" appears whenever `previous` is not null. It asks for confirmation, sends a rollback request and shows the same progress.
+
+## Privacy
+
+- Zero telemetry. No analytics SDK, no crash reporter, no identifiers, no machine id, no cookies.
+- The only network call the app makes by itself is the update check: one unauthenticated request to the GitHub Releases API. It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
+- The check can be switched off. The switch warns that the user will miss fixes. A manual "Check now" button always works.
+- The hardware dashboard is computed on the Mac with the bundled or cached hardware database. It is not sent anywhere.
+- The report buttons only open the browser on a prefilled page. The text includes hardware ids so we can help, the user sees all of it, and can delete any of it before posting.
+- Logs are never read until the user opens "Attach logs", and they leave the Mac only by the user dragging them into an issue.
+
+## How it gets into the image
+
+The companion is a real macOS 27 app: Swift 6, arm64, deployment target 27.0, like every other 27.3 binary on the image. `apps/companion/make-app.sh` builds it on a Mac with Xcode 27 (`Anathema.xcodeproj`, scheme `Anathema`, `ARCHS=arm64`) and checks that `lipo -archs` says `arm64` and `vtool -show-build` says `minos 27.0`. It reaches the PC translated to x86_64 by m27aot, the same as the arm64e programs in `tools/m27/r273/pipeline/aot_targets.txt`.
+
+It is ours end to end: our Swift code, fonts under the OFL, no Apple binaries. Apple's frameworks (SwiftUI, AppKit, IOKit, CryptoKit, the Swift runtime) are linked dynamically from the image like in any app. The finished `Anathema.app` ships in the release bundle, never in git.
+
+### Packaging on the Linux host
+
+1. Build the arm64 app **with** its update helper using [the app build instructions](../apps/companion/README.md). A UI-only build lacks the second executable.
+2. After portable step 40, point `COMPANION_APP` at the bundle or put it at `$WORK/companion/Anathema.app`. Run [`45-companion.sh`](../tools/m27/r273/pipeline/45-companion.sh) explicitly. The default [run list](../tools/m27/r273/pipeline/run.sh) skips this step.
+3. Step 45 translates both executables, checks imports against the x86 cache and writes `$DEBDIR/$NAME.companion.tar`. The archive contains the app, install metadata, request and log directories and the updater's launch daemon.
+4. [Step 81](../tools/m27/r273/pipeline/81-install-host.sh) unpacks the archive if present. A missing app makes step 45 warn and remove the old overlay. A present app missing its helper stops that step.
+
+See the [Linux build guide](m27-linux.md) for the full sequence.

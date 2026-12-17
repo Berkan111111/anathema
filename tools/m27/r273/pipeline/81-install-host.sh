@@ -23,6 +23,8 @@ log "untar main (${MAIN_MB:-all} MiB), overlay, signed"
 # m27-untar stops at the tar end marker, so dd may get SIGPIPE (141) with pipefail: only the untar status counts
 dd if="$DEBDIR/$NAME.inst.img" bs=1M skip=1 ${MAIN_MB:+count="$MAIN_MB"} status=none | "$AM" m27-untar - --out "$TREE" --meta "$META" || [ "${PIPESTATUS[0]}:${PIPESTATUS[1]}" = 141:0 ]
 for t in overlay signed; do "$AM" m27-untar "$DEBDIR/$NAME.$t.tar" --out "$TREE" --meta "$META"; done
+# Anathema.app and its updater (45-companion.sh); absent when the app was not built
+[ ! -f "$DEBDIR/$NAME.companion.tar" ] || "$AM" m27-untar "$DEBDIR/$NAME.companion.tar" --out "$TREE" --meta "$META"
 AUTOLOGIN=; [ "$M27_AUTOLOGIN" = 1 ] && AUTOLOGIN=1
 if [ -n "$AUTOLOGIN" ]; then log "apply (replaces guest/apply.sh), AUTOLOGIN on: test build"; else log "apply (replaces guest/apply.sh), autologin off: the login window"; fi
 "$AM" m27-apply "$TREE" --payload "$WORK/payload" --meta "$META" ${AUTOLOGIN:+--autologin} ${DONOR_DSLOCAL:+--donor-dslocal "$DONOR_DSLOCAL"}
