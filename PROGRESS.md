@@ -20,7 +20,7 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 | Audio | 🟡 | untested | untested | untested |
 | Sleep and wake (S3) | ✅ headless, or with AnathemaFB | untested | untested | untested |
 | Graphics acceleration (Metal) | ❌ | untested | 🟡 | untested |
-| Multi-core | 🟡 | untested | ✅ | untested (`cpus=1`) |
+| Multi-core | 🟡 | untested | ✅ | 🟡 12 threads, one boot |
 | Wi-Fi (Intel AX200, AX201, AX101, AX203, AX210, AX211, 9260, 9560, 9462) | 🟡 emulated cards | ➖ | untested | untested |
 | Wi-Fi (Qualcomm WCN6855, QCA6390) | 🟡 emulated cards | ➖ | untested | untested |
 | Wi-Fi (MediaTek MT7921, MT7922) | 🟡 emulated cards | ➖ | untested | untested |
@@ -33,7 +33,7 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 - **QEMU** combines results from several runs. The [26C62 build](#2026-12-15) reached Finder, Dock and the menu bar clock with four CPUs. The single-CPU `full5` test used the earlier build with [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt). The last two rows describe image contents. Individual apps still have [known issues](tools/m27/aot/KNOWN-ISSUES.md), including missing menu-bar status items.
 - **Dell** results come from an older 27.3 image on internal SATA with `cpus=1` and software rendering. A tester entered a password, used a USB keyboard and mouse and saw the installer agreement. This leaves the new 27-only image and a complete native installation unverified.
 - **HP** results cover [Coffee Lake recovery (PR #57)](https://github.com/summythq/anathema/pull/57), including partial Metal on UHD 630. Desktop login and the 27-only build were outside that test.
-- **Ryzen A520MHP** reached the desktop on a locally repaired 26C5056a image installed on a 75 GB SATA partition. The USB loader used the console fallback from `4d5fa89` and booted with `cpus=1`. See the [native test](#2026-12-17) for details.
+- **Ryzen A520MHP** reached the desktop on a locally repaired 26C5056a image installed on a 75 GB SATA partition. The USB loader used the console fallback from `4d5fa89` and first booted with `cpus=1`. Later boots reached the desktop with 2, 4 and all 12 threads, one boot each. See the [native test](#2026-12-17) for details.
 - **Ryzen B550** reached WindowServer for about 90 seconds on an earlier image. A separate beta1 USB boot stopped on a UEFI console write before kernel handoff. See [hardware reports](docs/hardware.md#tested-machines).
 
 ## Log
@@ -42,6 +42,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-17
 
+- [Ryzen 5 5500 / A520MHP](docs/hardware.md#tested-machines), native, 26C5056a on SATA, `e66dbbc` loader plus the `4d5fa89` console fallback: the desktop came up with `cpus=2`, `cpus=4` and no `cpus=` limit, one boot each. Tester photos show `hw.ncpu` 4 and 12 in Terminal. `hw.activecpu`, load and long-term stability are not checked yet.
 - [Ryzen 5 5500 / A520MHP](docs/hardware.md#tested-machines) native retest with the patched USB loader and the same SATA installation (26C5056a). Tester photos show Finder, the menu bar, Dock, Activity Monitor, Calculator displaying `58 × 3 = 174` and a Terminal prompt despite repeated `dyld` warnings. Activity Monitor showed 0% idle with “My Processes” selected. The cause is unknown.
 - [Ryzen 5 5500 / A520MHP](docs/hardware.md#tested-machines), local partition installer follow-up. A read-only SHA-256 of the entire physical 75 GB partition matched the staged 26C5056a image. The USB loader parsed the kernel and recognized the kext collection, then panicked printing to UEFI stdout after the USB map. The console fallback from `4d5fa89` alone on the #134 loader passed a simulated write failure and reached graphical login in QEMU.
 - Local partition-only experiment with the [online installer #134](https://github.com/summythq/anathema/pull/134) and repaired 26C5056a build. In QEMU a 64 MiB synthetic payload passed cancellation, write, readback and repeat-install refusal. The simulated NTFS source and markers around the target stayed intact. The final installer refused a missing target. In a separate boot, the USB menu loaded a prepopulated 75 GB third SATA partition to the macOS login screen. Physical installation remains untested. Stock #134 still needs a blank disk.
