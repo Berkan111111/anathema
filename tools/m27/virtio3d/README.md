@@ -58,11 +58,19 @@ reference to them (`vm_remap`, a memory entry). So a blob's range of the host-vi
 kernel has checked, as the client's mapping goes, that no such reference exists: the mapping loses all access for
 good, every map entry over it must still be the blob's object and never shared (xnu marks an entry shared when a
 remap or memory entry is made from it), and the object's reference count must be what the mapping alone explains.
-A range that fails is never reused (`ANVGPU_PARAM_QUARANTINED` counts it). `anvgpu-remap-test` tries remap, memory
+A range that fails is held back (`ANVGPU_PARAM_QUARANTINED` counts it). `anvgpu-remap-test` tries remap, memory
 entries (also swapped in place), unmapping, fork inheritance and guest blobs against a second client's secret: before
 the fix a remapped page read and changed the other client's blob, after it none does, and ordinary use (16 GiB of
 blobs through the 4 GiB region, killed clients) loses nothing. Left open: a wiring (UPL) another driver keeps on a
 user range of device memory is invisible to the check. Nothing is relaxed in macOS' own checks.
+
+Zero-copy display (Venus' swapchain buffers shown as IOSurfaces) needs those ranges back, so the rule above is relaxed:
+a held-back range returns to the free list once the kernel has counted the object's references exactly three times, at
+least 100 ms apart. The count is taken from before any task mapped the blob, so a reference kept from an earlier
+mapping is never counted as the blob's own. xnu reports one reference less while paging is in progress; everything
+that holds paging also holds a reference of its own for that time, and a device pager's object is never a shadow, so
+the undercount cannot hide a reference that keeps a mapping. `anvgpu-remap-test`'s `hammer` (faults, msync, copies
+and wiring on a kept mapping for 8 s) and `again` (unmap and map again after a vm_remap) cases check this.
 
 ## Tests
 
