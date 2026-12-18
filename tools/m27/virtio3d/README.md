@@ -40,7 +40,8 @@ its own blob handles and sync objects, all torn down when it closes or its task 
   and from there into the client's task with the host's cache mode; GUEST blobs are guest pages handed over as memory
   entries. The kernel unmaps before it destroys.
 - **Limits** a client cannot get past: 64 fences in flight per context and 192 in all (the rest of the queue stays
-  for the display), command streams up to 256 KiB, 65,536 blobs and syncs per connection, 1 GiB of guest blobs.
+  for the display), command streams up to 256 KiB, 65,536 blobs and syncs per connection, host blobs 16 GiB and 16,384 per
+  connection, 1 GiB of guest blobs.
 
 Findings that shaped it:
 
@@ -54,7 +55,12 @@ Findings that shaped it:
   context stays on the queue, also after CTX_DESTROY (`anvgpu-ring-test`). The fence limits keep a careless client
   from eating the queue; such chains are counted as stranded (`ANVGPU_PARAM_STRANDED`).
 
-**Security notes.** Any local user can open the user client (as any user can open a render node on Linux). Host
+**Security notes.** The user client is the guest-to-host boundary: what a client sends in its command streams (up to
+256 KiB per call) is parsed by the host's renderer (virglrenderer and Venus), so a guest process that opens it can reach
+host code with input of its choosing, as a guest process with a render node can on Linux. Only root, WindowServer's user
+(`_windowserver`) and the console user's processes may open it; system daemons running as other users, and users not at
+the screen, are refused. A connection's host blobs are capped at 16 GiB and 16,384 in all (the host allocates them), its
+guest blobs at 1 GiB, each guest blob's page list must cover the whole blob. Host
 blobs are device memory mapped into the client, and xnu cannot take device pages back from a task that made its own
 reference to them (`vm_remap`, a memory entry). So a blob's range of the host-visible region is reused only after the
 kernel has checked, as the client's mapping goes, that no such reference exists: the mapping loses all access for
@@ -73,6 +79,9 @@ mapping is never counted as the blob's own. xnu reports one reference less while
 that holds paging also holds a reference of its own for that time, and a device pager's object is never a shadow, so
 the undercount cannot hide a reference that keeps a mapping. `anvgpu-remap-test`'s `hammer` (faults, msync, copies
 and wiring on a kept mapping for 8 s) and `again` (unmap and map again after a vm_remap) cases check this.
+A held-back range belongs to the connection by a connection id that is never reused, so it can only go back to blobs of
+that same connection. Boot-arg `anvgpustrict=1` trusts none of the reference counting: a held-back range is never
+reused until reboot (zero-copy display then runs the region out over time and copies instead).
 
 ## Tests
 
