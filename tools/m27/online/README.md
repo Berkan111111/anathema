@@ -3,7 +3,7 @@
 This experimental **1,536 MiB** UEFI image boots Debian into a text installer. A nominal 2 GB USB
 is sufficient. The target PC needs no installed OS and no second computer during installation.
 The USB contains the installer tools, drivers and compiler. The macOS files come from Apple's
-catalog after license review. The engine fetches the matching KDK from its pinned mirror.
+catalog after license review. The engine fetches the matching kernel kit (KDK) itself.
 
 > [!WARNING]
 > Use a disposable test PC. Flashing the USB destroys its contents. Confirming installation erases
