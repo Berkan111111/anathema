@@ -135,6 +135,26 @@ int main(int argc, char **argv)
 	}
 	for (int i = 0; i < 8 && bigok; i++) anvgpu_resource_destroy(c, big[i]);
 	CHECK(bigok, "eight 64 MiB host blobs made, mapped, touched and destroyed");
+	// a connection's host blobs are capped in all (16 GiB): a single 17 GiB one is refused before the host sees it
+	{
+		struct anvgpu_create_blob b = {ANVGPU_BLOB_MEM_HOST3D, 0, 17ull << 30, 0, 0, 0, 0};
+		struct anvgpu_create_blob_out o;
+		kr = anvgpu_create_blob(c, &b, &o);
+		CHECK(kr == kIOReturnNoResources, "a 17 GiB host blob is over the connection's cap (0x%x)", kr);
+	}
+	// only root, WindowServer's user and the console user may open the user client: not nobody
+	{
+		pid_t p = fork();
+		if (p == 0) {
+			io_connect_t n = 0;
+			if (setgid(4294967294u) || setuid(4294967294u)) _exit(2);
+			_exit(anvgpu_open(&n) == 0 ? 1 : 0);
+		}
+		int st = 0;
+		waitpid(p, &st, 0);
+		CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "a process of user nobody cannot open the user client (exit %d)",
+		      WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+	}
 
 	// fences: empty command streams on ring 0, Venus' CPU timeline (a ring above 0 needs a VkQueue bound to it on the
 	// host, which only a Venus command stream makes; a fence on an unbound ring makes the host drop the context:
