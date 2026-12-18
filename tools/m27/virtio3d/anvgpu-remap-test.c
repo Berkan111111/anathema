@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <setjmp.h>
 #include <pthread.h>
@@ -324,7 +325,15 @@ static void reclaimCase(void)
 		if (!hostBlob(c, BLOB, &h, &m)) anvgpu_resource_destroy(c, h);      // a map lets the kernel look again
 		after = anvgpu_getparam(c, ANVGPU_PARAM_QUARANTINED);
 	}
-	CHECK(after == 0, "reclaim: held-back ranges free again once nothing maps them (%llu -> %llu bytes)", before, after);
+	// boot-arg anvgpustrict=1: nothing held back is ever reused, so it must all still be held back
+	char args[1024] = "";
+	size_t n = sizeof args - 1;
+	int strict = sysctlbyname("kern.bootargs", args, &n, NULL, 0) == 0 && strstr(args, "anvgpustrict=1") != NULL;
+	if (strict)
+		CHECK(before > 0 && after == before, "reclaim (anvgpustrict=1): held-back ranges are never reused (%llu -> %llu bytes)",
+		      before, after);
+	else
+		CHECK(after == 0, "reclaim: held-back ranges free again once nothing maps them (%llu -> %llu bytes)", before, after);
 	IOServiceClose(c);
 }
 
