@@ -82,8 +82,8 @@ Debug builds of `anathema-flash` have test hooks (release builds ignore them): `
 makes the only drive a plain file called `Test drive (file)` (id `testfile`) and needs no elevation, so an app must skip
 the administrator prompt when that variable is set. `ANATHEMA_FLASH_TEST_KEY` makes it accept a test release signed
 with a throwaway key; `anathema-flash test-release --out DIR --version 0.0.1 --mb 8` makes one and prints its key,
-digests and sizes. Run the app with `--base DIR/rel` semantics through `ANATHEMA_FLASH_BASE` / `ANATHEMA_FLASH_VERSION`
-(the app adds `--base` / `--version` to `fetch` when they are set). Every app has an **auto mode**,
+digests and sizes. Point it at that folder with `ANATHEMA_FLASH_BASE=DIR/rel` and `ANATHEMA_FLASH_VERSION=0.0.1` (the debug `fetch`
+reads them itself; the apps pass nothing extra). Every app has an **auto mode**,
 `ANATHEMA_FLASH_AUTORUN=1`, that does the whole flow by itself (first drive, types its name, writes) and exits 0 when it
 reaches Done and 1 otherwise, printing the `next` steps. CI uses it, and the logic behind it (the controller, not the
 widgets) has unit tests that run the real `anathema-flash` against the fake drive.

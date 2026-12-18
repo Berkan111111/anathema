@@ -141,7 +141,15 @@ fn main() {
         "fetch" => {
             let mut out = sink(args.has("json"));
             let cache = args.get("cache").map(PathBuf::from).unwrap_or_else(platform::default_cache);
-            let r = flow::fetch(args.get("version"), args.get("base"), &cache, out.as_mut()).map(|_| ());
+            #[allow(unused_mut)]
+            let (mut version, mut base) = (args.get("version").map(String::from), args.get("base").map(String::from));
+            // debug builds only: the apps pass nothing, the test run sets these
+            #[cfg(debug_assertions)]
+            {
+                version = version.or_else(|| std::env::var("ANATHEMA_FLASH_VERSION").ok().filter(|v| !v.is_empty()));
+                base = base.or_else(|| std::env::var("ANATHEMA_FLASH_BASE").ok().filter(|v| !v.is_empty()));
+            }
+            let r = flow::fetch(version.as_deref(), base.as_deref(), &cache, out.as_mut()).map(|_| ());
             report(out.as_mut(), r)
         }
         "write" => write_cmd(&args),
