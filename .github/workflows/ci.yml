@@ -292,10 +292,13 @@ jobs:
           key=$(python -c 'import sys,json;print(json.loads(sys.argv[1])["test_key"])' "$info")
           want=$(python -c 'import sys,json;print(json.loads(sys.argv[1])["raw_sha256"])' "$info")
           app=$(ls -d out/Anathema-windows-*/ | head -1)
-          ANATHEMA_FLASH_AUTORUN=1 ANATHEMA_FLASH_TEST_KEY="$key" ANATHEMA_FLASH_FAKE_DISK="$RUNNER_TEMP/drive.img" \
+          ANATHEMA_FLASH_AUTORUN=1 ANATHEMA_FLASH_AUTORUN_LOG="$RUNNER_TEMP/app.log" ANATHEMA_FLASH_TEST_KEY="$key" ANATHEMA_FLASH_FAKE_DISK="$RUNNER_TEMP/drive.img" \
             ANATHEMA_FLASH_BASE="$RUNNER_TEMP/rel" ANATHEMA_FLASH_VERSION=0.0.1 \
-            powershell -NoProfile -Command "\$p = Start-Process -FilePath (Resolve-Path '$app/Anathema.exe').Path -Wait -PassThru; exit \$p.ExitCode"
+            powershell -NoProfile -Command "\$p = Start-Process -FilePath (Resolve-Path '$app/Anathema.exe').Path -Wait -PassThru; exit \$p.ExitCode" || echo "app exit code $?"
+          echo "--- app log"; cat "$RUNNER_TEMP/app.log" 2>/dev/null || echo "(no log)"
+          ls -l "$RUNNER_TEMP/drive.img" "$RUNNER_TEMP/rel" || true
           got=$(sha256sum "$RUNNER_TEMP/drive.img" | cut -d' ' -f1)
+          echo "got $got want $want"
           [ "$got" = "$want" ] || { echo "::error::the written file is not the image"; exit 1; }
 
   beta1-logger:
