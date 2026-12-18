@@ -35,6 +35,7 @@ public enum Texts {
     public static let installerReady = "The installer is ready."
     public static let cancel = "Cancel"
     public static let tryAgain = "Try again"
+    public static let driveChoice = "Choose another USB drive"
 
     // MARK: choose a drive
 

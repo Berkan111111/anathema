@@ -228,6 +228,41 @@ jobs:
           cargo build --locked --release -p anathema-flash
           ! strings target/release/anathema-flash | grep -q -e ANATHEMA_FLASH_FAKE_DISK -e ANATHEMA_FLASH_TEST_KEY
 
+  installer-windows:
+    name: Windows app (WinUI 3)
+    needs: flash
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: "8.0.x"
+      - run: cargo build --locked -p anathema-flash
+      - name: Logic tests, with the real helper and a fake drive
+        env:
+          ANATHEMA_FLASH: ${{ github.workspace }}\target\debug\anathema-flash.exe
+        run: dotnet test installers/windows/Tests/Anathema.Tests.csproj -c Release
+      - name: Build the app
+        shell: pwsh
+        run: installers/windows/build.ps1 -Flash "$PWD\target\debug\anathema-flash.exe" -Out "$PWD\out" -Version 0.0.0
+      - name: The app flashes a test image to a file (auto mode)
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="$PWD/target/debug/anathema-flash"
+          info=$("$exe" test-release --out "$RUNNER_TEMP/rel" --version 0.0.1 --mb 8)
+          key=$(python -c 'import sys,json;print(json.loads(sys.argv[1])["test_key"])' "$info")
+          want=$(python -c 'import sys,json;print(json.loads(sys.argv[1])["raw_sha256"])' "$info")
+          app=$(ls -d out/Anathema-windows-*/ | head -1)
+          ANATHEMA_FLASH_AUTORUN=1 ANATHEMA_FLASH_TEST_KEY="$key" ANATHEMA_FLASH_FAKE_DISK="$RUNNER_TEMP/drive.img" \
+            ANATHEMA_FLASH_BASE="$RUNNER_TEMP/rel" ANATHEMA_FLASH_VERSION=0.0.1 \
+            powershell -NoProfile -Command "\$p = Start-Process -FilePath (Resolve-Path '$app/Anathema.exe').Path -Wait -PassThru; exit \$p.ExitCode"
+          got=$(sha256sum "$RUNNER_TEMP/drive.img" | cut -d' ' -f1)
+          [ "$got" = "$want" ] || { echo "::error::the written file is not the image"; exit 1; }
+
   beta1-logger:
     name: Beta1 diagnostic image
     needs: [uefi, test]
