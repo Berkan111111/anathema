@@ -966,6 +966,14 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // another test thread can fork while the script is still open for writing, and then exec fails with
+        // "text file busy": run it once here until it starts, so the real spawn later cannot hit that
+        for _ in 0..200 {
+            match Command::new(&p).arg("probe").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(Duration::from_millis(10)),
+                _ => break,
+            }
+        }
         p
     }
 
