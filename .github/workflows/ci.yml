@@ -218,7 +218,7 @@ jobs:
       - run: cargo build --locked -p anathema-flash
       # the commands the three apps run, then the terminal app's auto mode, flashing a file with a throwaway test key
       - name: Flash a test image to a file (fetch, disks, write, TUI auto mode)
-        run: python3 -I tools/flash/auto-e2e.py target/debug/anathema-flash
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/flash/auto-e2e.py target/debug/anathema-flash
       - name: Terminal app in a pseudo terminal, every screen
         if: runner.os != 'Windows'
         run: python3 -I tools/flash/tui-e2e.py target/debug/anathema-flash
