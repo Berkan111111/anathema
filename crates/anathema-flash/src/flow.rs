@@ -24,8 +24,44 @@ fn system_dest(d: &Disk) -> Box<dyn Dest> {
 
 impl Env<'static> {
     pub fn system() -> Env<'static> {
+        #[cfg(debug_assertions)]
+        if let Some(p) = std::env::var_os("ANATHEMA_FLASH_FAKE_DISK").filter(|v| !v.is_empty()) {
+            return fake_env(PathBuf::from(p));
+        }
         Env { list: &disks::list, release: &disks::release, dest: &system_dest }
     }
+}
+
+/// Debug builds only (the release binary has no such switch): `ANATHEMA_FLASH_FAKE_DISK=/path/file` makes the one
+/// drive of this machine a plain file, so the apps and the TUI can be driven end to end in CI without hardware or
+/// administrator rights. A path that is not a plain file (or does not exist yet) is ignored, so it cannot name a device.
+#[cfg(debug_assertions)]
+fn fake_env(path: PathBuf) -> Env<'static> {
+    fn fake_path() -> Option<PathBuf> {
+        let p = PathBuf::from(std::env::var_os("ANATHEMA_FLASH_FAKE_DISK")?);
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.file_type().is_file() => Some(p),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(p),
+            _ => None,
+        }
+    }
+    fn list() -> Result<Vec<Disk>, String> {
+        let p = fake_path().ok_or("ANATHEMA_FLASH_FAKE_DISK must name a plain file")?;
+        Ok(vec![Disk {
+            id: "testfile".into(),
+            path: p.display().to_string(),
+            model: "Test drive (file)".into(),
+            size: 16_000_000_000,
+            bus: "usb".into(),
+            removable: true,
+            ..Default::default()
+        }])
+    }
+    fn dest(_: &Disk) -> Box<dyn Dest> {
+        Box::new(write::FileDest { path: fake_path().expect("checked by list") })
+    }
+    let _ = path;
+    Env { list: &list, release: &|_| Ok(()), dest: &dest }
 }
 
 /// Emits one `disk` event per drive with `ok` (may be written) and, when not, `reason` (a refusal code) and `why`.

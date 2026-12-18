@@ -31,6 +31,16 @@ pub fn default_cache() -> PathBuf {
     base.join("flash")
 }
 
+/// Does writing need an administrator prompt? Not when this process is one already, and not in a debug build driving a
+/// plain file (`ANATHEMA_FLASH_FAKE_DISK`).
+pub fn needs_elevation() -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("ANATHEMA_FLASH_FAKE_DISK").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    !is_elevated()
+}
+
 /// Is this process root (Unix) or an elevated administrator (Windows)?
 pub fn is_elevated() -> bool {
     #[cfg(unix)]

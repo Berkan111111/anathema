@@ -53,7 +53,7 @@ pub enum Outcome {
 }
 
 pub fn run_elevated(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outcome {
-    if platform::is_elevated() {
+    if !platform::needs_elevation() {
         return run_piped(Command::new(exe).args(args), out);
     }
     #[cfg(target_os = "linux")]

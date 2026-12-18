@@ -25,6 +25,11 @@ impl Sums {
 }
 
 pub fn embedded_key() -> VerifyingKey {
+    // debug builds only: CI signs a test release with a throwaway key
+    #[cfg(debug_assertions)]
+    if let Some(k) = std::env::var("ANATHEMA_FLASH_TEST_KEY").ok().filter(|k| !k.is_empty()) {
+        return parse_key(&k).expect("ANATHEMA_FLASH_TEST_KEY is not a valid key");
+    }
     parse_key(PUBLIC_KEY_B64).expect("the embedded key is valid")
 }
 

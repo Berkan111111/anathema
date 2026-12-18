@@ -84,7 +84,21 @@ pub fn run(version: Option<String>, base: Option<String>, cache: Option<PathBuf>
         want_write: false,
     };
     let mut term = ratatui::init();
+    #[cfg(debug_assertions)]
+    let mut traced = String::new();
     let code = loop {
+        // debug builds only: say which screen is showing, for tools/flash/tui-e2e.py
+        #[cfg(debug_assertions)]
+        if let Some(path) = std::env::var_os("ANATHEMA_FLASH_TUI_TRACE") {
+            let now = screen_name(&app.screen);
+            if now != traced {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    let _ = writeln!(f, "{now}");
+                }
+                traced = now;
+            }
+        }
         if let Err(e) = term.draw(|f| draw(f, &mut app)) {
             ratatui::restore();
             eprintln!("{e}");
@@ -118,6 +132,20 @@ pub fn run(version: Option<String>, base: Option<String>, cache: Option<PathBuf>
         eprintln!("{t}");
     }
     code
+}
+
+#[cfg(debug_assertions)]
+fn screen_name(s: &Screen) -> String {
+    match s {
+        Screen::Welcome => "welcome",
+        Screen::Fetch => "fetch",
+        Screen::Pick => "pick",
+        Screen::Confirm => "confirm",
+        Screen::Write => "write",
+        Screen::Done => "done",
+        Screen::Failed(_) => "failed",
+    }
+    .into()
 }
 
 fn handle(app: &mut App, m: Msg) {
@@ -253,7 +281,7 @@ fn write_now(app: &mut App, term: &mut ratatui::DefaultTerminal) -> Option<i32> 
         }
     };
     #[cfg(unix)]
-    let sudo = !platform::is_elevated();
+    let sudo = platform::needs_elevation();
     #[cfg(not(unix))]
     let sudo = false;
     if sudo {

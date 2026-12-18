@@ -8,6 +8,8 @@
 //! `--json` prints one event per line (apps/shared/CONTRACT.md); without it the same events print as text.
 
 mod tui;
+#[cfg(debug_assertions)]
+mod testrelease;
 
 use anathema_flash::event::{Event, Failure, JsonLines, Sink};
 use anathema_flash::flow::{self, Env, WriteRequest};
@@ -143,6 +145,14 @@ fn main() {
             report(out.as_mut(), r)
         }
         "write" => write_cmd(&args),
+        #[cfg(debug_assertions)]
+        "test-release" => match testrelease::run(&PathBuf::from(args.get("out").unwrap_or("test-release")), args.get("version").unwrap_or("0.0.1"), args.get("mb").and_then(|m| m.parse().ok()).unwrap_or(24)) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
         other => {
             eprintln!("unknown command `{other}`\n{USAGE}");
             2
