@@ -407,3 +407,11 @@ for macOS guests; no source of theirs is in this repository except our patches t
 
 The package carries their licence texts in `/Library/Anathema/Vulkan/LICENSES`; a copy of the package must keep them.
 
+## LLVM and SPIRV-Headers in the Metal layer (tools/m27/metal)
+
+`AnathemaMetal.bundle`'s `libanametal.dylib` links LLVM 23.1.5 statically (its bitcode reader and the passes the
+translator uses; Apache-2.0 WITH LLVM-exception, the same LLVM `build-vulkan.sh` builds) and compiles in
+SPIRV-Headers vulkan-sdk-1.4.335.0 (https://github.com/KhronosGroup/SPIRV-Headers, MIT), which `build-macos.sh`
+fetches at that tag and checks against its SHA-256. The bundle carries both licence texts in
+`Contents/Resources/LICENSES`; a copy of it must keep them. The Metal layer's own code is MIT.
+

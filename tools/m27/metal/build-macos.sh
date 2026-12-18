@@ -7,13 +7,28 @@
 #   SDK            macOS SDK (default ~/m27/sdk/MacOSX.sdk, the full one: tools/m27 fetches it)
 #   LLVM_MACOS     static LLVM 23 for x86_64-apple-macos: the llvm/ folder tools/m27/virtio3d/build-vulkan.sh makes
 #                  (it has the components below)
-#   SPIRV_HEADERS  SPIRV-Headers include dir; VULKAN_HEADERS Vulkan-Headers include dir
+#   SPIRV_HEADERS  SPIRV-Headers include dir (default: SPIRV-Headers vulkan-sdk-1.4.335.0, fetched into $OUT/dl and checked
+#                  against its SHA-256; MIT)
+#   VULKAN_HEADERS Vulkan-Headers include dir (build-vulkan.sh's: <its OUT>/build/hdr/include)
+#   LLVM_LICENSE   LLVM's LICENSE.TXT, shipped in the bundle (default $LLVM_MACOS/LICENSE.TXT, which build-vulkan.sh puts there)
 #   OUT            output folder (default ./out-macos); ONLY=compile stops after compiling (no LLVM needed)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 SDK=${SDK:-$HOME/m27/sdk/MacOSX.sdk}
 OUT=${OUT:-$here/out-macos}
-: "${SPIRV_HEADERS:?}" "${VULKAN_HEADERS:?}"
+: "${VULKAN_HEADERS:?}"
+if [ -z "${SPIRV_HEADERS:-}" ]; then
+	SPV=vulkan-sdk-1.4.335.0 SPV_SHA=1c47ca6342ebe86f57b46b8dbeb266fa655a1ca8e10d07e45370ff2d9c36312e
+	f=$OUT/dl/SPIRV-Headers-$SPV.tar.gz
+	mkdir -p "$OUT/dl"
+	if [ ! -f "$f" ] || [ "$(sha256sum <"$f" | cut -d' ' -f1)" != "$SPV_SHA" ]; then
+		curl -fsSL -o "$f.part" "https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/$SPV.tar.gz" && mv "$f.part" "$f"
+	fi
+	[ "$(sha256sum <"$f" | cut -d' ' -f1)" = "$SPV_SHA" ] || { echo "SPIRV-Headers $SPV: sha256 mismatch" >&2; exit 1; }
+	rm -rf "$OUT/SPIRV-Headers-$SPV" && tar -C "$OUT" -xzf "$f"
+	SPIRV_HEADERS=$OUT/SPIRV-Headers-$SPV/include
+	SPIRV_LICENSE=$OUT/SPIRV-Headers-$SPV/LICENSE
+fi
 mkdir -p "$OUT/obj"
 T="-target x86_64-apple-macos15 -isysroot $SDK"
 CXXF="$T -O2 -g0 -std=c++17 -fexceptions -fvisibility=hidden -Wall -Wno-unused-variable -Wno-unused-function -Wno-protocol \
@@ -45,6 +60,14 @@ LD="ld64.lld -arch x86_64 -platform_version macos 15.0 27.2 -syslibroot $SDK -ad
 B=$OUT/AnathemaMetal.bundle/Contents
 rm -rf "$OUT/AnathemaMetal.bundle" && mkdir -p "$B/MacOS" "$B/Frameworks"
 cp "$here/runtime/Info.plist" "$B/"
+# what the bundle carries of others (THIRD_PARTY.md): LLVM is linked into libanametal.dylib, SPIRV-Headers compiled in
+mkdir -p "$B/Resources/LICENSES"
+LLVM_LICENSE=${LLVM_LICENSE:-$LLVM_MACOS/LICENSE.TXT}
+[ -f "$LLVM_LICENSE" ] || { echo "no LLVM licence at $LLVM_LICENSE (LLVM_LICENSE=..., or a build-vulkan.sh LLVM)" >&2; exit 1; }
+cp "$LLVM_LICENSE" "$B/Resources/LICENSES/LLVM-LICENSE.TXT"
+SPIRV_LICENSE=${SPIRV_LICENSE:-$SPIRV_HEADERS/../LICENSE}
+[ -f "$SPIRV_LICENSE" ] || { echo "no SPIRV-Headers licence at $SPIRV_LICENSE (SPIRV_LICENSE=...)" >&2; exit 1; }
+cp "$SPIRV_LICENSE" "$B/Resources/LICENSES/SPIRV-Headers-LICENSE"
 $LD -bundle -o "$B/MacOS/AnathemaMetal" "$OUT/obj/gate.o" -framework Foundation -framework Metal -framework IOKit -lobjc -lSystem
 LLVMLIBS=$("$LLVM_MACOS/bin/llvm-config" --link-static --libs bitreader core passes transformutils scalaropts ipo analysis support)
 LLVMSYS=$("$LLVM_MACOS/bin/llvm-config" --link-static --system-libs | sed 's/-lz//; s/-lzstd//; s/-lxml2//')
