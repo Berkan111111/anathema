@@ -6,7 +6,7 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-17.
+Updated 2026-12-18.
 
 Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 26C62 on 2026-12-15 (loader, kernel and desktop). The Dell, HP and Ryzen columns were last booted on the 27.3 release candidate (26C5056a) and have not been re-run on 26C62. ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
 
@@ -39,6 +39,11 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 ## Log
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
+
+### 2026-12-18
+
+- [Ryzen 5 5500 / A520MHP](docs/hardware.md#tested-machines) with a GTX 1650 (TU116), native, 26C5056a, 12 threads: NVClean, our own clean-room MIT driver, lit the card at its native 1920x1080, 143.981 Hz over DisplayPort, and macOS reached the desktop. **One boot** of build `8487728b4d03`, on branch [`agent/nvclean`](https://github.com/summythq/anathema/tree/agent/nvclean/tools/m27/kext/NVClean) (`4033433b`), not merged. Its record says `result ok`, `stage display up`, lit 15.0 s after the driver loaded. Tester photos show the desktop and Displays with "Odyssey G30B", "1080p (Default)". Display only: WindowServer still draws in software. Repeat boots, other cards, HDMI, 26C62 and the failure paths on real hardware are untested. Turing cards only for now. It relaxes no security check. [Handoff](https://github.com/summythq/anathema/blob/agent/nvclean/tools/m27/kext/NVClean/HANDOFF.md)
+- NVClean root causes on that card, each found from a failed native boot: BAR3 on PCI configuration space without the platform kext of #165; the console drawing into BAR1 while NVIDIA's resource manager switched it to virtual mode (reads gave `0xbad0acXX`); a skipped `rm_init_dynamic_power_management`, which leaves a null mutex; and a null `compressible` pointer in the surface request, which NVIDIA's code writes through. The last two looked like hardware resets, because a panic draws nothing during the start.
 
 ### 2026-12-17
 
