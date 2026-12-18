@@ -5,7 +5,7 @@ use gtk::cairo;
 use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;

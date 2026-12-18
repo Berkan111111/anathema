@@ -982,9 +982,13 @@ mod tests {
 
     /// Reads messages until `until` holds.
     fn pump(f: &mut Flow, rx: &async_channel::Receiver<Msg>, until: impl Fn(&Flow) -> bool) {
+        let end = Instant::now() + Duration::from_secs(120);
         while !until(f) {
-            let m = rx.recv_blocking().expect("the helper never answered");
-            f.on_msg(m);
+            match rx.try_recv() {
+                Ok(m) => f.on_msg(m),
+                Err(_) if Instant::now() > end => panic!("the helper never answered (stage {:?}, fetch {:?}, write {:?})", f.stage, f.fetch_run, f.write_run),
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
         }
     }
 

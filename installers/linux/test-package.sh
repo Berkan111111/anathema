@@ -18,7 +18,8 @@ for gone in anathema-core assets BUILD-INFO.txt; do
     [[ ! -e $out/$gone ]] || { echo "the package still has $gone" >&2; exit 1; }
 done
 tarball=$(dirname "$out")/Anathema-linux-$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/Cargo.toml" | head -n 1).tar.gz
-tar -tzf "$tarball" | grep -q '/anathema-flash$' || { echo "the tarball lacks the helper" >&2; exit 1; }
+listing=$(tar -tzf "$tarball")
+grep -q '/anathema-flash$' <<< "$listing" || { echo "the tarball lacks the helper" >&2; exit 1; }
 # and the licence check does fail on a bare tarball
 mkdir "$tmp/bare" && echo x > "$tmp/bare/x"
 tar -czf "$tmp/bare.tar.gz" -C "$tmp" bare

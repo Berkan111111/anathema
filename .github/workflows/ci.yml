@@ -42,12 +42,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
-      - name: AnathemaKit and the installer
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - run: cargo build --locked -p anathema-flash
+      - name: AnathemaKit and the installer, with the real helper and a fake drive
         working-directory: installers/macos
+        env:
+          ANATHEMA_FLASH: ${{ github.workspace }}/target/debug/anathema-flash
         run: swift test
-      - name: The packaged installer carries its licences
+      - name: The packaged app carries its licences and flashes a test image to a file
         working-directory: installers/macos
-        run: ./make-app.sh
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/app" ./make-app.sh --flash "$GITHUB_WORKSPACE/target/debug/anathema-flash"
+          info=$("$GITHUB_WORKSPACE/target/debug/anathema-flash" test-release --out "$RUNNER_TEMP/rel" --version 0.0.1 --mb 8)
+          key=$(python3 -c 'import sys,json;print(json.loads(sys.argv[1])["test_key"])' "$info")
+          want=$(python3 -c 'import sys,json;print(json.loads(sys.argv[1])["raw_sha256"])' "$info")
+          ANATHEMA_FLASH_AUTORUN=1 ANATHEMA_FLASH_TEST_KEY="$key" ANATHEMA_FLASH_FAKE_DISK="$RUNNER_TEMP/drive.img" \
+            ANATHEMA_FLASH_BASE="$RUNNER_TEMP/rel" ANATHEMA_FLASH_VERSION=0.0.1 "$RUNNER_TEMP/app/Anathema.app/Contents/MacOS/Anathema"
+          [ "$(shasum -a 256 "$RUNNER_TEMP/drive.img" | cut -d' ' -f1)" = "$want" ]
       - name: Anathema.app
         working-directory: apps/companion
         run: swift test
@@ -66,8 +80,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: installers/linux
-      - run: cargo test --locked --manifest-path installers/linux/Cargo.toml
+      - run: cargo build --locked -p anathema-flash
+      - name: Controller tests, with the real helper and a fake drive
+        env:
+          ANATHEMA_FLASH: ${{ github.workspace }}/target/debug/anathema-flash
+        run: cargo test --locked --manifest-path installers/linux/Cargo.toml
       - run: cargo build --locked --manifest-path installers/linux/Cargo.toml
+      - name: The app flashes a test image to a file (auto mode, no display)
+        run: |
+          set -euo pipefail
+          info=$(target/debug/anathema-flash test-release --out "$RUNNER_TEMP/rel" --version 0.0.1 --mb 8)
+          key=$(python3 -c 'import sys,json;print(json.loads(sys.argv[1])["test_key"])' "$info")
+          want=$(python3 -c 'import sys,json;print(json.loads(sys.argv[1])["raw_sha256"])' "$info")
+          cp target/debug/anathema-flash installers/linux/target/debug/
+          ANATHEMA_FLASH_AUTORUN=1 ANATHEMA_FLASH_TEST_KEY="$key" ANATHEMA_FLASH_FAKE_DISK="$RUNNER_TEMP/drive.img" \
+            ANATHEMA_FLASH_BASE="$RUNNER_TEMP/rel" ANATHEMA_FLASH_VERSION=0.0.1 installers/linux/target/debug/anathema-installer
+          [ "$(sha256sum "$RUNNER_TEMP/drive.img" | cut -d' ' -f1)" = "$want" ]
       - name: The packaged tarball carries its licences
         run: installers/linux/test-package.sh
 
