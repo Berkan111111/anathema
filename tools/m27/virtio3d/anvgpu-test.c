@@ -199,10 +199,11 @@ static void shareTests(void)
 	anvgpu_sync_signal(b, &to20, 1);
 	pthread_join(t, NULL);
 	CHECK(w.kr == 0 && w.ms < 1000, "share: a wait on one connection ends by a signal on another (0x%x, %.1f ms)", w.kr, w.ms);
-	// another user (nobody) imports with the token: the token is the right
+	// another user (WindowServer's, _windowserver: one that may open the user client) imports with the token: the
+	// token is the right
 	pid_t pid = fork();
 	if (!pid) {
-		if (setgid(-2) || setuid(-2)) _exit(3);
+		if (setgid(88) || setuid(88)) _exit(3);
 		io_connect_t e = 0;
 		uint32_t se = 0;
 		struct anvgpu_sync_point to30 = {.value = 30};
@@ -214,7 +215,7 @@ static void shareTests(void)
 	int st = 0;
 	waitpid(pid, &st, 0);
 	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0 && anvgpu_sync_query(a, &sa, &v, 1) == 0 && v == 30,
-	      "share: a process of another user (nobody) imports and signals it (exit %d, value %llu)",
+	      "share: a process of another user (_windowserver) imports and signals it (exit %d, value %llu)",
 	      WIFEXITED(st) ? WEXITSTATUS(st) : -1, v);
 	// lifetime: the creator goes; the sync lives on while anyone holds it, and the token with it
 	IOServiceClose(a);
@@ -315,6 +316,26 @@ int main(int argc, char **argv)
 	}
 	for (int i = 0; i < 8 && bigok; i++) anvgpu_resource_destroy(c, big[i]);
 	CHECK(bigok, "eight 64 MiB host blobs made, mapped, touched and destroyed");
+	// a connection's host blobs are capped in all (16 GiB): a single 17 GiB one is refused before the host sees it
+	{
+		struct anvgpu_create_blob b = {ANVGPU_BLOB_MEM_HOST3D, 0, 17ull << 30, 0, 0, 0, 0};
+		struct anvgpu_create_blob_out o;
+		kr = anvgpu_create_blob(c, &b, &o);
+		CHECK(kr == kIOReturnNoResources, "a 17 GiB host blob is over the connection's cap (0x%x)", kr);
+	}
+	// only root, WindowServer's user and the console user may open the user client: not nobody
+	{
+		pid_t p = fork();
+		if (p == 0) {
+			io_connect_t n = 0;
+			if (setgid(4294967294u) || setuid(4294967294u)) _exit(2);
+			_exit(anvgpu_open(&n) == 0 ? 1 : 0);
+		}
+		int st = 0;
+		waitpid(p, &st, 0);
+		CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "a process of user nobody cannot open the user client (exit %d)",
+		      WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+	}
 
 	// fences: empty command streams on ring 0, Venus' CPU timeline (a ring above 0 needs a VkQueue bound to it on the
 	// host, which only a Venus command stream makes; a fence on an unbound ring makes the host drop the context:
