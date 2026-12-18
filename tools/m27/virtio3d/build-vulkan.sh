@@ -287,7 +287,10 @@ cp -R "$S/mesa-$MESA/licenses" "$L/mesa-licenses"
 cp "$S/Vulkan-Loader-$VK/LICENSE.txt" "$L/Vulkan-Loader-LICENSE.txt"
 cp "$S/Vulkan-Tools-$VK/LICENSE.txt" "$L/Vulkan-Tools-LICENSE.txt"
 cp "$S/Vulkan-Headers-$VK/LICENSE.md" "$L/Vulkan-Headers-LICENSE.md"
-want lavapipe && tar -xOJf "$OUT/dl/llvm-project-$LLVM.src.tar.xz" "llvm-project-$LLVM.src/llvm/LICENSE.TXT" >"$L/LLVM-LICENSE.TXT"
+if want lavapipe; then
+	tar -xOJf "$OUT/dl/llvm-project-$LLVM.src.tar.xz" "llvm-project-$LLVM.src/llvm/LICENSE.TXT" >"$L/LLVM-LICENSE.TXT"
+	cp "$L/LLVM-LICENSE.TXT" "$OUT/llvm/LICENSE.TXT"   # for builds that link this LLVM too (tools/m27/metal)
+fi
 # owners and modes as installed: root:wheel, 755 directories and programs, 644 data (unpacked as root, tar keeps them)
 tar -C "$P" --owner=0 --group=0 --numeric-owner -czf "$OUT/anathema-vulkan-macos-x86_64.tar.gz" .
 log "done: $OUT/anathema-vulkan-macos-x86_64.tar.gz (unpack at / in the guest as root)"
