@@ -563,6 +563,17 @@ static std::map<std::tuple<uint32_t, uint32_t, int, uint32_t, NSUInteger, NSUInt
 
 // ---- IOSurface contents (R4.11.3) ----
 - (BOOL)hasSurface { return _img->surface != nullptr || _linearBuf != nil; }
+// The texture's backing data was changed by the CPU behind Metal's back (a client drew into the IOSurface, then said
+// so): what the GPU holds is stale, so the next command buffer that uses the texture uploads the surface again,
+// whatever its seed says. Textures without a surface keep their contents on the GPU only (replaceRegion writes there
+// at once), and a texture over a buffer is copied from it at every use, so for them there is nothing to do.
+- (void)didModifyData
+{
+	if (!_img || !_img->surface) return;
+	std::lock_guard<std::mutex> g(_img->surfaceLock);
+	_img->lastSeed = UINT32_MAX;
+	if (gTraceRes) anaTraceRes("didModifyData %s", anaTexDesc(self));
+}
 - (void)setLinearBuffer:(AnaBuffer *)b offset:(NSUInteger)off bytesPerRow:(NSUInteger)bpr
 {
 	_linearBuf = b;
