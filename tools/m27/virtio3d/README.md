@@ -3,7 +3,8 @@
 A macOS 27 guest on QEMU's `virtio-vga-gl` / `virtio-gpu-gl-pci` with `venus=on` can use the host's GPU: AnathemaFB's
 virtio-gpu backend speaks the device's 3D commands and offers them to user space through the `AnathemaVirtGPU` user
 client, which gives a guest driver what Linux's virtgpu DRM interface gives Mesa. This folder has the tests for that
-user client. Nothing here changes std VGA, Intel or any machine without a virtio-gpu device.
+user client. Nothing here changes std VGA, Intel or any machine without a virtio-gpu device, and the 3D side is off
+unless the boot-arg `anvgpu3d=1` turns it on.
 
 | Part | Where | Licence |
 |---|---|---|
@@ -19,11 +20,12 @@ The step-1 QEMU: QEMU with `--enable-virglrenderer --enable-opengl`, virglrender
     -object memory-backend-memfd,id=mem,size=...,share=on -machine q35,memory-backend=mem
     -device virtio-vga-gl,blob=true,venus=on,hostmem=4G -display egl-headless,rendernode=/dev/dri/renderD128
 
-and `VK_DRIVER_FILES` in QEMU's environment to pick the host GPU. The stick needs AnathemaFB (`M27_FB=1`, `anfb=1`).
+and `VK_DRIVER_FILES` in QEMU's environment to pick the host GPU. The stick needs AnathemaFB with `anfb=1 anvgpu3d=1` (`M27_VULKAN=venus`).
 
 ## Kernel
 
-AnathemaFB negotiates VIRGL and CONTEXT_INIT where offered (boot-arg `anfb` bit 32 turns 3D off), reads the
+With boot-arg `anvgpu3d=1` (off by default: the device is then driven as a display only), AnathemaFB negotiates
+VIRGL and CONTEXT_INIT where offered, reads the
 capsets, finds the host-visible region (shared memory capability, id 1) and publishes `AnathemaVirtGPU` under output
 0's framebuffer. One connection to it is what a DRM file is on Linux: one context (capset and up to 64 rings),
 its own blob handles and sync objects, all torn down when it closes or its task dies.
