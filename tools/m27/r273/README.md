@@ -42,9 +42,10 @@ Five layers kept the 27.3 menu bar blank or partial. All are in the pipeline and
 
 If the right side of the bar is empty again, `sample` ControlCenter and look for a synchronous XPC wait.
 
-fix273sb (`guest/apply.sh` and `m27_apply.rs`): with FuseBoard/enable_skybridge on (27.3's default), WindowServer asks
-runningboardd synchronously on its main thread for every new client. On a Lenovo 83JN runningboardd took up to 6.8 s
-and the pointer and the Apple menu froze for that long. A FeatureFlags override turns it off.
+fix273sb (`guest/apply.sh`, `m27_apply.rs` and `anathema-rootapply`): with FuseBoard/enable_skybridge on (27.3's
+default), WindowServer asks runningboardd synchronously on its main thread for every new client. On a Lenovo 83JN
+runningboardd took up to 6.8 s and the pointer and the Apple menu froze for that long. A FeatureFlags override turns
+it off.
 
 ## Crash-looping daemons and Finder windows (2026-12-10)
 
