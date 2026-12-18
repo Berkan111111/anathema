@@ -10,7 +10,10 @@ let package = Package(
         .library(name: "AnathemaUI", targets: ["AnathemaUI"]),
     ],
     targets: [
-        .target(name: "AnathemaKit"),
+        .target(
+            name: "AnathemaKit",
+            resources: [.copy("Resources/compat.json"), .copy("Resources/limits.json")]
+        ),
         .target(
             name: "AnathemaUI",
             dependencies: ["AnathemaKit"],
