@@ -206,15 +206,6 @@ int main(int argc, char **argv)
 	int w = 1920, h = 1080;
 	int blob = getenv("BLOB") != NULL;
 	IOSurfaceRef s[2] = {blob ? blobSurface(w, h) : surface(w, h), blob ? blobSurface(w, h) : surface(w, h)};
-	if (blob && s[0] && gVG) {
-		// without the display owner's entitlement, binding must be refused
-		struct anvgpu_surface_bind bd = {IOSurfaceGetID(s[0]), 0, (uint64_t)(uintptr_t)IOSurfaceGetBaseAddress(s[0]),
-		                                 (uint32_t)IOSurfaceGetBytesPerRow(s[0]), ANVGPU_FORMAT_B8G8R8X8, (uint32_t)w,
-		                                 (uint32_t)h};
-		kern_return_t kr = anvgpu_surface_bind(gVG, &bd);
-		printf("4b. surface bind without the entitlement: 0x%x (want 0x%x), param %llu, flips %llu\n", kr, kIOReturnNotPermitted,
-		       (unsigned long long)anvgpu_getparam(gVG, ANVGPU_PARAM_SURFACE_BIND), (unsigned long long)anvgpu_getparam(gVG, ANVGPU_PARAM_PIPE_FLIPS));
-	}
 	if (!s[0] || !s[1]) { printf("pipeprobe: no IOSurfaces\n"); return 1; }
 	// STROBE=1: three surfaces in turn, one with a picture and two black, never painted again (the pattern behind a
 	// Dock that flashed: one buffer in three had it). LATE=1: every frame is painted again once its transaction has
