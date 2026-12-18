@@ -300,3 +300,65 @@ fn the_cli_refuses_a_system_disk_by_name() {
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stdout).contains("system-disk"), "{}", String::from_utf8_lossy(&o.stdout));
 }
+
+/// a zstd frame made of raw and RLE blocks: valid zstd, no compressor needed
+fn zstd_frame(data: &[u8]) -> Vec<u8> {
+    let mut f = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x38];
+    let blocks: Vec<&[u8]> = data.chunks(100_000).collect();
+    for (i, b) in blocks.iter().enumerate() {
+        let last = (i + 1 == blocks.len()) as u32;
+        let rle = b.iter().all(|x| *x == b[0]);
+        let header = last | ((rle as u32) << 1) | ((b.len() as u32) << 3);
+        f.extend_from_slice(&header.to_le_bytes()[..3]);
+        if rle {
+            f.push(b[0]);
+        } else {
+            f.extend_from_slice(b);
+        }
+    }
+    f
+}
+
+#[test]
+fn a_zstd_image_is_unpacked_while_it_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut raw: Vec<u8> = (0..450_000u32).map(|i| (i.wrapping_mul(2654435761) >> 11) as u8).collect();
+    raw.extend(std::iter::repeat_n(0u8, 300_000)); // a run, so RLE blocks occur
+    let z = zstd_frame(&raw);
+    let img = dir.path().join("a.img.zst");
+    fs::write(&img, &z).unwrap();
+    let want = hex(&Sha256::digest(&z));
+    let to = dir.path().join("drive.bin");
+    write::write_verified(&img, &want, &FileDest { path: to.clone() }, &mut Collect::default()).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), raw);
+    // the digest of the unpacked bytes is not the one signed: refused
+    let f = write::write_verified(&img, &hex(&Sha256::digest(&raw)), &FileDest { path: dir.path().join("x.bin") }, &mut Collect::default()).unwrap_err();
+    assert_eq!(f.code, "image-hash");
+    // a damaged file is not valid zstd, and nothing is written
+    let mut bad = z.clone();
+    bad.truncate(z.len() - 50_000);
+    let badp = dir.path().join("b.img.zst");
+    fs::write(&badp, &bad).unwrap();
+    let nowhere = dir.path().join("nowhere.bin");
+    assert!(write::write_verified(&badp, &hex(&Sha256::digest(&bad)), &FileDest { path: nowhere.clone() }, &mut Collect::default()).is_err());
+    assert!(!nowhere.exists());
+}
+
+#[test]
+fn an_image_from_the_zstd_tool_is_unpacked() {
+    // real compressed blocks, when the tool is on this machine (CI has it)
+    let Ok(_) = std::process::Command::new("zstd").arg("--version").output() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let mut raw = Vec::new();
+    for i in 0..3_000_000u32 {
+        raw.push(if i % 7 == 0 { (i >> 8) as u8 } else { b'a' + (i % 13) as u8 });
+    }
+    fs::write(dir.path().join("a.img"), &raw).unwrap();
+    assert!(std::process::Command::new("zstd").args(["-q", "-3", "-f"]).arg(dir.path().join("a.img")).status().unwrap().success());
+    let img = dir.path().join("a.img.zst");
+    let z = fs::read(&img).unwrap();
+    assert!(z.len() < raw.len() / 2, "the test data should compress");
+    let to = dir.path().join("out.bin");
+    write::write_verified(&img, &hex(&Sha256::digest(&z)), &FileDest { path: to.clone() }, &mut Collect::default()).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), raw);
+}

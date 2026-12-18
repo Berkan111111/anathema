@@ -133,34 +133,111 @@ fn hash_prefix(r: &mut dyn Read, want: u64, mut on_bytes: impl FnMut(u64)) -> io
     Ok(hex(&h.finalize()))
 }
 
-/// Writes `image` to `dest` and verifies it from the drive. `want_sha` is the digest the image must have.
+/// A reader that hashes and counts what passes through it.
+struct Tee<R> {
+    inner: R,
+    h: Sha256,
+    n: u64,
+}
+
+impl<R: Read> Read for Tee<R> {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let k = self.inner.read(b)?;
+        self.h.update(&b[..k]);
+        self.n += k as u64;
+        Ok(k)
+    }
+}
+
+pub fn is_zstd(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "zst")
+}
+
+/// The image as it goes on the drive: the file itself, or its zstd stream unpacked.
+pub fn open_image(path: &Path) -> io::Result<Box<dyn Read>> {
+    let f = File::open(path)?;
+    if is_zstd(path) {
+        let d = ruzstd::StreamingDecoder::new(io::BufReader::with_capacity(1 << 20, f)).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the image is not valid zstd: {e}")))?;
+        Ok(Box::new(d))
+    } else {
+        Ok(Box::new(f))
+    }
+}
+
+/// What a pass over the image file found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scan {
+    /// SHA-256 of the file (what the signed sums list)
+    pub file_sha: String,
+    /// length and SHA-256 of what goes on the drive (the same, for a raw image)
+    pub raw_len: u64,
+    pub raw_sha: String,
+}
+
+/// Reads the whole file once: hashes it, and when it is zstd also unpacks it to learn the length and hash of the
+/// image inside. Nothing is written anywhere.
+pub fn scan(image: &Path, mut on_progress: impl FnMut(u64, u64)) -> io::Result<Scan> {
+    let file_len = image.metadata()?.len();
+    let mut tee = Tee { inner: io::BufReader::with_capacity(1 << 20, File::open(image)?), h: Sha256::new(), n: 0 };
+    let (raw_len, raw_sha) = if is_zstd(image) {
+        let mut d = ruzstd::StreamingDecoder::new(&mut tee).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the image is not valid zstd: {e}")))?;
+        let (mut h, mut n, mut buf) = (Sha256::new(), 0u64, vec![0u8; CHUNK]);
+        let mut t = Throttle::new();
+        loop {
+            let k = d.read(&mut buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("unpacking the image: {e}")))?;
+            if k == 0 {
+                break;
+            }
+            h.update(&buf[..k]);
+            n += k as u64;
+            if t.due() {
+                on_progress(d.get_ref().n, file_len);
+            }
+        }
+        drop(d);
+        // whatever follows the frame still belongs to the file
+        io::copy(&mut tee, &mut io::sink())?;
+        (n, hex(&h.finalize()))
+    } else {
+        let mut t = Throttle::new();
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let k = tee.read(&mut buf)?;
+            if k == 0 {
+                break;
+            }
+            if t.due() {
+                on_progress(tee.n, file_len);
+            }
+        }
+        (tee.n, String::new())
+    };
+    let file_sha = hex(&tee.h.finalize());
+    let raw_sha = if raw_sha.is_empty() { file_sha.clone() } else { raw_sha };
+    on_progress(file_len, file_len);
+    Ok(Scan { file_sha, raw_len, raw_sha })
+}
+
+/// Writes `image` (raw, or `.zst`) to `dest` and verifies it from the drive. `want_sha` is the SHA-256 of the image
+/// file, the digest the signed sums list.
 pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut dyn Sink) -> Result<(), Failure> {
-    let len = image.metadata().map_err(|e| io_failure("reading the image", e))?.len();
+    // 1. the file is the one that was signed, and what is in it, before the drive is touched
+    out.emit(Event::Step { id: "verify-image", title: "Checking the image".into() });
+    let sc = {
+        let out2 = &mut *out;
+        scan(image, |done, total| out2.emit(Event::Progress { done, total, unit: "bytes" })).map_err(|e| io_failure("reading the image", e))?
+    };
+    if sc.file_sha != want_sha.to_ascii_lowercase() {
+        return Err(Failure::new("image-hash", "The image does not match its checksum. Nothing was written.", "Download it again."));
+    }
+    let (len, have) = (sc.raw_len, sc.raw_sha);
     if len == 0 {
         return Err(Failure::new("image", "The image is empty.", "Download it again."));
     }
 
-    // 1. the image is the one that was signed, before the drive is touched
-    out.emit(Event::Step { id: "verify-image", title: "Checking the image".into() });
-    let mut done = 0;
-    let mut t = Throttle::new();
-    let have = {
-        let mut f = File::open(image).map_err(|e| io_failure("opening the image", e))?;
-        hash_prefix(&mut f, len, |n| {
-            done += n;
-            if t.due() {
-                out.emit(Event::Progress { done, total: len, unit: "bytes" });
-            }
-        })
-        .map_err(|e| io_failure("reading the image", e))?
-    };
-    if have != want_sha.to_ascii_lowercase() {
-        return Err(Failure::new("image-hash", "The image does not match its checksum. Nothing was written.", "Download it again."));
-    }
-
     // 2. write
     out.emit(Event::Step { id: "write", title: format!("Writing to {}", dest.name()) });
-    let mut src = File::open(image).map_err(|e| io_failure("opening the image", e))?;
+    let mut src = open_image(image).map_err(|e| io_failure("opening the image", e))?;
     let padded = if dest.is_device() { len.div_ceil(SECTOR as u64) * SECTOR as u64 } else { len };
     let mut w = dest.open_write(padded).map_err(|e| io_failure(&format!("opening {}", dest.name()), e))?;
     let mut h = Sha256::new();

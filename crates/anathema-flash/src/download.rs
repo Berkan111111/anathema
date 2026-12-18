@@ -16,8 +16,9 @@ use std::time::Duration;
 pub const RELEASES_API: &str = "https://api.github.com/repos/summythq/anathema/releases?per_page=30";
 pub const TAG_PREFIX: &str = "installer-v";
 
+/// The raw GPT/ESP image, zstd compressed; `write` unpacks it on the fly.
 pub fn image_name(version: &str) -> String {
-    format!("anathema-online-installer-{version}-x86_64.img")
+    format!("anathema-online-installer-{version}-x86_64.img.zst")
 }
 
 pub fn release_base(version: &str) -> String {
@@ -271,7 +272,7 @@ mod tests {
 
     #[test]
     fn asset_names() {
-        assert_eq!(image_name("0.1.0"), "anathema-online-installer-0.1.0-x86_64.img");
+        assert_eq!(image_name("0.1.0"), "anathema-online-installer-0.1.0-x86_64.img.zst");
         assert!(release_base("0.1.0").ends_with("/installer-v0.1.0/"));
     }
 
