@@ -10,6 +10,8 @@ import shutil
 import subprocess as sp
 import sys
 import tempfile
+import threading
+import time
 import warnings
 
 HERE = Path(__file__).resolve().parent
@@ -18,10 +20,17 @@ CORE = HERE / "anathema-core"
 GIB = 1 << 30
 MIB = 1 << 20
 ESP = 200 * MIB
-ROOT = 64 * GIB
-MIN_DISK = ROOT + 156 * GIB
+# The system container is as large as the disk allows, between these. The build (download, extracted
+# installer, translated programs, the image itself) lives in an encrypted partition behind it, which
+# is deleted at the end; that space stays unallocated.
+ROOT_MIN = 64 * GIB
+ROOT_MAX = 512 * GIB
+SCRATCH = 100 * GIB
+MIN_DISK = ESP + ROOT_MIN + SCRATCH + 8 * GIB
 WORK = Path("/run/anathema")
 MAPPER = "/dev/mapper/ana-build"
+CLANG = "/usr/bin/clang-19"
+LOG = Path("/run/anathema-install.log")
 
 
 def require(ok, message):
@@ -38,7 +47,7 @@ def output(*cmd):
 
 
 def check_assets():
-    for tool in ("clang-19", "nmcli", "sgdisk", "mkfs.fat", "mcopy", "mkfs.ext4",
+    for tool in ("clang-19", "nmcli", "nmtui", "sgdisk", "mkfs.fat", "mcopy", "mkfs.ext4",
                  "cryptsetup", "wipefs", "lsblk", "udevadm", "less", "curl"):
         require(shutil.which(tool), f"Missing {tool}")
     for tool in (CORE, ASSETS / "m27aot"):
@@ -46,13 +55,35 @@ def check_assets():
     for name in ("BOOTX64.EFI", "AnathemaACPIPlatform.kext/Contents/MacOS/AnathemaACPIPlatform",
                  "AnathemaAccel.kext/Contents/MacOS/AnathemaAccel"):
         require((ASSETS / name).stat().st_size, f"Missing {name}")
-    rt = ASSETS / "rt"
-    lines = (rt / "rt.manifest").read_text().splitlines()
-    require(lines[:3] == ["format 1", "built macos-sdk",
-                         "commit 8b13168b541ddfb2ff9c352060b411e0fc1ab288"], "Unexpected runtime")
-    for name in ("aot_rt.c.o", "aot_abi.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "rt.stamp"):
-        digest = hashlib.sha256((rt / name).read_bytes()).hexdigest()
-        require(f"sha256 {digest} {name}" in lines, f"Bad runtime file {name}")
+    require((ASSETS / "rt" / "rt.manifest").is_file(), "Missing the runtime manifest")
+
+
+T0 = time.monotonic()
+PEAK = {"used_mib": 0}
+
+
+def note(text):
+    """One line on the console and in the install log, with the time since the installer started."""
+    line = f"[{time.monotonic() - T0:7.1f}s] {text}"
+    print(line, flush=True)
+    try:
+        with LOG.open("a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def watch_memory():
+    """Remember the most RAM in use (MemTotal - MemAvailable) while the installer runs."""
+    def loop():
+        while True:
+            try:
+                m = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}
+                PEAK["used_mib"] = max(PEAK["used_mib"], (m["MemTotal"] - m["MemAvailable"]) // 1024)
+            except (OSError, ValueError, KeyError):
+                pass
+            time.sleep(2)
+    threading.Thread(target=loop, daemon=True).start()
 
 
 def engine(*args, password=None, preview=False):
@@ -77,7 +108,7 @@ def engine(*args, password=None, preview=False):
             elif kind == "progress":
                 print(f"\r{event['done']:,} / {event['total']:,} {event['unit']}   ", end="", flush=True)
             elif kind == "step":
-                print("\n" + event["title"])
+                note(event["title"])
             elif kind in ("error", "warn") and not (preview and event.get("code") == "license"):
                 print("\n", event["text"], event.get("hint", ""))
         code = p.wait()
@@ -135,37 +166,55 @@ def partition(path, n):
     return path + ("p" if path[-1].isdigit() else "") + str(n)
 
 
+def root_size(d):
+    free = d["size"] - ESP - SCRATCH - 4 * MIB
+    return min(ROOT_MAX, free // GIB * GIB)
+
+
 def prepare(d, seq):
     require(d in disks() and eligible(d), "Drive changed, cancelled")
     path = blank(d)
     confirm_drive(d, seq)
+    root = root_size(d)
     # Reserve the final partitions before building. Keep them unbootable until verification.
     run("sgdisk", "-o", "-n", "1:2048:+200M", "-t", "1:8300",
-        "-n", "2:0:+64G", "-t", "2:8300", "-n", "3:0:0", "-t", "3:8309", path)
+        "-n", f"2:0:+{root // GIB}G", "-t", "2:8300", "-n", "3:0:0", "-t", "3:8309", path)
     run("udevadm", "settle")
     parts = [partition(path, i) for i in (1, 2, 3)]
-    for dev, expected in zip(parts, (ESP, ROOT, None)):
+    for dev, expected in zip(parts, (ESP, root, None)):
         require(output("lsblk", "-ndo", "PKNAME", dev) == d["name"], "Unexpected partition parent")
         length = int(output("blockdev", "--getsize64", dev))
-        require(length == expected if expected else length >= 150 * GIB, "Unexpected partition size")
-    return parts
+        require(length == expected if expected else length >= SCRATCH - 4 * GIB, "Unexpected partition size")
+    return parts, root
 
 
-def copy_verified(image, device, size):
+def copy_verified(image, device, size, used=None):
+    """Write `image` to `device` and read it back. With `used`, only that many leading bytes: the engine
+    writes the volume front to back, so the rest of the container is free space and is left as it is."""
     require(image.stat().st_size == size, "Unexpected image size")
     require(int(output("blockdev", "--getsize64", device)) == size, "Partition size changed")
+    used = size if used is None else used
+    require(0 < used <= size, "Unexpected used size")
     with image.open("rb") as src, open(device, "r+b", buffering=0) as dst:
         want = hashlib.sha256()
-        while data := src.read(4 * MIB):
+        left = used
+        while left and (data := src.read(min(4 * MIB, left))):
+            left -= len(data)
             want.update(data)
             require(dst.write(data) == len(data), "Short write")
+        require(not left, "Short image")
         os.fsync(dst.fileno())
     run("blockdev", "--flushbufs", device)
+    got = hashlib.sha256()
     with open(device, "rb") as src:
-        require(hashlib.file_digest(src, "sha256").digest() == want.digest(), "Read-back failed")
+        left = used
+        while left and (data := src.read(min(4 * MIB, left))):
+            left -= len(data)
+            got.update(data)
+    require(got.digest() == want.digest(), "Read-back failed")
 
 
-def populate(efi, apfs, out, disk, seq):
+def populate(efi, apfs, root, out, disk, seq):
     uuid = (out / "volume-uuid").read_text().strip()
     tree = out / "esp"
     args = (tree / "anathema/xargs.txt").read_text().split()
@@ -180,7 +229,10 @@ def populate(efi, apfs, out, disk, seq):
     run("mcopy", "-s", "-i", fat, tree / "EFI", tree / "anathema", "::/")
     print("Writing and verifying APFS and EFI. Do not interrupt.")
     confirm_drive(disk, seq)
-    copy_verified(out / "apfs.img", apfs, ROOT)
+    used = int((out / "apfs.used").read_text().strip())
+    t = time.monotonic()
+    copy_verified(out / "apfs.img", apfs, root, used)
+    note(f"image write: {used / 1e9:.1f} GB written and read back in {time.monotonic() - t:.0f} s")
     confirm_drive(disk, seq)
     copy_verified(fat, efi, ESP)
 
@@ -205,7 +257,7 @@ def install():
     phrase = f"ERASE {disk['name']} {disk['serial'][-6:]}"
     print(f"Erase {disk['model']} ({disk['size'] // GIB} GiB), including all data.")
     require(input(f"Type {phrase} to begin > ") == phrase, "Cancelled")
-    efi, apfs, scratch = prepare(disk, seq)
+    (efi, apfs, scratch), root = prepare(disk, seq)
     WORK.mkdir(mode=0o700, exist_ok=True)
     run("cryptsetup", "open", "--type", "plain", "--cipher", "aes-xts-plain64",
         "--key-size", "512", "--key-file", "-", scratch, "ana-build", input=os.urandom(64))
@@ -216,12 +268,13 @@ def install():
             os.environ["TMPDIR"] = str(WORK)
             cache, out = WORK / "cache", WORK / "out"
             digest = hashlib.sha256(terms.encode()).hexdigest()
+            note("downloading macOS 27.3")
             seen = engine("fetch", "--cache", cache, "--accept-license", "--license-sha256", digest)
             require(seen == terms, "License changed. Installation stopped.")
-            engine("build", "--cache", cache, "--out", out, "--assets", ASSETS,
-                   "--size", str(ROOT), "--aot", "all", "--jobs", "2", "--password-stdin",
-                   password=password)
-            populate(efi, apfs, out, disk, seq)
+            engine("build", "--cache", cache, "--out", out, "--assets", ASSETS, "--installed",
+                   "--clang", CLANG, "--size", str(root), "--aot", "all",
+                   "--jobs", str(max(2, os.cpu_count() or 2)), "--password-stdin", password=password)
+            populate(efi, apfs, root, out, disk, seq)
         finally:
             os.environ.pop("TMPDIR", None)
             run("umount", WORK)
@@ -230,11 +283,12 @@ def install():
     confirm_drive(disk, seq)
     run("sgdisk", "-d", "3", "-t", "2:af0a", "-t", "1:ef00", "/dev/" + disk["name"])
     run("sync")
-    print("Verified. Shut down, remove the USB and select the new UEFI disk.")
+    note(f"done. peak RAM in use {PEAK['used_mib']} MiB. Shut down, remove the USB and select the new UEFI disk.")
 
 
 def main():
     check_assets()
+    watch_memory()
     print("\nAnathema 27.3 (26C5056a) | Online installer\n")
     print("A dedicated empty SSD is required. Nothing is written until you confirm erasure.")
     while True:

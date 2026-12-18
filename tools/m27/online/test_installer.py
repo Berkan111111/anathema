@@ -42,6 +42,19 @@ class GuardTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "signatures"):
                 i.blank(EMPTY)
 
+    def test_root_fills_the_disk_up_to_the_cap(self):
+        self.assertEqual(i.root_size(EMPTY), (EMPTY["size"] - i.ESP - i.SCRATCH - 4 * i.MIB) // i.GIB * i.GIB)
+        self.assertGreaterEqual(i.root_size(EMPTY), i.ROOT_MIN)
+        self.assertEqual(i.root_size(dict(EMPTY, size=4 << 40)), i.ROOT_MAX)
+
+    def test_only_the_used_prefix_is_written(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(i, "output", return_value="8"), patch.object(i, "run"):
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            src.write_bytes(b"datafree")
+            dst.write_bytes(b"XXXXXXXX")
+            i.copy_verified(src, dst, 8, 4)
+            self.assertEqual(dst.read_bytes(), b"dataXXXX")
+
     def test_partition_names(self):
         self.assertEqual(i.partition("/dev/nvme0n1", 3), "/dev/nvme0n1p3")
         self.assertEqual(i.partition("/dev/sda", 1), "/dev/sda1")
@@ -53,7 +66,7 @@ class GuardTests(unittest.TestCase):
             (out / "volume-uuid").write_text("fedcba98-1234-1234-1234-123456789abc")
             (out / "esp/anathema/xargs.txt").write_text("boot-uuid=0000")
             with self.assertRaisesRegex(RuntimeError, "UUID"):
-                i.populate("efi", "apfs", out, EMPTY, "13")
+                i.populate("efi", "apfs", i.ROOT_MIN, out, EMPTY, "13")
             write.assert_not_called()
 
     def test_wrong_size_and_readback(self):

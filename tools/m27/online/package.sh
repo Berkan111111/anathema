@@ -7,16 +7,24 @@ bundle=$(realpath "${2:?bundle dir}")
 root=$work/root
 [ "$work" != / ] && [ -d "$root/usr/lib/live/boot" ] && [ ! -L "$root" ] && [ ! -e "$root/proc/self" ] ||
     { echo "expected an unmounted Debian live build tree" >&2; exit 1; }
+# The bundle is the release tarball of the Linux core: anathema-core, assets/ and LICENSES/. The core checks its own
+# runtime objects against assets/rt/rt.manifest.
+tmp=$(mktemp -d "$work/bundle.XXXXXX")
+case "$bundle" in
+    *.tar.gz) tar -xzf "$bundle" -C "$tmp" --strip-components=1 ;;
+    *) echo "give the bundle as anathema-beta1-linux-x86_64.tar.gz" >&2; exit 1 ;;
+esac
+bundle=$tmp
 for f in anathema-core assets/{m27aot,BOOTX64.EFI,rt/rt.manifest,Anathema{Accel,ACPIPlatform}.kext/Contents/Info.plist}; do
     test -s "$bundle/$f" || { echo "missing $f" >&2; exit 1; }
 done
-grep -Fxq 'commit 8b13168b541ddfb2ff9c352060b411e0fc1ab288' "$bundle/assets/rt/rt.manifest"
 grep -aq 'license-sha256' "$bundle/anathema-core" ||
-    { echo "engine lacks the reviewed-license check" >&2; exit 1; }
-(cd "$bundle/assets/rt"; awk '$1=="sha256" {print $2 "  " $3}' rt.manifest | sha256sum -c -)
+    { echo "this core cannot bind a download to the reviewed license (needs fetch --license-sha256)" >&2; exit 1; }
 dest=$root/opt/anathema
 mkdir -p "$dest" "$root/etc/systemd/system/multi-user.target.wants"
 cp -a --no-preserve=ownership "$bundle/anathema-core" "$bundle/assets" "$dest/"
+[ ! -d "$bundle/LICENSES" ] || cp -a --no-preserve=ownership "$bundle/LICENSES" "$dest/"
+rm -rf "$tmp"
 install -m 755 "$here/installer.py" "$dest/"
 install -m 644 "$here/online.service" "$root/etc/systemd/system/"
 ln -sfn ../online.service "$root/etc/systemd/system/multi-user.target.wants/online.service"
@@ -28,7 +36,6 @@ echo anathema > "$root/etc/hostname"
 : > "$root/etc/machine-id"
 : > "$root/var/lib/dbus/machine-id"
 ln -sfn /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
-chroot "$root" /usr/bin/ldd /opt/anathema/anathema-core
 chroot "$root" /usr/bin/clang-19 --version
 chroot "$root" /usr/bin/python3 -B /opt/anathema/installer.py --check-assets
 
