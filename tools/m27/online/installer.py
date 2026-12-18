@@ -48,7 +48,7 @@ def output(*cmd):
 
 def check_assets():
     for tool in ("clang-19", "nmcli", "nmtui", "sgdisk", "mkfs.fat", "mcopy", "mkfs.ext4",
-                 "cryptsetup", "wipefs", "lsblk", "udevadm", "less", "curl"):
+                 "cryptsetup", "wipefs", "lsblk", "udevadm", "less", "curl", "nm-online"):
         require(shutil.which(tool), f"Missing {tool}")
     for tool in (CORE, ASSETS / "m27aot"):
         require(os.access(tool, os.X_OK), f"Missing executable {tool.name}")
@@ -84,6 +84,12 @@ def watch_memory():
                 pass
             time.sleep(2)
     threading.Thread(target=loop, daemon=True).start()
+
+
+def wait_online(seconds=60):
+    """DHCP and Wi-Fi association take a few seconds after the link comes up."""
+    if sp.run(["nm-online", "--quiet", "--timeout", str(seconds)]).returncode:
+        print("No network connection yet. Use option 2 to connect (Wi-Fi asks for its password there).")
 
 
 def engine(*args, password=None, preview=False):
@@ -154,7 +160,7 @@ def select_disk():
     candidates = [d for d in disks() if eligible(d)]
     for d in candidates:
         print(f"  {d['name']}   {d['model']}   {d['size'] // GIB} GiB   serial ending {d['serial'][-6:]}")
-    require(candidates, "No empty, non-removable SATA/NVMe drive of at least 220 GiB with 512-byte sectors.")
+    require(candidates, f"No empty, non-removable SATA/NVMe drive of at least {MIN_DISK // GIB + 1} GiB with 512-byte sectors.")
     choice = input("Destination name (Enter cancels) > ").strip()
     matches = [d for d in candidates if d["name"] == choice]
     require(len(matches) == 1, "No destination selected")
@@ -245,6 +251,7 @@ def install():
     seq = generation(disk)
     print("This experimental system relaxes macOS security checks. Use a disposable PC.")
     print("The selected drive will be erased. A failed installation can leave an incomplete partition table.")
+    wait_online()
     with tempfile.TemporaryDirectory(dir="/run") as tmp:
         terms = engine("fetch", "--cache", tmp, preview=True)
     run("less", "-E", "-", input=terms, text=True, env=dict(os.environ, LESSSECURE="1"))
@@ -301,6 +308,7 @@ def main():
             elif choice == "2":
                 run("nmtui")
             elif choice == "3":
+                wait_online()
                 run("nmcli", "device", "status")
                 run("curl", "--fail", "--silent", "--show-error", "--max-time", "25",
                     "--output", "/dev/null", "https://www.apple.com/")
@@ -308,6 +316,7 @@ def main():
             elif choice == "4":
                 install()
             elif choice == "5":
+                wait_online()
                 with tempfile.TemporaryDirectory(dir="/run") as tmp:
                     engine("fetch", "--cache", tmp, preview=True)
                 print("27.3 package found. License not accepted. Full download not started.")

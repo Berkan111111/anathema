@@ -26,7 +26,7 @@ catalog after license review. The engine fetches the matching KDK from its pinne
 ## Install on a blank test drive
 
 **4** lists only empty, fixed SATA or NVMe devices with a serial number, 512-byte logical
-sectors and at least 220 GiB (a nominal 256 GB SSD is a practical choice). The installer
+sectors and at least 172 GiB (a nominal 256 GB SSD is a practical choice). The installer
 refuses USB, hot-plug, read-only, partitioned, mounted or signature-bearing targets.
 A disk containing an empty GPT still counts as partitioned. Do not use a disk with data to keep.
 
@@ -34,10 +34,11 @@ Choose the device name, review the terms, type `AGREE` if you accept them and se
 for the `anathema` account. The final erase prompt includes the device name and the end of its
 serial number. Entering anything else cancels. The installer checks the drive again before writing.
 
-After confirmation it creates a 200 MiB EFI partition, a 64 GiB system partition and temporary
-encrypted storage in the remaining space. It downloads and builds on that same disk. The license
+After confirmation it creates a 200 MiB EFI partition, the system partition and temporary
+encrypted storage (see Disk layout). It downloads and builds on that same disk. The license
 digest must still match before the engine downloads the full package. The engine recompiles the
-27.3 userspace with m27aot and builds the kernel collection and APFS container. The installer
+27.3 userspace with m27aot and builds the kernel collection and APFS container. The volume gets no on-stick disk
+installer, because it is already on its disk, and it stops at the login window. The installer
 checks the boot UUID, writes both images and compares their SHA-256 readback. Only then does it
 release the temporary partition and mark the final partitions as EFI and APFS.
 The extra space stays unallocated. The installed macOS volume itself is unencrypted.
@@ -50,26 +51,30 @@ read-only live medium was still busy after the temporary build volume was detach
 
 ## Rebuild
 
-Use both `online-Linux` and `online-macOS` artifacts from the same trusted run of
-[Online installer assets](../../../.github/workflows/online.yml). Extract the two inner
-tarballs into one empty directory. They contain project-built components, including the
-macOS SDK-built runtime. The [pinned core](https://github.com/summythq/anathema/tree/8b13168b541ddfb2ff9c352060b411e0fc1ab288/crates/anathema-core)
-is the 27-only engine with the [license digest check](license.patch) applied.
+The image is made from the release bundle of the Linux core, `anathema-beta1-linux-x86_64.tar.gz`
+(`anathema-core`, `assets/` with m27aot, the runtime objects, the loader and the kexts, and `LICENSES/`).
+The core must know `fetch --license-sha256`, which binds the download to the license text the user read.
+Nothing from Apple is in the bundle or the image.
 
-On an x86-64 Debian 13 build host or Debian WSL, use a new Linux-native work directory.
-The builder needs root for debootstrap and chroot. No physical media is opened.
+On an x86-64 Debian 13 host, as root, in a new Linux-native work directory:
 
 ```sh
 sudo apt-get install debootstrap debian-archive-keyring ca-certificates squashfs-tools \
   grub-common grub-efi-amd64-bin gdisk mtools xz-utils zstd
-mkdir bundle
-tar xzf online-Linux.tar.gz -C bundle
-tar xzf online-macOS.tar.gz -C bundle
-sudo bash tools/m27/online/build.sh /var/tmp/online-build "$PWD/bundle"
+sudo bash tools/m27/online/build.sh /var/tmp/online-build anathema-beta1-linux-x86_64.tar.gz
 ```
 
-The image and its checksum are in the work directory. The Debian packages come from
-signed trixie repositories, so later builds can have different package revisions and hashes.
+`package.sh WORK BUNDLE` repacks an existing tree after an installer or bundle change. The image and its
+checksum are in the work directory (about 1.5 GiB raw, 400 MiB of squashfs). The base is Debian 13 with its
+6.12 LTS kernel and firmware for common Wi-Fi (Intel, Realtek, Atheros, Broadcom, MediaTek) and Ethernet chips.
+The Debian packages come from signed trixie repositories, so builds on different days differ.
+
+## Disk layout
+
+A 200 MiB EFI partition, then the system container, then an encrypted scratch partition of 100 GiB. The container
+takes everything else up to 512 GiB. Scratch holds the download, the unpacked installer, the translated programs
+and the image while it is built, and is deleted at the end, so its space stays unallocated. Only the used front
+of the container is written and read back.
 
 ## Tests
 
@@ -77,6 +82,9 @@ signed trixie repositories, so later builds can have different package revisions
 python3 -B tools/m27/online/test_installer.py
 python3 -B tools/m27/online/smoke.py anathema-online.img \
   /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --online
+# a whole install into a virtual NVMe disk over the serial console (KVM, about an hour):
+python3 -B tools/m27/online/e2e.py anathema-online.img target.raw \
+  /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
 ```
 
 The smoke test uses a private firmware variables copy, attaches only a read-only USB and
