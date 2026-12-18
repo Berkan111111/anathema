@@ -4,6 +4,9 @@ The layer only takes drmPciBusInfo from libdrm, as a place to keep a device's PC
 libdrm; the same four fields are declared here. Anathema uses the layer to list a GPU (Venus) before the CPU
 (lavapipe): the Vulkan loader sorts drivers on Linux only.
 
+Copyright 2026 Anathema contributors
+SPDX-License-Identifier: MIT (the same licence as the Mesa files it changes)
+
 diff -ruN a/src/vulkan/device-select-layer/device_select.h b/src/vulkan/device-select-layer/device_select.h
 --- a/src/vulkan/device-select-layer/device_select.h
 +++ b/src/vulkan/device-select-layer/device_select.h

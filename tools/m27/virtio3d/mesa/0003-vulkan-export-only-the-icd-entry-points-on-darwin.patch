@@ -6,6 +6,9 @@ exported all of LLVM (35k symbols, including weak C++ definitions dyld coalesces
 the Metal layer loads its own static LLVM into the same process). An exported symbols list does the same job;
 -dead_strip then drops the LLVM code nothing reaches.
 
+Copyright 2026 Anathema contributors
+SPDX-License-Identifier: MIT (the same licence as the Mesa files it changes)
+
 diff -ruN a/src/vulkan/meson.build b/src/vulkan/meson.build
 --- a/src/vulkan/meson.build
 +++ b/src/vulkan/meson.build

@@ -1,3 +1,11 @@
+venus: Anathema backend for macOS guests
+
+On Darwin, build vn_renderer_anathema.c (AnathemaFB's virtio-gpu 3D user client) instead of vtest, link IOKit,
+leave the weak entry points nothing implements unresolved and dead-strip; vn_renderer_create uses it on Apple.
+
+Copyright 2026 Anathema contributors
+SPDX-License-Identifier: MIT (the same licence as the Mesa files it changes)
+
 diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
 index ff48d24..8e6236b 100644
 --- a/src/virtio/vulkan/meson.build

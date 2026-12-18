@@ -17,6 +17,7 @@
 #   output: $OUT/pkg (a tree to unpack at / in the guest) and $OUT/anathema-vulkan-macos-x86_64.tar.gz:
 #     /Library/Anathema/Vulkan/lib/libvulkan_virtio.dylib (Venus), libvulkan_lvp.dylib (lavapipe), libvulkan.1.dylib
 #     /Library/Anathema/Vulkan/bin/{vulkaninfo,vktest,vktri,anvgpu-test}
+#     /Library/Anathema/Vulkan/LICENSES/ (Mesa, Khronos, LLVM)
 #     /Library/Anathema/Vulkan/icd.d/anathema_{venus,lvp}_icd.x86_64.json
 #     /usr/local/share/vulkan/icd.d/: both manifests; implicit_layer.d/: Mesa's device-select layer (a GPU before the CPU)
 #     /usr/local/lib/libvulkan{,.1}.dylib (links)
@@ -277,6 +278,16 @@ fi
 ln -s $PREFIX/lib/libvulkan.1.dylib "$P/usr/local/lib/libvulkan.1.dylib"
 ln -s $PREFIX/lib/libvulkan.1.dylib "$P/usr/local/lib/libvulkan.dylib"
 cp "$B/tools/vulkaninfo/vulkaninfo" "$B/vktest/vktest" "$B/vktri/vktri" "$B/anvgpu-test" "$P$PREFIX/bin/"
+# the licences of what is in the package (THIRD_PARTY.md): Mesa (its summary and its licence texts), the Khronos
+# loader, tools and headers, and LLVM where lavapipe links it
+L=$P$PREFIX/LICENSES
+mkdir -p "$L"
+cp "$S/mesa-$MESA/docs/license.rst" "$L/mesa-license.rst"
+cp -R "$S/mesa-$MESA/licenses" "$L/mesa-licenses"
+cp "$S/Vulkan-Loader-$VK/LICENSE.txt" "$L/Vulkan-Loader-LICENSE.txt"
+cp "$S/Vulkan-Tools-$VK/LICENSE.txt" "$L/Vulkan-Tools-LICENSE.txt"
+cp "$S/Vulkan-Headers-$VK/LICENSE.md" "$L/Vulkan-Headers-LICENSE.md"
+want lavapipe && tar -xOJf "$OUT/dl/llvm-project-$LLVM.src.tar.xz" "llvm-project-$LLVM.src/llvm/LICENSE.TXT" >"$L/LLVM-LICENSE.TXT"
 # owners and modes as installed: root:wheel, 755 directories and programs, 644 data (unpacked as root, tar keeps them)
 tar -C "$P" --owner=0 --group=0 --numeric-owner -czf "$OUT/anathema-vulkan-macos-x86_64.tar.gz" .
 log "done: $OUT/anathema-vulkan-macos-x86_64.tar.gz (unpack at / in the guest as root)"
