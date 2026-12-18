@@ -78,7 +78,7 @@ static double now(void)
 }
 
 // -L: can a LINEAR B8G8R8A8 colour-attachment image (a display surface) live in host-visible memory that the CPU
-// maps (zero-copy scanout plan, ANVGPU_SURFACE_BIND)? Prints the memory types allowed, the row pitch, and whether a
+// maps (zero-copy scanout plan)? Prints the memory types allowed, the row pitch, and whether a
 // GPU clear is visible through the mapping.
 static int linearProbe;
 static int runLinearProbe(VkPhysicalDevice phys, VkDevice dev, VkQueue q)
