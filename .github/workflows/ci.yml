@@ -297,7 +297,7 @@ jobs:
             powershell -NoProfile -Command "\$p = Start-Process -FilePath (Resolve-Path '$app/Anathema.exe').Path -Wait -PassThru; exit \$p.ExitCode" || echo "app exit code $?"
           echo "--- app log"; cat "$RUNNER_TEMP/app.log" 2>/dev/null || echo "(no log)"
           ls -l "$RUNNER_TEMP/drive.img" "$RUNNER_TEMP/rel" || true
-          got=$(sha256sum "$RUNNER_TEMP/drive.img" | cut -d' ' -f1)
+          got=$(sha256sum "$RUNNER_TEMP/drive.img" | cut -d' ' -f1 | tr -d '\\')
           echo "got $got want $want"
           [ "$got" = "$want" ] || { echo "::error::the written file is not the image"; exit 1; }
 
