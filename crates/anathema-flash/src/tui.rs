@@ -63,7 +63,51 @@ struct App {
     want_write: bool,
 }
 
+/// Debug builds only, `ANATHEMA_FLASH_AUTORUN=1`: the same steps with no terminal (CI has none on Windows), in this
+/// process: fetch, the first drive offered, its name as the confirmation, write. Exit 0 at Done.
+#[cfg(debug_assertions)]
+fn autorun(version: Option<String>, base: Option<String>, cache: PathBuf) -> i32 {
+    let mut out = |e: Event| match e {
+        Event::Step { title, .. } => println!("{title}"),
+        Event::Next(s) => s.iter().enumerate().for_each(|(i, t)| println!("{}. {t}", i + 1)),
+        Event::Error { text, hint, .. } => eprintln!("{text} {hint}"),
+        _ => {}
+    };
+    let mut run = || -> Result<(), Failure> {
+        let f = flow::fetch(version.as_deref(), base.as_deref(), &cache, &mut out)?;
+        let found = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let f2 = found.clone();
+        let policy = Policy { allow_fixed: false, image_len: MIN_DRIVE_BYTES };
+        flow::list_disks(&Env::system(), &policy, &mut move |e: Event| {
+            if let Event::Disk { disk } = e {
+                f2.lock().unwrap().push(disk);
+            }
+        })?;
+        let d = found.lock().unwrap().iter().find(|d| d["ok"].as_bool() == Some(true)).cloned().ok_or_else(|| Failure::new("disks", "no drive offered", ""))?;
+        let name = if d["model"].as_str().unwrap_or("").trim().is_empty() { d["id"].as_str().unwrap_or("").to_string() } else { d["model"].as_str().unwrap_or("").to_string() };
+        let req = flow::WriteRequest {
+            image: &f.path,
+            sha256: &f.sha256,
+            picked: anathema_flash::safety::Picked { id: d["id"].as_str().unwrap_or("").into(), model: d["model"].as_str().unwrap_or("").into(), size: d["size"].as_u64().unwrap_or(0) },
+            confirm: &name,
+            policy: Policy { allow_fixed: false, image_len: f.path.metadata().map(|m| m.len()).unwrap_or(0) },
+        };
+        flow::write_disk(&Env::system(), &req, &mut out)
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(f) => {
+            eprintln!("{}", f.text);
+            1
+        }
+    }
+}
+
 pub fn run(version: Option<String>, base: Option<String>, cache: Option<PathBuf>) -> i32 {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("ANATHEMA_FLASH_AUTORUN").is_some_and(|v| v == "1") {
+        return autorun(version, base, cache.unwrap_or_else(platform::default_cache));
+    }
     let (tx, rx) = channel();
     let mut app = App {
         screen: Screen::Welcome,

@@ -200,6 +200,34 @@ jobs:
       - run: cargo test -p anathema-setup --lib --test kernel_files
       - run: cargo check -p anathema-setup --bin anathema-esp
 
+  flash:
+    name: USB flasher (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # signed sums, resumable download, the drive gate (system, internal and wrong drives refused), write and read back
+      - run: cargo test --locked -p anathema-flash
+      - run: cargo build --locked -p anathema-flash
+      # the commands the three apps run, then the terminal app's auto mode, flashing a file with a throwaway test key
+      - name: Flash a test image to a file (fetch, disks, write, TUI auto mode)
+        run: python3 -I tools/flash/auto-e2e.py target/debug/anathema-flash
+      - name: Terminal app in a pseudo terminal, every screen
+        if: runner.os != 'Windows'
+        run: python3 -I tools/flash/tui-e2e.py target/debug/anathema-flash
+      - name: The release binary has no test hooks
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release -p anathema-flash
+          ! strings target/release/anathema-flash | grep -q -e ANATHEMA_FLASH_FAKE_DISK -e ANATHEMA_FLASH_TEST_KEY
+
   beta1-logger:
     name: Beta1 diagnostic image
     needs: [uefi, test]
