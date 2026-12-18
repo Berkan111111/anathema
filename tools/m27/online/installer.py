@@ -100,8 +100,13 @@ def engine(*args, password=None, preview=False):
             p.stdin.write(password + "\n")
         p.stdin.close()
         for line in p.stdout:
-            event = json.loads(line)
-            kind = event["event"]
+            try:
+                event = json.loads(line)
+                kind = event["event"]
+            except (ValueError, TypeError, KeyError):
+                # the engine's helpers print plain progress text too; never stop reading, a closed pipe kills it
+                print(line.rstrip(), flush=True)
+                continue
             if kind == "license":
                 license_text = event["text"]
                 if preview:
