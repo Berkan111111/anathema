@@ -218,15 +218,22 @@ jobs:
           cmake --build apfs-fuse/build --target apfs-fuse -j"$(nproc)" > /dev/null
           echo "APFSCK=$RUNNER_TEMP/apfsprogs/apfsck/apfsck" >> "$GITHUB_ENV"
           echo "APFS_FUSE=$RUNNER_TEMP/apfs-fuse/build/apfs-fuse" >> "$GITHUB_ENV"
+      # nothing here runs on Windows any more: the media tools are linux/macOS build-machine code
       - run: cargo test -p anathema-media
+        if: runner.os != 'Windows'
       - run: cargo test -p anathema-kc
+        if: runner.os != 'Windows'
       - run: cargo test -p anathema-xboot
+        if: runner.os != 'Windows'
       - run: cargo test -p anathema-test
+        if: runner.os != 'Windows'
       # arm64 app translation daemon: unix only (it runs on the guest)
       - run: cargo test -p anathema-translate
         if: runner.os != 'Windows'
       - run: cargo test -p anathema-setup --lib --test kernel_files
+        if: runner.os != 'Windows'
       - run: cargo check -p anathema-setup --bin anathema-esp
+        if: runner.os != 'Windows'
 
   flash:
     name: USB flasher (${{ matrix.os }})
