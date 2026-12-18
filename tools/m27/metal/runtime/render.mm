@@ -435,11 +435,17 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 
 - (air2spv::KernelInfo)vsInfo { return _vsInfo; }
 - (air2spv::KernelInfo)fsInfo { return _fsInfo; }
-- (NSString *)blendDesc // debug: colour 0's blend state, "[b src/dst rgb, src/dst a, ops; mask]"
+- (NSString *)blendDesc // debug: each colour target's blend state, "[b src/dst rgb, src/dst a, ops; mask]"; formats
 {
-	const VkPipelineColorBlendAttachmentState &b = _targets[0].blend;
-	return [NSString stringWithFormat:@"[%s %d/%d %d/%d op %d/%d m%x]", b.blendEnable ? "b" : "-", b.srcColorBlendFactor, b.dstColorBlendFactor,
-	                                  b.srcAlphaBlendFactor, b.dstAlphaBlendFactor, b.colorBlendOp, b.alphaBlendOp, b.colorWriteMask];
+	NSMutableString *d = [NSMutableString string];
+	for (uint32_t i = 0; i < (_targetCount ? _targetCount : 1); i++) {
+		const VkPipelineColorBlendAttachmentState &b = _targets[i].blend;
+		[d appendFormat:@"%s[%s %d/%d %d/%d op %d/%d m%x f%lu]", i ? " " : "", b.blendEnable ? "b" : "-", b.srcColorBlendFactor,
+		                b.dstColorBlendFactor, b.srcAlphaBlendFactor, b.dstAlphaBlendFactor, b.colorBlendOp, b.alphaBlendOp,
+		                b.colorWriteMask, (unsigned long)_targets[i].format];
+	}
+	[d appendFormat:@" depth %lu stencil %lu", (unsigned long)_depthFormat, (unsigned long)_stencilFormat];
+	return d;
 }
 - (const std::vector<uint32_t> &)sampledIndices:(int)stage { return _sampledIdx[stage]; }
 - (uint32_t)fetchedTargets { return _fsInfo.fetchedTargets; }
@@ -938,8 +944,22 @@ struct AnaStage {
 - (void)setTriangleFillMode:(MTLTriangleFillMode)f { _fill = f; }
 - (void)setDepthClipMode:(MTLDepthClipMode)m { _depthClip = m; }
 - (void)setDepthBias:(float)b slopeScale:(float)s clamp:(float)c { _bias[0] = b; _bias[1] = s; _bias[2] = c; _dirty = YES; }
-- (void)setDepthStencilState:(id<MTLDepthStencilState>)s { _dss = (AnaDepthStencilState *)s; if (s) [_cb keepObject:s]; _dirty = YES; }
-- (void)setStencilReferenceValue:(uint32_t)v { _stencilRef[0] = _stencilRef[1] = v; _dirty = YES; }
+- (void)setDepthStencilState:(id<MTLDepthStencilState>)s
+{
+	_dss = (AnaDepthStencilState *)s;
+	if (s) [_cb keepObject:s];
+	_dirty = YES;
+	if (gTraceRes && _dss) {
+		MTLStencilDescriptor *f = _dss.front, *b = _dss.back;
+		anaTraceRes("depth-stencil '%s': depth %s cmp %lu; front %s cmp %lu ops %lu/%lu/%lu r%x w%x; back %s cmp %lu ops %lu/%lu/%lu r%x w%x",
+		            s.label.UTF8String ?: "", _dss.depthWrite ? "write" : "-", (unsigned long)_dss.depthCompare, f ? "on" : "nil",
+		            (unsigned long)f.stencilCompareFunction, (unsigned long)f.stencilFailureOperation,
+		            (unsigned long)f.depthFailureOperation, (unsigned long)f.depthStencilPassOperation, f.readMask, f.writeMask,
+		            b ? "on" : "nil", (unsigned long)b.stencilCompareFunction, (unsigned long)b.stencilFailureOperation,
+		            (unsigned long)b.depthFailureOperation, (unsigned long)b.depthStencilPassOperation, b.readMask, b.writeMask);
+	}
+}
+- (void)setStencilReferenceValue:(uint32_t)v { _stencilRef[0] = _stencilRef[1] = v; _dirty = YES; if (gTraceRes) anaTraceRes("stencil ref %u", v); }
 - (void)setStencilFrontReferenceValue:(uint32_t)f backReferenceValue:(uint32_t)b { _stencilRef[0] = f; _stencilRef[1] = b; _dirty = YES; }
 - (void)setBlendColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a
 {
@@ -1233,6 +1253,8 @@ static void stencilFace(AnaVk *vk, VkCommandBuffer cb, VkStencilFaceFlags face, 
 
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n instanceCount:(NSUInteger)ic baseInstance:(NSUInteger)bi
 {
+	if (gTraceRes) anaTraceRes("draw %s type %lu start %lu count %lu inst %lu base %lu", _pipe.label.UTF8String ?: "", (unsigned long)t,
+	                           (unsigned long)s, (unsigned long)n, (unsigned long)ic, (unsigned long)bi);
 	if (!n || !ic || ![self prepareDraw:t]) return;
 	_vk->vkCmdDraw(_vkcb, (uint32_t)n, (uint32_t)ic, (uint32_t)s, (uint32_t)bi);
 }
@@ -1247,6 +1269,8 @@ static void stencilFace(AnaVk *vk, VkCommandBuffer cb, VkStencilFaceFlags face, 
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)ib
             indexBufferOffset:(NSUInteger)off instanceCount:(NSUInteger)ic baseVertex:(NSInteger)bv baseInstance:(NSUInteger)bi
 {
+	if (gTraceRes) anaTraceRes("draw indexed %s type %lu count %lu idx %lu off %lu inst %lu bv %ld bi %lu", _pipe.label.UTF8String ?: "",
+	                           (unsigned long)t, (unsigned long)n, (unsigned long)it, (unsigned long)off, (unsigned long)ic, (long)bv, (unsigned long)bi);
 	if (!n || !ic || !ib || ![self prepareDraw:t]) return;
 	AnaBuffer *b = (AnaBuffer *)ib;
 	[_cb keepBuffer:b];
@@ -1265,6 +1289,7 @@ static void stencilFace(AnaVk *vk, VkCommandBuffer cb, VkStencilFaceFlags face, 
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t indirectBuffer:(id<MTLBuffer>)buf indirectBufferOffset:(NSUInteger)off
 {
+	if (gTraceRes) anaTraceRes("draw indirect %s type %lu", _pipe.label.UTF8String ?: "", (unsigned long)t);
 	if (!buf || ![self prepareDraw:t]) return;
 	AnaBuffer *b = (AnaBuffer *)buf;
 	[_cb keepBuffer:b];

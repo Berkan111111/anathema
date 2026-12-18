@@ -833,8 +833,20 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 - (id<MTLBlitCommandEncoder>)blitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)d { return [self blitCommandEncoder]; }
 - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d
 {
-	if (gTraceRes) anaTraceRes("render pass color0 %s load %lu store %lu", anaTexDesc(d.colorAttachments[0].texture),
-	                           (unsigned long)d.colorAttachments[0].loadAction, (unsigned long)d.colorAttachments[0].storeAction);
+	if (gTraceRes) {
+		anaTraceRes("render pass color0 %s load %lu store %lu", anaTexDesc(d.colorAttachments[0].texture),
+		            (unsigned long)d.colorAttachments[0].loadAction, (unsigned long)d.colorAttachments[0].storeAction);
+		for (NSUInteger i = 1; i < 8; i++)
+			if (d.colorAttachments[i].texture)
+				anaTraceRes("  color%lu %s load %lu store %lu", (unsigned long)i, anaTexDesc(d.colorAttachments[i].texture),
+				            (unsigned long)d.colorAttachments[i].loadAction, (unsigned long)d.colorAttachments[i].storeAction);
+		if (d.depthAttachment.texture)
+			anaTraceRes("  depth %s load %lu store %lu clear %g", anaTexDesc(d.depthAttachment.texture),
+			            (unsigned long)d.depthAttachment.loadAction, (unsigned long)d.depthAttachment.storeAction, d.depthAttachment.clearDepth);
+		if (d.stencilAttachment.texture)
+			anaTraceRes("  stencil %s load %lu store %lu clear %u", anaTexDesc(d.stencilAttachment.texture),
+			            (unsigned long)d.stencilAttachment.loadAction, (unsigned long)d.stencilAttachment.storeAction, d.stencilAttachment.clearStencil);
+	}
 	if (![self canEncode:"renderCommandEncoder"]) return nil;
 	id<MTLRenderCommandEncoder> e = anaRenderEncoder(self, d);
 	if (e)

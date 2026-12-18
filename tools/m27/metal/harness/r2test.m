@@ -1125,6 +1125,120 @@ static NSString *const kFcSource = @"#include <metal_stdlib>\n"
 	"  if (fcVec.x > 0.5) c.r = 0.5;\n"                             // float2(0.25, 0.75): r stays 1
 	"  return c; }\n";
 
+// coverage accumulated in a second colour target, then resolved with framebuffer fetch under a stencil test (the
+// pattern a path renderer uses: signed winding per triangle by facing, additive blending into RG16Float with only
+// green written, stencil marked where the path is, one full-target draw that reads [[color(1)]] where the stencil is set)
+static NSString *const kWindSource = @"#include <metal_stdlib>\n"
+	"using namespace metal;\n"
+	"struct P { float4 pos [[position]]; };\n"
+	"vertex P w_vs(uint vid [[vertex_id]], const device float4 *p [[buffer(0)]]) { P o; o.pos = p[vid]; return o; }\n"
+	"vertex P w_ivs(uint vid [[vertex_id]], uint iid [[instance_id]], const device float4 *p [[buffer(0)]]) { P o; o.pos = p[iid * 3 + vid]; return o; }\n"
+	"struct WOut { float4 c0 [[color(0)]]; float2 c1 [[color(1)]]; };\n"
+	"fragment WOut w_wind(P in [[stage_in]], bool ff [[front_facing]]) { WOut o; o.c0 = float4(0, 0, 1, 1); o.c1 = float2(0, ff ? 1.0 : -1.0); return o; }\n"
+	"fragment WOut w_resolve(P in [[stage_in]], float2 acc [[color(1)]]) { WOut o;\n"
+	"  o.c0 = float4(saturate(acc.y), saturate(-acc.y), 0, 1); o.c1 = acc; return o; }\n";
+
+static void windCases(void)
+{
+	NSError *e = nil;
+	id<MTLLibrary> l = [dev newLibraryWithSource:kWindSource options:[MTLCompileOptions new] error:&e];
+	if (!l) { result("wind", NO, @"library: %@", e.localizedDescription); return; }
+	MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+	d.vertexFunction = [l newFunctionWithName:@"w_vs"];
+	d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+	d.colorAttachments[1].pixelFormat = MTLPixelFormatRG16Float;
+	d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+	d.fragmentFunction = [l newFunctionWithName:@"w_wind"];
+	d.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+	d.colorAttachments[1].writeMask = MTLColorWriteMaskGreen;
+	d.colorAttachments[1].blendingEnabled = YES;
+	d.colorAttachments[1].sourceRGBBlendFactor = d.colorAttachments[1].destinationRGBBlendFactor = MTLBlendFactorOne;
+	d.colorAttachments[1].sourceAlphaBlendFactor = d.colorAttachments[1].destinationAlphaBlendFactor = MTLBlendFactorOne;
+	id<MTLRenderPipelineState> pw = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+	d.fragmentFunction = [l newFunctionWithName:@"w_resolve"];
+	d.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
+	d.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
+	d.colorAttachments[1].blendingEnabled = NO;
+	id<MTLRenderPipelineState> pr = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+	d.vertexFunction = [l newFunctionWithName:@"w_ivs"];
+	d.fragmentFunction = [l newFunctionWithName:@"w_wind"];
+	d.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+	d.colorAttachments[1].writeMask = MTLColorWriteMaskGreen;
+	d.colorAttachments[1].blendingEnabled = YES;
+	id<MTLRenderPipelineState> piw = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+	if (!pw || !pr || !piw) { result("wind", NO, @"pipelines: %@", e.localizedDescription); return; }
+	for (int indexed = 0; indexed < 2; indexed++) {
+	MTLStencilDescriptor *mark = [MTLStencilDescriptor new];
+	mark.depthStencilPassOperation = MTLStencilOperationReplace;
+	MTLStencilDescriptor *test = [MTLStencilDescriptor new];
+	test.stencilCompareFunction = MTLCompareFunctionNotEqual;
+	test.depthStencilPassOperation = MTLStencilOperationZero;
+	MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
+	dd.frontFaceStencil = dd.backFaceStencil = mark;
+	id<MTLDepthStencilState> sMark = [dev newDepthStencilStateWithDescriptor:dd];
+	dd.frontFaceStencil = dd.backFaceStencil = test;
+	id<MTLDepthStencilState> sTest = [dev newDepthStencilStateWithDescriptor:dd];
+	// 16x16: a square over the middle as two clockwise triangles (front: +1), and in its left half a third, counter-
+	// clockwise triangle that cancels it (winding 0 there); the resolve covers the whole target
+	static const float tri[] = {-0.5, -0.5, 0, 1, -0.5, 0.5, 0, 1, 0.5, 0.5, 0, 1, -0.5, -0.5, 0, 1, 0.5, 0.5, 0, 1, 0.5, -0.5, 0, 1,
+	                            -0.5, -0.5, 0, 1, 0, -0.5, 0, 1, -0.5, 0.5, 0, 1};
+	static const float full[] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
+	MTLTextureUsage rtu = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+	id<MTLTexture> c0 = tex2d(MTLPixelFormatRGBA8Unorm, 16, 16, NO, rtu);
+	id<MTLTexture> c1 = tex2d(MTLPixelFormatRG16Float, 16, 16, NO, MTLTextureUsageRenderTarget);
+	id<MTLTexture> st = tex2d(MTLPixelFormatStencil8, 16, 16, NO, MTLTextureUsageRenderTarget);
+	MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+	rp.colorAttachments[0].texture = c0;
+	rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+	rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+	rp.colorAttachments[1].texture = c1;
+	rp.colorAttachments[1].loadAction = MTLLoadActionClear;
+	rp.colorAttachments[1].storeAction = MTLStoreActionDontCare;
+	rp.stencilAttachment.texture = st;
+	rp.stencilAttachment.loadAction = MTLLoadActionClear;
+	rp.stencilAttachment.storeAction = MTLStoreActionDontCare;
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+	// the same through indexed draws: the triangles as 3 instances of one triangle each (16-bit indices at an offset,
+	// [[instance_id]] picks the triangle), the resolve as an indexed strip
+	static const uint16_t idx[] = {0xdead, 0xdead, 0, 1, 2, 0, 1, 2, 3};
+	id<MTLBuffer> ib = [dev newBufferWithBytes:idx length:sizeof idx options:MTLResourceStorageModeShared];
+	static const float strip[] = {-1, -1, 0, 1, -1, 1, 0, 1, 1, -1, 0, 1, 1, 1, 0, 1};
+	[en setRenderPipelineState:indexed ? piw : pw];
+	[en setDepthStencilState:sMark];
+	[en setStencilReferenceValue:1];
+	[en setVertexBytes:tri length:sizeof tri atIndex:0];
+	if (indexed)
+		[en drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:3 indexType:MTLIndexTypeUInt16 indexBuffer:ib
+		        indexBufferOffset:4 instanceCount:3];
+	else
+		[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:9];
+	[en setRenderPipelineState:pr];
+	[en setDepthStencilState:sTest];
+	[en setStencilReferenceValue:0];
+	if (indexed) {
+		[en setVertexBytes:strip length:sizeof strip atIndex:0];
+		[en drawIndexedPrimitives:MTLPrimitiveTypeTriangleStrip indexCount:4 indexType:MTLIndexTypeUInt16 indexBuffer:ib
+		        indexBufferOffset:10 instanceCount:1];
+	} else {
+		[en setVertexBytes:full length:sizeof full atIndex:0];
+		[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	}
+	[en endEncoding];
+	[cb commit];
+	[cb waitUntilCompleted];
+	uint8_t px[16 * 16 * 4] = {0};
+	[c0 getBytes:px bytesPerRow:64 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+	const uint8_t *in = px + (8 * 16 + 11) * 4, *hole = px + (8 * 16 + 5) * 4, *out = px + (1 * 16 + 1) * 4;
+	// inside: winding +1 (red); the left half: +1 -1 = 0, marked by the stencil but resolving to black; outside: never
+	// touched by the resolve (stencil 0): the clear colour
+	BOOL ok = in[0] == 255 && in[1] == 0 && hole[0] == 0 && hole[1] == 0 && out[0] == 0 && out[1] == 0 && out[3] == 255;
+	result(indexed ? "wind-indexed" : "wind", ok, @"winding in RG16Float + stencil + [[color(1)]]%s: inside (%d,%d,%d) want "
+	       @"(255,0,0), cancelled (%d,%d,%d) want (0,0,0), outside (%d,%d,%d) want (0,0,0)", indexed ? " (indexed, instanced)" : "",
+	       in[0], in[1], in[2], hole[0], hole[1], hole[2], out[0], out[1], out[2]);
+	}
+}
+
 static void fconstCases(void)
 {
 	NSError *e = nil;
@@ -1696,6 +1810,8 @@ int main(int argc, char **argv)
 			textureCases();
 		if (want(only, @"t2"))
 			t2Cases();
+		if (want(only, @"wind"))
+			windCases();
 		if (want(only, @"fconst"))
 			fconstCases();
 		if (want(only, @"selfread"))
