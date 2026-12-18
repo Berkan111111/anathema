@@ -318,6 +318,10 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 		for (size_t i = 4; i < parts.size(); i++)
 			if (parts[i] != "rtz" || s != 'f') // float->int truncates anyway; other rounding modes: later
 				throw Unsupported(full + ": rounding/saturation modifier '" + parts[i] + "'");
+		// float to bool (MSL bool(x), C++ rules): true for every x != 0, negative and fractional ones included, and for
+		// NaN; false only for +0 and -0. A float-to-unsigned conversion first would make -1 false.
+		if (s == 'f' && t->getScalarType()->isIntegerTy(1))
+			return b.op(spv::OpFUnordNotEqual, ty(), {arg(0), fconst(*this, st, 0.0)});
 		Instruction::CastOps cop;
 		if (s == 'f' && d == 'f')
 			cop = t->getScalarSizeInBits() < st->getScalarSizeInBits() ? Instruction::FPTrunc : Instruction::FPExt;
