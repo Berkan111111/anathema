@@ -1239,6 +1239,189 @@ static void windCases(void)
 	}
 }
 
+// spec 18 (RenderBox's path renderer): the features its path_interior pair and its accumulator depend on
+static NSString *const kPathSource = @"#include <metal_stdlib>\n"
+	"using namespace metal;\n"
+	// T2, T3: conversions, one per thread
+	"kernel void k_s2f(device const int *in [[buffer(0)]], device float *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+	"  out[i] = float(in[i]); }\n"
+	"kernel void k_f2b(device const float *in [[buffer(0)]], device uint *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+	"  bool b = bool(in[i]); out[i] = b ? 1u : 0u; }\n"
+	// T4: a ushort vertex id and a uint instance id written per vertex (k, j, g = 21 i + j)
+	"struct PO { float4 pos [[position]]; float size [[point_size]]; };\n"
+	"vertex PO v_ids(ushort v [[vertex_id]], uint i [[instance_id]], device uint4 *out [[buffer(1)]]) {\n"
+	"  uint k = uint(v & 3), j = uint(v >> 2); out[i * 64 + (uint(v) & 63)] = uint4(uint(v), k, j, i * 21 + j);\n"
+	"  PO o; o.pos = float4(2, 2, 0, 1); o.size = 1; return o; }\n"
+	// T1: no inputs but front_facing, only [[color(1)]], +-1 through an int select and a signed conversion
+	"struct P { float4 pos [[position]]; };\n"
+	"vertex P v_pos2(uint vid [[vertex_id]], const device float2 *p [[buffer(0)]]) { P o; o.pos = float4(p[vid], 0, 1); return o; }\n"
+	"struct C1 { float2 c [[color(1)]]; };\n"
+	"[[early_fragment_tests]] fragment C1 f_interior(bool ff [[front_facing]]) { C1 o; int s = ff ? 1 : -1; o.c = float2(0.0, float(s)); return o; }\n"
+	"fragment C1 f_const1(constant float2 &v [[buffer(0)]]) { C1 o; o.c = v; return o; }\n"
+	// T9: the accumulator's mode-2 shape from a fetched [[color(1)]], with a uint4 function constant and values
+	// derived from it at program scope (static initialisers), and a predicated argument (T11)
+	"constant uint4 S [[function_constant(0)]];\n"
+	"constant uint SX = S.x;\n"
+	"constant bool hasCov = (S.w & 0x40) != 0;\n"
+	"struct AOut { float4 c [[color(0)]]; float2 cov [[color(1)]]; };\n"
+	"fragment AOut f_accum(float2 cov [[color(1), function_constant(hasCov)]]) {\n"
+	"  float G = hasCov ? cov.y : 0.0; float W = floor(G), e = G - W; bool I = bool(W); uint k8 = (SX >> 8) & 3; float v;\n"
+	"  if (k8 == 0) v = I ? 1 - 2 * e : 0; else if (k8 == 1) v = I ? 1 : 2 * e; else if (k8 == 2) v = I ? 1 - e : e; else v = I ? 1 : 0;\n"
+	"  AOut o; o.c = float4(v, v, v, 1); o.cov = float2(v, 0); return o; }\n";
+
+static void pathCases(void)
+{
+	NSError *e = nil;
+	id<MTLLibrary> l = [dev newLibraryWithSource:kPathSource options:[MTLCompileOptions new] error:&e];
+	if (!l) { result("path", NO, @"library: %@", e.localizedDescription); return; }
+	// T2
+	{
+		static const int in[4] = {-1, 1, -21, 2147483647};
+		id<MTLBuffer> bi = [dev newBufferWithBytes:in length:sizeof in options:0], bo = [dev newBufferWithLength:16 options:0];
+		id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:[l newFunctionWithName:@"k_s2f"] error:&e];
+		BOOL ran = runKernel(p, MTLSizeMake(4, 1, 1), @[], @[], @[bi, bo]);
+		const float *o = (const float *)bo.contents;
+		result("path-T2", ran && o[0] == -1.0f && o[1] == 1.0f && o[2] == -21.0f && o[3] == 2147483648.0f,
+		       @"int to float: %g %g %g %.1f want -1 1 -21 2147483648", o[0], o[1], o[2], o[3]);
+	}
+	// T3
+	{
+		static const float in[9] = {0.0f, -0.0f, 0.5f, 1.0f, 2.0f, -1.0f, -2.0f, -0.75f, 1e-30f};
+		static const uint32_t want[9] = {0, 0, 1, 1, 1, 1, 1, 1, 1};
+		id<MTLBuffer> bi = [dev newBufferWithBytes:in length:sizeof in options:0], bo = [dev newBufferWithLength:36 options:0];
+		id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:[l newFunctionWithName:@"k_f2b"] error:&e];
+		BOOL ran = runKernel(p, MTLSizeMake(9, 1, 1), @[], @[], @[bi, bo]);
+		const uint32_t *o = (const uint32_t *)bo.contents;
+		BOOL ok = ran && !memcmp(o, want, sizeof want);
+		result("path-T3", ok, @"bool(float) for 0 -0 0.5 1 2 -1 -2 -0.75 1e-30: %u %u %u %u %u %u %u %u %u want 0 0 1 1 1 1 1 1 1",
+		       o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7], o[8]);
+	}
+	// T4: indices {21, 1} as ushort, 3 instances from base instance 0, base vertex 0; instance 2 vertex 21 -> k 1 j 5 g 47
+	{
+		MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+		d.vertexFunction = [l newFunctionWithName:@"v_ids"];
+		d.rasterizationEnabled = NO;
+		d.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
+		d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+		id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+		id<MTLBuffer> out = [dev newBufferWithLength:3 * 64 * 16 options:0];
+		memset(out.contents, 0xff, out.length);
+		static const uint16_t idx[2] = {21, 1};
+		id<MTLBuffer> ib = [dev newBufferWithBytes:idx length:sizeof idx options:0];
+		id<MTLTexture> rt = tex2d(MTLPixelFormatRGBA8Unorm, 4, 4, NO, MTLTextureUsageRenderTarget);
+		BOOL ok = NO;
+		if (p) {
+			t2Pass(rt, MTLClearColorMake(0, 0, 0, 1), nil, ^(id<MTLRenderCommandEncoder> en) {
+				[en setRenderPipelineState:p];
+				[en setVertexBuffer:out offset:0 atIndex:1];
+				[en drawIndexedPrimitives:MTLPrimitiveTypePoint indexCount:2 indexType:MTLIndexTypeUInt16 indexBuffer:ib
+				        indexBufferOffset:0 instanceCount:3];
+			});
+			const uint32_t *o = (const uint32_t *)out.contents + 4 * (2 * 64 + 21);
+			ok = o[0] == 21 && o[1] == 1 && o[2] == 5 && o[3] == 47;
+			result("path-T4", ok, @"instance 2, vertex 21: v %u k %u j %u g %u want 21 1 5 47", o[0], o[1], o[2], o[3]);
+		} else
+			result("path-T4", NO, @"pipeline: %@", e.localizedDescription);
+	}
+	// T1 and T8 into RG16Float (cleared to 0), read back as signed floats
+	MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+	d.vertexFunction = [l newFunctionWithName:@"v_pos2"];
+	d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+	d.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+	d.colorAttachments[1].pixelFormat = MTLPixelFormatRG16Float;
+	d.colorAttachments[1].blendingEnabled = YES;
+	d.colorAttachments[1].sourceRGBBlendFactor = d.colorAttachments[1].destinationRGBBlendFactor = MTLBlendFactorOne;
+	d.colorAttachments[1].sourceAlphaBlendFactor = d.colorAttachments[1].destinationAlphaBlendFactor = MTLBlendFactorOne;
+	d.fragmentFunction = [l newFunctionWithName:@"f_interior"];
+	id<MTLRenderPipelineState> pAdd = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+	d.fragmentFunction = [l newFunctionWithName:@"f_const1"];
+	d.colorAttachments[1].rgbBlendOperation = d.colorAttachments[1].alphaBlendOperation = MTLBlendOperationMax;
+	id<MTLRenderPipelineState> pMax = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+	if (!pAdd || !pMax) { result("path-T1", NO, @"pipelines: %@", e.localizedDescription); return; }
+	// clockwise on screen (front) and the same triangle reversed (back), both over the whole 8x8 target
+	static const float cw[6] = {-1, -1, -1, 3, 3, -1}, ccw[6] = {-1, -1, 3, -1, -1, 3};
+	float (^run)(NSArray *, BOOL) = ^float(NSArray *tris, BOOL distFirst) {
+		id<MTLTexture> c0 = tex2d(MTLPixelFormatRGBA8Unorm, 8, 8, NO, MTLTextureUsageRenderTarget);
+		id<MTLTexture> c1 = tex2d(MTLPixelFormatRG16Float, 8, 8, NO, MTLTextureUsageRenderTarget);
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		rp.colorAttachments[0].texture = c0;
+		rp.colorAttachments[1].texture = c1;
+		rp.colorAttachments[1].loadAction = MTLLoadActionClear;
+		rp.colorAttachments[1].storeAction = MTLStoreActionStore;
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+		static const float v03[2] = {0, 0.3f};
+		if (distFirst) {
+			[en setRenderPipelineState:pMax];
+			[en setVertexBytes:cw length:sizeof cw atIndex:0];
+			[en setFragmentBytes:v03 length:sizeof v03 atIndex:0];
+			[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		}
+		[en setRenderPipelineState:pAdd];
+		for (NSValue *t in tris) {
+			[en setVertexBytes:t.pointerValue length:sizeof cw atIndex:0];
+			[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		}
+		[en endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		__fp16 px[2 * 64];
+		[c1 getBytes:px bytesPerRow:8 * 4 fromRegion:MTLRegionMake2D(0, 0, 8, 8) mipmapLevel:0];
+		return (float)px[2 * (4 * 8 + 4) + 1];
+	};
+	NSValue *F = [NSValue valueWithPointer:cw], *B = [NSValue valueWithPointer:ccw];
+	float g1 = run(@[F], NO), g2 = run(@[B], NO), g3 = run(@[F, B], NO), g4 = run(@[F, F], NO);
+	result("path-T1", g1 == 1.0f && g2 == -1.0f && g3 == 0.0f && g4 == 2.0f,
+	       @"front_facing-only fragment into [[color(1)]]: front %g back %g both %g front twice %g want 1 -1 0 2", g1, g2, g3, g4);
+	float g8 = run(@[B], YES);
+	result("path-T8", fabsf(g8 - (-0.7f)) < 0.002f, @"MAX 0.3 then ADD -1: G %g want -0.7", g8);
+	// T9 / T11: mode 2 shape for negative windings (non-zero rule), the coverage read only when S.w bit 6 is set
+	struct { float G; uint32_t k8; float want; } rows[] = {
+		{0.25f, 1, 0.5f}, {-0.75f, 3, 1}, {-0.75f, 1, 1}, {-0.75f, 2, 0.75f}, {-1.0f, 2, 1}, {-1.6f, 2, 0.6f}, {1.25f, 2, 0.75f}};
+	BOOL all = YES;
+	NSMutableString *got = [NSMutableString string];
+	for (size_t ri = 0; ri < sizeof rows / sizeof rows[0]; ri++) {
+		__typeof__(rows[0]) r = rows[ri];
+		for (int pred = 1; pred >= 0; pred--) {
+			uint32_t S[4] = {0x80u | (r.k8 << 8), 0, 0, pred ? 0x40u : 0u};
+			MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
+			[cv setConstantValue:S type:MTLDataTypeUInt4 atIndex:0];
+			id<MTLFunction> fa = [l newFunctionWithName:@"f_accum" constantValues:cv error:&e];
+			MTLRenderPipelineDescriptor *da = [MTLRenderPipelineDescriptor new];
+			da.vertexFunction = [l newFunctionWithName:@"v_pos2"];
+			da.fragmentFunction = fa;
+			da.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+			da.colorAttachments[1].pixelFormat = MTLPixelFormatRG16Float;
+			id<MTLRenderPipelineState> pa = fa ? [dev newRenderPipelineStateWithDescriptor:da error:&e] : nil;
+			if (!pa) { all = NO; [got appendFormat:@" pipeline(%@)", e.localizedDescription]; continue; }
+			id<MTLTexture> c0 = tex2d(MTLPixelFormatRGBA8Unorm, 8, 8, NO, MTLTextureUsageRenderTarget);
+			id<MTLTexture> c1 = tex2d(MTLPixelFormatRG16Float, 8, 8, NO, MTLTextureUsageRenderTarget);
+			MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+			rp.colorAttachments[0].texture = c0;
+			rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+			rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+			rp.colorAttachments[1].texture = c1;
+			rp.colorAttachments[1].loadAction = MTLLoadActionClear;
+			rp.colorAttachments[1].clearColor = MTLClearColorMake(0, r.G, 0, 0);
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+			[en setRenderPipelineState:pa];
+			[en setVertexBytes:cw length:sizeof cw atIndex:0];
+			[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+			[en endEncoding];
+			[cb commit];
+			[cb waitUntilCompleted];
+			uint8_t px[4 * 64];
+			[c0 getBytes:px bytesPerRow:32 fromRegion:MTLRegionMake2D(0, 0, 8, 8) mipmapLevel:0];
+			float v = px[4 * (4 * 8 + 4)] / 255.0f, w = pred ? r.want : 0.0f; // no coverage read: G = 0, shape 0
+			BOOL ok = fabsf(v - w) <= 1.5f / 255.0f;
+			all = all && ok;
+			[got appendFormat:@" %s(G %g k8 %u%s %.3f)", ok ? "" : "BAD", r.G, r.k8, pred ? "" : " nocov", v];
+		}
+	}
+	result("path-T9", all, @"accumulator shape, uint4 function constant, derived constants, predicated [[color(1)]]:%@", got);
+}
+
 static void fconstCases(void)
 {
 	NSError *e = nil;
@@ -1810,6 +1993,8 @@ int main(int argc, char **argv)
 			textureCases();
 		if (want(only, @"t2"))
 			t2Cases();
+		if (want(only, @"path"))
+			pathCases();
 		if (want(only, @"wind"))
 			windCases();
 		if (want(only, @"fconst"))
