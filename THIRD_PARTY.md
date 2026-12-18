@@ -391,3 +391,19 @@ wasmtime repository, https://github.com/bytecodealliance/wasmtime) and their dep
 Cranelift is licensed Apache-2.0 WITH LLVM-exception. An m27aot binary built with the feature must carry the
 Apache-2.0 licence text and the crates' NOTICE files where they have one; the LLVM exception removes the
 attribution requirement for the x86 code it generates.
+
+## Mesa, the Khronos Vulkan loader, headers and tools, LLVM (Vulkan for macOS guests)
+
+`tools/m27/virtio3d/build-vulkan.sh` fetches these at pinned versions (SHA-256 checked) and builds the Vulkan package
+for macOS guests; no source of theirs is in this repository except our patches to Mesa in `tools/m27/virtio3d/mesa/`.
+
+- Mesa 26.3.1 (https://mesa3d.org): the Venus and lavapipe Vulkan drivers and the device-select layer, MIT (Mesa's
+  summary of the licences of its parts is `docs/license.rst`). `mesa/vn_renderer_anathema.c` follows Mesa's
+  `src/virtio/vulkan/vn_renderer_virtgpu.c` (Copyright 2020 Google LLC, MIT) and keeps that notice; the patches
+  `mesa/0001`-`0005` are ours, MIT, applied to Mesa's MIT files.
+- Vulkan-Loader, Vulkan-Tools (vulkaninfo) and Vulkan-Headers 1.4.363 (https://github.com/KhronosGroup), Apache-2.0
+  (the headers Apache-2.0 OR MIT).
+- LLVM 23.1.5 (https://llvm.org), Apache-2.0 WITH LLVM-exception, linked statically into lavapipe.
+
+The package carries their licence texts in `/Library/Anathema/Vulkan/LICENSES`; a copy of the package must keep them.
+

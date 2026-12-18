@@ -1,3 +1,11 @@
+wsi: zero-copy present and direct scanout on Anathema
+
+The swapchain image's host-visible buffer is wrapped as the IOSurface WindowServer composites (MESA_WSI_METAL_ZERO_COPY=0
+for the copy); a full-screen window can be scanned out directly (MESA_WSI_METAL_SCANOUT=1, off by default).
+
+Copyright 2026 Anathema contributors
+SPDX-License-Identifier: MIT (the same licence as the Mesa files it changes)
+
 diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
 index f2127d0..c9d9080 100644
 --- a/src/virtio/vulkan/vn_wsi.c
