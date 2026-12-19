@@ -516,9 +516,15 @@ impl App {
 
     // ---- check this PC (6.2) ---------------------------------------------------------------------------------
     /// Why macOS cannot be installed on this PC at all, if so.
-    pub(crate) fn blocked(&self) -> Option<String> {
+    pub fn blocked(&self) -> Option<String> {
         let hw = &self.snap.hw;
         hw.items.iter().find(|i| matches!(i.item.as_str(), "cpu" | "firmware") && i.status == Support::Unsupported).map(|i| match i.item.as_str() {
+            // the shared table's verdict for an Intel model the macOS kernel has no entry for: the installation
+            // would run to its end and macOS would then start nothing, so this is said before any drive is offered
+            "cpu" if i.detail.contains("kernel does not know") => format!(
+                "macOS 27 doesn’t know its processor ({}) yet. Intel processors of the 12th generation and later, and a few others (11th generation, some Celeron, Pentium and Xeon models), don’t work for now: the installation would finish, but macOS would not start. Nothing on this PC has been changed. Another PC may work.",
+                processor_name(&i.name)
+            ),
             "cpu" => format!("macOS can’t run on its processor ({}). There is nothing to change in the PC for that; another PC may work.", processor_name(&i.name)),
             _ => "It was started the old way (BIOS or “legacy” mode), and macOS needs UEFI. Choose UEFI in the PC’s setup screen, then start the installer again.".to_string(),
         })

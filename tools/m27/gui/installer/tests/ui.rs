@@ -485,3 +485,23 @@ fn a_hot_pc_is_slowed_and_the_user_is_told() {
     assert_eq!(st.sim.speed.load(Ordering::SeqCst), 100, "the PC was not given back at full speed");
     assert!(!i.cooling.active());
 }
+
+/// An Intel processor the macOS kernel has no entry for (12th generation and later): the installation would run to
+/// its end, erase the drive, and macOS would then start nothing. The installer says so on "Check this PC" and goes no
+/// further: no licence, no drive list, nothing erased.
+#[test]
+fn a_processor_the_kernel_does_not_know_stops_before_any_drive_is_offered() {
+    let mut st = stage("newcpu");
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    assert!(st.click("Begin"));
+    assert_eq!(st.app.screen, Screen::ThisPc);
+    st.wait("the hardware check", |s| s.hw.done).unwrap();
+    let why = st.app.blocked().expect("the processor blocks the installation");
+    assert!(why.contains("doesn’t know its processor") && why.contains("12th generation") && why.contains("would not start"), "{why}");
+    assert!(why.contains("i5-13400"), "the processor is named: {why}");
+    // "Next" is there and does nothing
+    st.click("Next");
+    st.settle();
+    assert_eq!(st.app.screen, Screen::ThisPc);
+    assert!(log_text(&st).lines().all(|l| !l.contains("erasing")));
+}
