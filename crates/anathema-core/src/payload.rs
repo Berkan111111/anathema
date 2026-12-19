@@ -357,7 +357,7 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
-    for name in ["user", "shd.b64", "kcpassword"] {
+    for name in ["user", "fullname", "shd.b64", "kcpassword"] {
         if account.join(name).exists() {
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
@@ -432,7 +432,9 @@ mod tests {
         let ll = "Library/Preferences/com.apple.loginwindow.plist";
         for autologin in [false, true] {
             let (account, pay, tree) = (work.join(format!("account-{autologin}")), work.join(format!("pay-{autologin}")), work.join(format!("tree-{autologin}")));
-            credentials(&account, "mallory", "", "correct horse", autologin).unwrap();
+            // one of the two accounts has a full name: it must reach the record the login window reads
+            let full = if autologin { "" } else { "Mallory Kite" };
+            credentials(&account, "mallory", full, "correct horse", autologin).unwrap();
             assert_eq!(fs::read_to_string(account.join("user")).unwrap(), "mallory\n");
             assert!(!fs::read_to_string(account.join("shd.b64")).unwrap().is_empty());
             assert_eq!(account.join("kcpassword").exists(), autologin);
@@ -482,6 +484,9 @@ mod tests {
 
             // the record carries the PBKDF2 blob of exactly this password and salt
             let rec = Value::from_file(tree.join("private/var/db/dslocal/nodes/Default/users/mallory.plist")).unwrap();
+            let text = |k: &str| rec.as_dictionary().unwrap().get(k).unwrap().as_array().unwrap()[0].as_string().unwrap().to_string();
+            assert_eq!(text("name"), "mallory");
+            assert_eq!(text("realname"), if full.is_empty() { "mallory" } else { "Mallory Kite" }, "the login window's name");
             let shd = rec.as_dictionary().unwrap().get("ShadowHashData").unwrap().as_array().unwrap()[0].as_data().unwrap().to_vec();
             let shd = Value::from_reader(std::io::Cursor::new(shd)).unwrap();
             let p = shd.as_dictionary().unwrap().get("SALTED-SHA512-PBKDF2").unwrap().as_dictionary().unwrap();
