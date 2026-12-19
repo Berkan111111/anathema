@@ -417,6 +417,15 @@ mod tests {
         assert_eq!(super::credentials(&d, "alice", "", "correct horse", false).unwrap(), a);
         assert!(!d.join("fullname").exists());
         assert!(super::credentials(&d, "alice", "two\nlines", "correct horse", false).is_err());
+        // names are counted in characters, not bytes: 80 two-byte letters pass, 81 do not; nothing is cut or changed
+        for name in ["Zoë O’Brien-Núñez", "D'Arcy O'Neil", "李小龍", &"é".repeat(80)] {
+            super::credentials(&d, "alice", name, "correct horse", false).unwrap();
+            assert_eq!(fs::read_to_string(d.join("fullname")).unwrap(), format!("{name}\n"));
+        }
+        assert!(super::credentials(&d, "alice", &"é".repeat(81), "correct horse", false).is_err());
+        // spaces around the name are not part of it
+        super::credentials(&d, "alice", "  Ada Lovelace ", "correct horse", false).unwrap();
+        assert_eq!(fs::read_to_string(d.join("fullname")).unwrap(), "Ada Lovelace\n");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -433,7 +442,8 @@ mod tests {
         for autologin in [false, true] {
             let (account, pay, tree) = (work.join(format!("account-{autologin}")), work.join(format!("pay-{autologin}")), work.join(format!("tree-{autologin}")));
             // one of the two accounts has a full name: it must reach the record the login window reads
-            let full = if autologin { "" } else { "Mallory Kite" };
+            // with an accent, an apostrophe and a letter outside Latin-1, which the record must keep as they are
+            let full = if autologin { "" } else { "Zoë O’Brien-Núñez Šimić" };
             credentials(&account, "mallory", full, "correct horse", autologin).unwrap();
             assert_eq!(fs::read_to_string(account.join("user")).unwrap(), "mallory\n");
             assert!(!fs::read_to_string(account.join("shd.b64")).unwrap().is_empty());
@@ -486,7 +496,7 @@ mod tests {
             let rec = Value::from_file(tree.join("private/var/db/dslocal/nodes/Default/users/mallory.plist")).unwrap();
             let text = |k: &str| rec.as_dictionary().unwrap().get(k).unwrap().as_array().unwrap()[0].as_string().unwrap().to_string();
             assert_eq!(text("name"), "mallory");
-            assert_eq!(text("realname"), if full.is_empty() { "mallory" } else { "Mallory Kite" }, "the login window's name");
+            assert_eq!(text("realname"), if full.is_empty() { "mallory" } else { full }, "the login window's name");
             let shd = rec.as_dictionary().unwrap().get("ShadowHashData").unwrap().as_array().unwrap()[0].as_data().unwrap().to_vec();
             let shd = Value::from_reader(std::io::Cursor::new(shd)).unwrap();
             let p = shd.as_dictionary().unwrap().get("SALTED-SHA512-PBKDF2").unwrap().as_dictionary().unwrap();
