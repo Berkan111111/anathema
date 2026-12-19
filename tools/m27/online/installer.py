@@ -347,7 +347,8 @@ def copy_verified(image, device, size, used=None):
     require(got.digest() == want.digest(), "Read-back failed")
 
 
-def populate(efi, apfs, root, out, disk, seq):
+def populate(efi, out, disk, seq):
+    """The boot partition. The macOS volume is already on its partition: the engine wrote it there (build --target)."""
     uuid = (out / "volume-uuid").read_text().strip()
     tree = out / "esp"
     args = (tree / "anathema/xargs.txt").read_text().split()
@@ -360,14 +361,11 @@ def populate(efi, apfs, root, out, disk, seq):
         f.truncate(ESP)
     run("mkfs.fat", "-F", "32", "-h", "2048", "-n", "ESP", fat)
     run("mcopy", "-s", "-i", fat, tree / "EFI", tree / "anathema", "::/")
-    print("Writing and verifying APFS and EFI. Do not interrupt.")
+    print("Writing and verifying the boot partition. Do not interrupt.")
     confirm_drive(disk, seq)
-    used = int((out / "apfs.used").read_text().strip())
     t = time.monotonic()
-    copy_verified(out / "apfs.img", apfs, root, used)
-    note(f"image write: {used / 1e9:.1f} GB written and read back in {time.monotonic() - t:.0f} s")
-    confirm_drive(disk, seq)
     copy_verified(fat, efi, ESP)
+    note(f"boot partition written and read back in {time.monotonic() - t:.0f} s")
 
 
 def install(usb=False, tail=False):
@@ -424,10 +422,12 @@ def install(usb=False, tail=False):
             note("downloading macOS 27.3")
             seen = engine("fetch", "--cache", cache, "--accept-license", "--license-sha256", digest)
             require(seen == terms, "License changed. Installation stopped.")
+            # the engine writes the macOS volume straight onto its partition, so check the drive first
+            confirm_drive(disk, seq)
             engine("build", "--cache", cache, "--out", out, "--assets", ASSETS, "--installed",
-                   "--clang", CLANG, "--size", str(root), "--aot", "all",
+                   "--target", apfs, "--clang", CLANG, "--size", str(root), "--aot", "all",
                    "--jobs", str(max(2, os.cpu_count() or 2)), "--password-stdin", password=password)
-            populate(efi, apfs, root, out, disk, seq)
+            populate(efi, out, disk, seq)
         finally:
             os.environ.pop("TMPDIR", None)
             run("umount", WORK)

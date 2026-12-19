@@ -139,7 +139,7 @@ class GuardTests(unittest.TestCase):
             (out / "volume-uuid").write_text("fedcba98-1234-1234-1234-123456789abc")
             (out / "esp/anathema/xargs.txt").write_text("boot-uuid=0000")
             with self.assertRaisesRegex(RuntimeError, "UUID"):
-                i.populate("efi", "apfs", i.ROOT_MIN, out, EMPTY, "13")
+                i.populate("efi", out, EMPTY, "13")
             write.assert_not_called()
 
     def test_wrong_size_and_readback(self):
