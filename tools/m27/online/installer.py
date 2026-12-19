@@ -28,10 +28,10 @@ ESP = 200 * MIB
 ROOT_MIN = 40 * GIB
 ROOT_DEFAULT = 64 * GIB
 ROOT_MAX = 512 * GIB
-# The build area. Without the range fetch the peak was about 100 GiB. With it (download 10 GB instead of 18, no
-# aot_shared_cache, download store removed after the extract step) destinal measured 58.7 GB; 72 GiB leaves a quarter
-# of margin. Every install logs its own peak ("peak scratch") so this can be checked against real runs.
-SCRATCH = 72 * GIB
+# The build area. A full install on a 119 GiB virtual disk with the range fetch measured a peak of 70.7 GiB of 72 in
+# use (inputs, translated programs and the finished volume image all sit there at the end of the volume write), so
+# this keeps about 13% above that. Every install logs its own "peak scratch" to check it against real runs.
+SCRATCH = 80 * GIB
 MIN_DISK = ESP + ROOT_MIN + SCRATCH + 2 * GIB
 WORK = Path("/run/anathema")
 MAPPER = "/dev/mapper/ana-build"
@@ -192,6 +192,17 @@ def select_disk():
     return matches[0]
 
 
+def boot_entry(device):
+    """Add a UEFI boot entry for the new disk. Best effort: firmware that boots the removable path needs none."""
+    try:
+        failed = sp.run(["efibootmgr", "--create", "--disk", device, "--part", "1", "--label", "Anathema",
+                         "--loader", "\\EFI\\BOOT\\BOOTX64.EFI"], stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode
+    except OSError:
+        failed = True
+    if failed:
+        print("No UEFI boot entry was added. Pick the new disk in the boot menu.")
+
+
 def partition(path, n):
     return path + ("p" if path[-1].isdigit() else "") + str(n)
 
@@ -339,13 +350,14 @@ def install():
     confirm_drive(disk, seq)
     run("sgdisk", "-d", "3", "-t", "2:af0a", "-t", "1:ef00", "/dev/" + disk["name"])
     run("sync")
+    boot_entry("/dev/" + disk["name"])
     note(f"done. peak RAM in use {PEAK['used_mib']} MiB, peak scratch {PEAK['scratch_gib']:.1f} GiB of {SCRATCH // GIB}. Shut down, remove the USB and select the new UEFI disk.")
 
 
 def main():
     check_assets()
     watch_memory()
-    print("\nAnathema 27.3 (26C5056a) | Online installer\n")
+    print("\nAnathema 27.3 | Online installer\n")
     print("A dedicated empty SSD is required. Nothing is written until you confirm erasure.")
     while True:
         try:

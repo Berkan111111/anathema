@@ -1,4 +1,4 @@
-# Online installer for 27.3 (26C5056a)
+# Online installer for macOS 27.3
 
 This experimental **1,536 MiB** UEFI image boots Debian into a text installer. A nominal 2 GB USB
 is sufficient. The target PC needs no installed OS and no second computer during installation.
@@ -26,7 +26,7 @@ catalog after license review. The engine fetches the matching kernel kit (KDK) i
 ## Install on a blank test drive
 
 **4** lists only empty, fixed SATA or NVMe devices with a serial number, 512-byte logical
-sectors and at least 172 GiB (a nominal 256 GB SSD is a practical choice). The installer
+sectors and at least 123 GiB (a nominal 256 GB SSD is a practical choice). The installer
 refuses USB, hot-plug, read-only, partitioned, mounted or signature-bearing targets.
 A disk containing an empty GPT still counts as partitioned. Do not use a disk with data to keep.
 
@@ -71,10 +71,11 @@ The Debian packages come from signed trixie repositories, so builds on different
 
 ## Disk layout
 
-A 200 MiB EFI partition, then the system container, then an encrypted scratch partition of 100 GiB. The container
-takes everything else up to 512 GiB. Scratch holds the download, the unpacked installer, the translated programs
-and the image while it is built, and is deleted at the end, so its space stays unallocated. Only the used front
-of the container is written and read back.
+A 200 MiB EFI partition, then the system container (you choose its size: 40 GiB minimum, 64 GiB standard, or all
+that fits up to 512 GiB), then an encrypted scratch partition of 80 GiB. Scratch holds the download (10 GB with the
+range fetch), the unpacked installer, the translated programs and the finished volume image while it is built, and is
+deleted at the end, so its space stays unallocated. A full install on a 119 GiB virtual disk used 70.7 GiB of scratch
+at its peak. Only the used front of the container is written and read back.
 
 ## Tests
 
