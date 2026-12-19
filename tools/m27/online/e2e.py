@@ -112,6 +112,8 @@ def main():
                     s.send(PASSWORD + "\r")
                     s.expect(r"Repeat password > ")
                     s.send(PASSWORD + "\r")
+                    s.expect(r"Size \(Enter for standard\) > ")
+                    s.send(os.getenv("MACOS_SIZE", "") + "\r")
                     m = s.expect(r"Type (ERASE \S+ \S+) to begin > ")
                     s.send(m.group(1).decode() + "\r")
                     t_install = time.monotonic()

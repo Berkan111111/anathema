@@ -29,7 +29,7 @@ class GuardTests(unittest.TestCase):
         with patch.object(i, "disks", return_value=[dict(EMPTY, serial="changed")]), \
              patch.object(i, "run") as command:
             with self.assertRaisesRegex(RuntimeError, "Drive changed"):
-                i.prepare(EMPTY, "13")
+                i.prepare(EMPTY, "13", i.ROOT_DEFAULT)
             command.assert_not_called()
 
     def test_replugged_disk(self):
@@ -42,10 +42,32 @@ class GuardTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "signatures"):
                 i.blank(EMPTY)
 
-    def test_root_fills_the_disk_up_to_the_cap(self):
-        self.assertEqual(i.root_size(EMPTY), (EMPTY["size"] - i.ESP - i.SCRATCH - 4 * i.MIB) // i.GIB * i.GIB)
-        self.assertGreaterEqual(i.root_size(EMPTY), i.ROOT_MIN)
-        self.assertEqual(i.root_size(dict(EMPTY, size=4 << 40)), i.ROOT_MAX)
+    def test_size_choices(self):
+        big = dict(EMPTY, size=256 * i.GIB)
+        self.assertEqual(i.root_size(big), i.ROOT_DEFAULT)
+        self.assertEqual(i.root_size(big, "min"), i.ROOT_MIN)
+        room = (256 * i.GIB - i.ESP - i.SCRATCH - 4 * i.MIB) // i.GIB * i.GIB
+        self.assertEqual(i.root_size(big, "max"), room)
+        self.assertEqual(i.root_size(big, 100 * i.GIB + 5), 100 * i.GIB)
+        with self.assertRaisesRegex(RuntimeError, "at least"):
+            i.root_size(big, i.ROOT_MIN - i.GIB)
+        with self.assertRaisesRegex(RuntimeError, "room for at most"):
+            i.root_size(big, room + i.GIB)
+        self.assertEqual(i.root_room(dict(EMPTY, size=4 << 40)), i.ROOT_MAX)
+
+    def test_smallest_drive_holds_the_floor(self):
+        self.assertGreaterEqual(i.MIN_DISK, i.ESP + i.ROOT_MIN + i.SCRATCH)
+        self.assertEqual(i.root_room(EMPTY) >= i.ROOT_MIN, True)
+        self.assertTrue(i.eligible(dict(EMPTY, size=i.MIN_DISK)))
+
+    def test_chooser(self):
+        big = dict(EMPTY, size=256 * i.GIB)
+        for typed, want in [("", i.ROOT_DEFAULT), ("1", i.ROOT_MIN), ("80", 80 * i.GIB), ("80 GiB", 80 * i.GIB)]:
+            with patch("builtins.input", return_value=typed):
+                self.assertEqual(i.choose_root(big), want, typed)
+        with patch("builtins.input", return_value="lots"):
+            with self.assertRaises(RuntimeError):
+                i.choose_root(big)
 
     def test_only_the_used_prefix_is_written(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(i, "output", return_value="8"), patch.object(i, "run"):

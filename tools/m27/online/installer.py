@@ -23,8 +23,13 @@ ESP = 200 * MIB
 # The system container is as large as the disk allows, between these. The build (download, extracted
 # installer, translated programs, the image itself) lives in an encrypted partition behind it, which
 # is deleted at the end; that space stays unallocated.
-ROOT_MIN = 64 * GIB
+# The installed system measured 26.7 GB at the end of the build. The floor adds working room: swap files, logs,
+# caches and Spotlight took 2.3 GB in a 3 h session and swap failed at 255 MiB free, so keep at least 15 GiB spare.
+ROOT_MIN = 48 * GIB
+ROOT_DEFAULT = 64 * GIB
 ROOT_MAX = 512 * GIB
+# Peak use of the build area is logged at the end of every install (scratch peak); the first full run came close to
+# filling 100 GiB, so this does not shrink until that number does.
 SCRATCH = 100 * GIB
 MIN_DISK = ESP + ROOT_MIN + SCRATCH + 8 * GIB
 WORK = Path("/run/anathema")
@@ -59,7 +64,7 @@ def check_assets():
 
 
 T0 = time.monotonic()
-PEAK = {"used_mib": 0}
+PEAK = {"used_mib": 0, "scratch_gib": 0.0}
 
 
 def note(text):
@@ -83,6 +88,19 @@ def watch_memory():
             except (OSError, ValueError, KeyError):
                 pass
             time.sleep(2)
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def watch_scratch():
+    """Remember the most of the build area in use (the scratch peak that sets the smallest usable drive)."""
+    def loop():
+        while WORK.is_mount():
+            try:
+                u = shutil.disk_usage(WORK)
+                PEAK["scratch_gib"] = max(PEAK["scratch_gib"], (u.total - u.free) / GIB)
+            except OSError:
+                pass
+            time.sleep(5)
     threading.Thread(target=loop, daemon=True).start()
 
 
@@ -177,16 +195,38 @@ def partition(path, n):
     return path + ("p" if path[-1].isdigit() else "") + str(n)
 
 
-def root_size(d):
-    free = d["size"] - ESP - SCRATCH - 4 * MIB
-    return min(ROOT_MAX, free // GIB * GIB)
+def root_room(d):
+    """The most the system partition can take: everything but the boot partition and the build area."""
+    return min(ROOT_MAX, (d["size"] - ESP - SCRATCH - 4 * MIB) // GIB * GIB)
 
 
-def prepare(d, seq):
+def root_size(d, choice=None):
+    """The system partition for `choice` (bytes, or "min", "default", "max"), clamped to what the disk has."""
+    room = root_room(d)
+    want = {"min": ROOT_MIN, "default": ROOT_DEFAULT, "max": room, None: ROOT_DEFAULT}.get(choice, choice)
+    require(isinstance(want, int) and want >= ROOT_MIN, f"The macOS partition needs at least {ROOT_MIN // GIB} GiB")
+    require(want <= room, f"This drive has room for at most {room // GIB} GiB of macOS")
+    return want // GIB * GIB
+
+
+def choose_root(d):
+    room = root_room(d) // GIB
+    print(f"\nHow much of the drive should macOS get? (the rest stays unpartitioned and untouched)")
+    print(f"  1  minimum  {ROOT_MIN // GIB} GiB      2  standard  {ROOT_DEFAULT // GIB} GiB      3  all that fits  {room} GiB")
+    print(f"  or type a size in GiB between {ROOT_MIN // GIB} and {room}")
+    answer = input("Size (Enter for standard) > ").strip().lower().removesuffix("gib").removesuffix("g").strip()
+    choice = {"": "default", "1": "min", "2": "default", "3": "max"}.get(answer)
+    if choice is None:
+        require(answer.isdigit(), "Type 1, 2, 3 or a number of GiB")
+        choice = int(answer) * GIB
+    return root_size(d, choice)
+
+
+def prepare(d, seq, root):
     require(d in disks() and eligible(d), "Drive changed, cancelled")
+    require(ROOT_MIN <= root <= root_room(d), "Unexpected macOS size")
     path = blank(d)
     confirm_drive(d, seq)
-    root = root_size(d)
     # Reserve the final partitions before building. Keep them unbootable until verification.
     run("sgdisk", "-o", "-n", "1:2048:+200M", "-t", "1:8300",
         "-n", f"2:0:+{root // GIB}G", "-t", "2:8300", "-n", "3:0:0", "-t", "3:8309", path)
@@ -266,10 +306,11 @@ def install():
         password = getpass.getpass("New password for the anathema account > ")
         require(len(password) >= 4 and password.isprintable(), "Use at least four printable characters")
         require(password == getpass.getpass("Repeat password > "), "Passwords did not match")
+    root = choose_root(disk)
     phrase = f"ERASE {disk['name']} {disk['serial'][-6:]}"
-    print(f"Erase {disk['model']} ({disk['size'] // GIB} GiB), including all data.")
+    print(f"Erase {disk['model']} ({disk['size'] // GIB} GiB), including all data. macOS gets {root // GIB} GiB.")
     require(input(f"Type {phrase} to begin > ") == phrase, "Cancelled")
-    (efi, apfs, scratch), root = prepare(disk, seq)
+    efi, apfs, scratch = prepare(disk, seq, root)
     WORK.mkdir(mode=0o700, exist_ok=True)
     run("cryptsetup", "open", "--type", "plain", "--cipher", "aes-xts-plain64",
         "--key-size", "512", "--key-file", "-", scratch, "ana-build", input=os.urandom(64))
@@ -278,6 +319,7 @@ def install():
         run("mount", "-o", "nodev,nosuid", MAPPER, WORK)
         try:
             os.environ["TMPDIR"] = str(WORK)
+            watch_scratch()
             cache, out = WORK / "cache", WORK / "out"
             digest = hashlib.sha256(terms.encode()).hexdigest()
             note("downloading macOS 27.3")
@@ -295,7 +337,7 @@ def install():
     confirm_drive(disk, seq)
     run("sgdisk", "-d", "3", "-t", "2:af0a", "-t", "1:ef00", "/dev/" + disk["name"])
     run("sync")
-    note(f"done. peak RAM in use {PEAK['used_mib']} MiB. Shut down, remove the USB and select the new UEFI disk.")
+    note(f"done. peak RAM in use {PEAK['used_mib']} MiB, peak scratch {PEAK['scratch_gib']:.1f} GiB of {SCRATCH // GIB}. Shut down, remove the USB and select the new UEFI disk.")
 
 
 def main():
