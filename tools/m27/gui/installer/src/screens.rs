@@ -51,7 +51,8 @@ impl App {
             Screen::ThisPc if s.hw.done && !self.tried_anyway && self.wont_start().is_some() => {
                 Foot::default().back(true).button(Btn::Plain, "Try anyway", true, Act::TryAnyway).button(Btn::Primary, "Shut down", true, Act::PowerOff)
             }
-            Screen::ThisPc => Foot::default().back(true).button(Btn::Primary, "Next", s.hw.done, Act::Next),
+            // a check that could not be made is no reason to stop either: the screen says "you can still go on"
+            Screen::ThisPc => Foot::default().back(true).button(Btn::Primary, "Next", s.hw.done || s.hw.error.is_some(), Act::Next),
             // Agree has no ring and is not the default: Return never accepts (6.3)
             Screen::Licence => {
                 let ready = matches!(s.licence, Licence::Ready { .. });
