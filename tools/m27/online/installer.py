@@ -23,15 +23,16 @@ ESP = 200 * MIB
 # The system container is as large as the disk allows, between these. The build (download, extracted
 # installer, translated programs, the image itself) lives in an encrypted partition behind it, which
 # is deleted at the end; that space stays unallocated.
-# The installed system measured 26.7 GB at the end of the build. The floor adds working room: swap files, logs,
-# caches and Spotlight took 2.3 GB in a 3 h session and swap failed at 255 MiB free, so keep at least 15 GiB spare.
-ROOT_MIN = 48 * GIB
+# The installed system measured 26.7 GB (24.9 GiB) at the end of the build. The floor adds about 15 GB of working
+# room: swap files, logs, caches and Spotlight took 2.3 GB in a 3 h session and swap failed at 255 MiB free.
+ROOT_MIN = 40 * GIB
 ROOT_DEFAULT = 64 * GIB
 ROOT_MAX = 512 * GIB
-# Peak use of the build area is logged at the end of every install (scratch peak); the first full run came close to
-# filling 100 GiB, so this does not shrink until that number does.
-SCRATCH = 100 * GIB
-MIN_DISK = ESP + ROOT_MIN + SCRATCH + 8 * GIB
+# The build area. Without the range fetch the peak was about 100 GiB. With it (download 10 GB instead of 18, no
+# aot_shared_cache, download store removed after the extract step) destinal measured 58.7 GB; 72 GiB leaves a quarter
+# of margin. Every install logs its own peak ("peak scratch") so this can be checked against real runs.
+SCRATCH = 72 * GIB
+MIN_DISK = ESP + ROOT_MIN + SCRATCH + 2 * GIB
 WORK = Path("/run/anathema")
 MAPPER = "/dev/mapper/ana-build"
 CLANG = "/usr/bin/clang-19"
@@ -203,7 +204,8 @@ def root_room(d):
 def root_size(d, choice=None):
     """The system partition for `choice` (bytes, or "min", "default", "max"), clamped to what the disk has."""
     room = root_room(d)
-    want = {"min": ROOT_MIN, "default": ROOT_DEFAULT, "max": room, None: ROOT_DEFAULT}.get(choice, choice)
+    standard = min(ROOT_DEFAULT, room // GIB * GIB)
+    want = {"min": ROOT_MIN, "default": standard, "max": room, None: standard}.get(choice, choice)
     require(isinstance(want, int) and want >= ROOT_MIN, f"The macOS partition needs at least {ROOT_MIN // GIB} GiB")
     require(want <= room, f"This drive has room for at most {room // GIB} GiB of macOS")
     return want // GIB * GIB
@@ -212,7 +214,7 @@ def root_size(d, choice=None):
 def choose_root(d):
     room = root_room(d) // GIB
     print(f"\nHow much of the drive should macOS get? (the rest stays unpartitioned and untouched)")
-    print(f"  1  minimum  {ROOT_MIN // GIB} GiB      2  standard  {ROOT_DEFAULT // GIB} GiB      3  all that fits  {room} GiB")
+    print(f"  1  minimum  {ROOT_MIN // GIB} GiB      2  standard  {min(ROOT_DEFAULT // GIB, room)} GiB      3  all that fits  {room} GiB")
     print(f"  or type a size in GiB between {ROOT_MIN // GIB} and {room}")
     answer = input("Size (Enter for standard) > ").strip().lower().removesuffix("gib").removesuffix("g").strip()
     choice = {"": "default", "1": "min", "2": "default", "3": "max"}.get(answer)

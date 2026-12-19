@@ -49,6 +49,11 @@ class GuardTests(unittest.TestCase):
         room = (256 * i.GIB - i.ESP - i.SCRATCH - 4 * i.MIB) // i.GIB * i.GIB
         self.assertEqual(i.root_size(big, "max"), room)
         self.assertEqual(i.root_size(big, 100 * i.GIB + 5), 100 * i.GIB)
+        small = dict(EMPTY, size=128 * 10**9)
+        self.assertLess(i.root_size(small), i.ROOT_DEFAULT)
+        self.assertGreaterEqual(i.root_size(small), i.ROOT_MIN)
+        self.assertEqual(i.root_size(small, "max"), i.root_room(small))
+        self.assertTrue(i.eligible(small))
         with self.assertRaisesRegex(RuntimeError, "at least"):
             i.root_size(big, i.ROOT_MIN - i.GIB)
         with self.assertRaisesRegex(RuntimeError, "room for at most"):
