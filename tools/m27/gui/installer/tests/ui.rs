@@ -431,7 +431,8 @@ fn the_debug_note_is_there_only_when_the_parameter_opened_the_port() {
 }
 
 /// A newer core ends its steps itself and runs some side by side: two stages are active at once for a while, each
-/// ends when the core says so, and the installation finishes with every stage done.
+/// ends when the core says so, and the installation finishes with every stage done. The kernel it makes beside the
+/// extraction neither ends the unpacking nor opens the startup files, which come last.
 #[test]
 fn steps_that_run_side_by_side_are_followed() {
     let mut st = stage("speed=200,sidebyside");
@@ -445,6 +446,7 @@ fn steps_that_run_side_by_side_are_followed() {
         both |= active.contains(&"translate") && active.contains(&"assemble");
         // a stage behind the running ones is never left open
         assert!(!(active.contains(&"download") && active.contains(&"translate")), "{active:?}");
+        assert!(!(active.contains(&"boot") && active.len() > 1), "{active:?}");
         frames += 1;
         std::thread::sleep(std::time::Duration::from_millis(1));
         assert!(frames < 200_000, "the installation never ended");
@@ -457,6 +459,8 @@ fn steps_that_run_side_by_side_are_followed() {
     let log = log_text(&st);
     let (begun, done) = (log.find("stage: Putting the system together"), log.find("stage done: Preparing macOS for this PC"));
     assert!(both || matches!((begun, done), (Some(b), Some(d)) if b < d), "translating and putting together never ran at the same time");
+    let (startup, saved) = (log.find("stage: Preparing the startup files"), log.find("stage done: Saving macOS to the drive"));
+    assert!(matches!((saved, startup), (Some(v), Some(b)) if v < b), "the startup files were begun before the volume was written: {log}");
 }
 
 /// A PC that runs hot is slowed down by the installer itself, told so in plain words, and given back at full speed.
