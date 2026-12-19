@@ -409,3 +409,17 @@ wasmtime repository, https://github.com/bytecodealliance/wasmtime) and their dep
 Cranelift is licensed Apache-2.0 WITH LLVM-exception. An m27aot binary built with the feature must carry the
 Apache-2.0 licence text and the crates' NOTICE files where they have one; the LLVM exception removes the
 attribution requirement for the x86 code it generates.
+
+## NVIDIA open GPU kernel modules and GSP firmware (NVClean)
+
+`tools/m27/kext/NVClean` builds NVIDIA's open GPU kernel modules (https://github.com/NVIDIA/open-gpu-kernel-modules,
+tag 620.70.06; dual MIT/GPL-2.0, used under MIT) into its kext. Nothing of them is in this repository: `build.sh` fetches
+the tag at build time.
+
+NVIDIA's GSP firmware (`gsp_tu10x.bin`, `ucodes_tu10x.bin`, `gsp_ga10x.bin`, `ucodes_ga10x.bin`) comes from NVIDIA's
+Linux driver package `NVIDIA-Linux-x86_64-620.70.06.run` under the **NVIDIA Driver License Agreement** (v. February 25,
+2025), which is not an open source licence. Its section 1.1(d) allows distribution only for use with operating system
+kernels distributed under an OSI-approved open source licence, with the binaries unmodified (except uncompressing) and
+the Agreement provided to each recipient. Owner policy for Anathema: **builds we distribute contain no NVIDIA firmware**
+(`NVC_NO_FIRMWARE=1`); the installer fetches it on the user's own machine at install time, pinned by SHA-256, and shows
+NVIDIA's licence, as it does for Apple's files. Local builds for one's own machines may embed it (the default).
