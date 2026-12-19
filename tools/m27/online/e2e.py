@@ -219,7 +219,10 @@ def main():
                   f"{len(after) - len(kept_before)} entries added (ours: ESP + macOS; the build partition is removed)")
         rate = translation_rate(a.log)
         print(f"translation: {rate:.0f} programs/min" if rate else "translation rate not found in the log")
-        assert rate is None or rate >= 30, f"translation is too slow: {rate:.0f} programs per minute (need 30)"
+        # Cranelift runs at about 14 programs/min per core here; the C backend at about 1/min in total. The floor scales
+        # with the cores so a small host is not failed for being small and a regression to C always is.
+        floor = 6 * a.smp
+        assert rate is None or rate >= floor, f"translation is too slow: {rate:.0f} programs per minute (need {floor} on {a.smp} cores)"
         for k, v in stages.items():
             print(f"{k}: {v:.0f} s")
         print(f"console log: {a.log}  (the [  t s] lines are the installer's per-stage times)")
