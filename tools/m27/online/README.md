@@ -49,6 +49,30 @@ The installer will refuse the partially partitioned disk on retry. Successful re
 not establish that macOS can boot on a given PC. During QEMU shutdown Debian reported that the
 read-only live medium was still busy after the temporary build volume was detached, then powered off.
 
+## Install on a USB drive (experimental)
+
+Two extra menu items for people without a spare internal SSD. Menu **4** is unchanged and still
+refuses USB drives.
+
+**6** installs onto an empty USB drive. It needs a second USB drive, because the installer refuses
+the stick it booted from. The target follows the same rules as **4** (empty, 512-byte sectors, a
+serial number, no partitions, signatures or mounts, and the minimum size). The erase phrase is
+`ERASE USB <name> <serial tail>`. If the installer cannot tell which disk it booted from, the list is
+empty. No UEFI boot entry is written for a USB target.
+
+**7** (experimental) installs onto the stick the installer booted from. Lay the stick out as the
+installer's EFI partition followed by exactly one more partition (for example an empty exFAT data
+partition) of at least the minimum size. **7** replaces only that last partition with the EFI
+partition, the system partition (size chosen as in menu 4) and the scratch space. It never rewrites the
+partition table from scratch and refuses unless that partition is unmounted, not busy and large
+enough. The erase phrase is `ERASE PARTITION <name> <serial tail>`. The installer partition is kept.
+
+Afterwards the stick has two EFI partitions. The installer's GRUB menu gains **Boot Anathema macOS
+installed on this USB**, which finds `/anathema/xkernel` on the new partition and chainloads its loader.
+Verified on real hardware so far: menu **7** picks the right partition on a stick. Not verified: the
+partition rewrite, the GRUB chainload, and macOS booting from USB. Menu 7 stays marked experimental
+until one end-to-end run has passed.
+
 ## Rebuild
 
 The image is made from the release bundle of the Linux core, `anathema-beta1-linux-x86_64.tar.gz`
