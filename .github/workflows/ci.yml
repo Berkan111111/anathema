@@ -99,6 +99,23 @@ jobs:
       - name: The packaged tarball carries its licences
         run: installers/linux/test-package.sh
 
+  installer-gui:
+    # the graphical installer is a workspace of its own (tools/m27/gui): the workspace jobs never build or test it.
+    # Its tests need no display, no network and no disk: they drive the UI against a simulated PC and a fake core.
+    name: Graphical installer (tools/m27/gui)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: tools/m27/gui
+      - run: cargo test --locked --manifest-path tools/m27/gui/Cargo.toml
+      - name: Scripts parse
+        run: python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
+
   m27aot:
     # m27aot is a workspace of its own (tools/m27/aot): the workspace jobs above never build or test it
     name: m27aot (${{ matrix.features }})
