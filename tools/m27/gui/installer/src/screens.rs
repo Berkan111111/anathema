@@ -47,7 +47,11 @@ impl App {
                 }
                 NetView::Main => Foot::default().back(true).button(Btn::Primary, "Next", s.net.ready(), Act::Next),
             },
-            Screen::ThisPc => Foot::default().back(true).button(Btn::Primary, "Next", s.hw.done && self.blocked().is_none(), Act::Next),
+            // a PC macOS probably won't start on: the safe choice is the main button, going on is the deliberate one
+            Screen::ThisPc if s.hw.done && !self.tried_anyway && self.wont_start().is_some() => {
+                Foot::default().back(true).button(Btn::Plain, "Try anyway", true, Act::TryAnyway).button(Btn::Primary, "Shut down", true, Act::PowerOff)
+            }
+            Screen::ThisPc => Foot::default().back(true).button(Btn::Primary, "Next", s.hw.done, Act::Next),
             // Agree has no ring and is not the default: Return never accepts (6.3)
             Screen::Licence => {
                 let ready = matches!(s.licence, Licence::Ready { .. });
@@ -515,18 +519,31 @@ impl App {
     }
 
     // ---- check this PC (6.2) ---------------------------------------------------------------------------------
-    /// Why macOS cannot be installed on this PC at all, if so.
-    pub fn blocked(&self) -> Option<String> {
+    /// Why macOS will probably not start on this PC, if the check says so. This warns and does not stop: it is a beta,
+    /// and people may try a PC we have no hope for once they have been told plainly. What does stop an installation
+    /// is only what makes the installation itself impossible (no drive that can take it, no connection, no licence).
+    pub fn wont_start(&self) -> Option<WontStart> {
         let hw = &self.snap.hw;
         hw.items.iter().find(|i| matches!(i.item.as_str(), "cpu" | "firmware") && i.status == Support::Unsupported).map(|i| match i.item.as_str() {
-            // the shared table's verdict for an Intel model the macOS kernel has no entry for: the installation
-            // would run to its end and macOS would then start nothing, so this is said before any drive is offered
-            "cpu" if i.detail.contains("kernel does not know") => format!(
-                "macOS 27 doesn’t know its processor ({}) yet. Intel processors of the 12th generation and later, and a few others (11th generation, some Celeron, Pentium and Xeon models), don’t work for now: the installation would finish, but macOS would not start. Nothing on this PC has been changed. Another PC may work.",
-                processor_name(&i.name)
-            ),
-            "cpu" => format!("macOS can’t run on its processor ({}). There is nothing to change in the PC for that; another PC may work.", processor_name(&i.name)),
-            _ => "It was started the old way (BIOS or “legacy” mode), and macOS needs UEFI. Choose UEFI in the PC’s setup screen, then start the installer again.".to_string(),
+            // the shared table's verdict for an Intel model the macOS kernel has no entry for
+            "cpu" if i.detail.contains("kernel does not know") => WontStart {
+                why: format!(
+                    "macOS 27 doesn’t know this PC’s processor ({}) yet. The installation will probably finish, but macOS won’t start on this processor. Intel processors of the 12th generation and later, and a few others (11th generation, some Celeron, Pentium and Xeon models), don’t work for now.",
+                    processor_name(&i.name)
+                ),
+                short: "macOS probably won’t start on this PC’s processor.".into(),
+                record: format!("{}: {}", i.name, i.detail),
+            },
+            "cpu" => WontStart {
+                why: format!("macOS can’t run on this PC’s processor ({}). The installation may finish, but macOS won’t start. There is nothing to change in the PC for that; another PC may work.", processor_name(&i.name)),
+                short: "macOS won’t start on this PC’s processor.".into(),
+                record: format!("{}: {}", i.name, i.detail),
+            },
+            _ => WontStart {
+                why: "This PC was started the old way (BIOS or “legacy” mode), and macOS needs UEFI. Choose UEFI in the PC’s setup screen, then start the installer again. If you go on as it is, macOS won’t start until that is changed.".into(),
+                short: "macOS won’t start while this PC is in BIOS (“legacy”) mode.".into(),
+                record: format!("firmware: {}", i.name),
+            },
         })
     }
 
@@ -556,8 +573,8 @@ impl App {
             v.dedup();
             v
         };
-        if let Some(why) = self.blocked() {
-            w::notice(ui, Tone::Warn, "This PC can’t run macOS 27 yet.", &why, |_| {});
+        if let Some(warn) = self.wont_start() {
+            w::notice(ui, Tone::Warn, "macOS probably won’t start on this PC.", &format!("{} Nothing has been changed so far. If you go on, the drive you choose later is erased.", warn.why), |_| {});
         } else if bad.is_empty() {
             w::para(ui, Type::Title, INK, "macOS should run on this PC. Nothing has been changed yet.");
         } else {
@@ -1420,4 +1437,14 @@ mod tests {
         }
         assert_eq!(stage_row(&stage(StageState::Done, 102.0, 0.0), Phase::Stopped).1, "took 1 min 42 s");
     }
+}
+
+/// A warning that macOS will probably not start on this PC.
+pub struct WontStart {
+    /// the sentences on "Check this PC"
+    pub why: String,
+    /// one line for the erase question
+    pub short: String,
+    /// what goes into the log when the person continues: the part's name and the check's own words
+    pub record: String,
 }

@@ -334,6 +334,10 @@ impl Platform for Sim {
             (16_000, 8, self.sc.battery.then_some(true))
         }
     }
+    fn cpu_id(&self) -> Option<(u32, u32)> {
+        // an i5-13400 (Raptor Lake) or the sample PC's i5-4570 (Haswell)
+        Some((6, if self.sc.new_cpu { 0xbf } else { 0x3c }))
+    }
     fn mem_used_mib(&self) -> u64 {
         1_850
     }
