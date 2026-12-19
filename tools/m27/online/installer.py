@@ -28,10 +28,11 @@ ESP = 200 * MIB
 ROOT_MIN = 40 * GIB
 ROOT_DEFAULT = 64 * GIB
 ROOT_MAX = 512 * GIB
-# The build area. A full install on a 119 GiB virtual disk with the range fetch measured a peak of 70.7 GiB of 72 in
-# use (inputs, translated programs and the finished volume image all sit there at the end of the volume write), so
-# this keeps about 13% above that. Every install logs its own "peak scratch" to check it against real runs.
-SCRATCH = 80 * GIB
+# The build area. With the engine writing the volume straight onto its partition (build --target) the high-water mark of
+# a full install is 52.3 GiB (destinal's stat of out + cache + the compression spill; the installer's own sampling saw
+# 45.9 GiB in a full run on a 130 GiB virtual disk). 60 GiB keeps about 15% above that. Every install logs its own
+# "peak scratch" so this can be checked against real runs.
+SCRATCH = 60 * GIB
 MIN_DISK = ESP + ROOT_MIN + SCRATCH + 2 * GIB
 WORK = Path("/run/anathema")
 MAPPER = "/dev/mapper/ana-build"

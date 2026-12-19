@@ -26,7 +26,7 @@ catalog after license review. The engine fetches the matching kernel kit (KDK) i
 ## Install on a blank test drive
 
 **4** lists only empty, fixed SATA or NVMe devices with a serial number, 512-byte logical
-sectors and at least 123 GiB (a nominal 256 GB SSD is a practical choice). The installer
+sectors and at least 103 GiB (a nominal 256 GB SSD is a practical choice). The installer
 refuses USB, hot-plug, read-only, partitioned, mounted or signature-bearing targets.
 A disk containing an empty GPT still counts as partitioned. Do not use a disk with data to keep.
 
@@ -96,10 +96,10 @@ The Debian packages come from signed trixie repositories, so builds on different
 ## Disk layout
 
 A 200 MiB EFI partition, then the system container (you choose its size: 40 GiB minimum, 64 GiB standard, or all
-that fits up to 512 GiB), then an encrypted scratch partition of 80 GiB. Scratch holds the download (10 GB with the
-range fetch), the unpacked installer, the translated programs and the finished volume image while it is built, and is
-deleted at the end, so its space stays unallocated. A full install on a 119 GiB virtual disk used 70.7 GiB of scratch
-at its peak. Only the used front of the container is written and read back.
+that fits up to 512 GiB), then an encrypted scratch partition of at least 60 GiB. Scratch holds the download (10 GB with the
+range fetch), the unpacked installer, the translated programs and the compression spill while the volume is built, and
+is deleted at the end, so its space stays unallocated. The engine writes the volume straight onto its partition
+(`build --target`), so no image is kept in scratch; a full install peaked at 52.3 GiB of scratch.
 
 ## Tests
 
