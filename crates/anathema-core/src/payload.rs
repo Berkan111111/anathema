@@ -341,8 +341,9 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// `app` is the on-stick disk installer (assets/M27Installer.app) and `companion` the companion app
-/// (assets/Anathema.app), built from commit `build`; every payload carries both.
-pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: &Path, companion: &Path, build: &str) -> Result<()> {
+/// (assets/Anathema.app), built from commit `build`. `app` is None for a volume written straight to its disk
+/// (`build --installed`), which gets no disk installer.
+pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Option<&Path>, companion: &Path, build: &str) -> Result<()> {
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
@@ -352,7 +353,9 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: &Pat
         }
     }
     // before anything read from Apple's files: the test runs `make` this far without them
-    copy_dir(app, &out.join("installer/M27Installer.app"))?;
+    if let Some(app) = app {
+        copy_dir(app, &out.join("installer/M27Installer.app"))?;
+    }
     let bundle = out.join("companion/Anathema.app");
     copy_dir(companion, &bundle)?;
     // the programs come translated, through aot/list.tsv, and the arm64 signature no longer describes them
@@ -428,7 +431,7 @@ mod tests {
                 fs::create_dir_all(companion.join(f).parent().unwrap()).unwrap();
                 fs::write(companion.join(f), text).unwrap();
             }
-            assert!(make(&work.join("no-inputs"), &work, &pay, &account, &app, &companion, "0123abcd").is_err());
+            assert!(make(&work.join("no-inputs"), &work, &pay, &account, Some(&app), &companion, "0123abcd").is_err());
             assert!(!pay.join("companion/Anathema.app/Contents/MacOS").exists());
             fs::create_dir_all(pay.join("aot/MenuBarAgent.app/Contents")).unwrap();
             fs::write(pay.join("aot/MenuBarAgent.app/Contents/Info.plist"), b"info").unwrap();
