@@ -236,7 +236,7 @@ def prepare(d, seq, root):
         require(output("lsblk", "-ndo", "PKNAME", dev) == d["name"], "Unexpected partition parent")
         length = int(output("blockdev", "--getsize64", dev))
         require(length == expected if expected else length >= SCRATCH - 4 * GIB, "Unexpected partition size")
-    return parts, root
+    return parts
 
 
 def copy_verified(image, device, size, used=None):

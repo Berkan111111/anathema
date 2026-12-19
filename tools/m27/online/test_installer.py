@@ -77,6 +77,15 @@ class GuardTests(unittest.TestCase):
             i.copy_verified(src, dst, 8, 4)
             self.assertEqual(dst.read_bytes(), b"dataXXXX")
 
+    def test_prepare_hands_back_the_three_partitions(self):
+        disk = dict(EMPTY, size=256 * i.GIB)
+        lengths = iter([i.ESP, i.ROOT_DEFAULT, 100 * i.GIB])
+        with patch.object(i, "disks", return_value=[disk]), patch.object(i, "blank", return_value="/dev/nvme0n1"), \
+             patch.object(i, "generation", return_value="13"), patch.object(i, "run"), \
+             patch.object(i, "output", side_effect=lambda *a: "nvme0n1" if "PKNAME" in a[2] else str(next(lengths))):
+            parts = i.prepare(disk, "13", i.ROOT_DEFAULT)
+        self.assertEqual(parts, ["/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"])
+
     def test_partition_names(self):
         self.assertEqual(i.partition("/dev/nvme0n1", 3), "/dev/nvme0n1p3")
         self.assertEqual(i.partition("/dev/sda", 1), "/dev/sda1")
