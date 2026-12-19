@@ -275,7 +275,16 @@ fn systems(parts: &[Part], boot: &[String]) -> Vec<String> {
     if windows {
         v.push("Windows".to_string());
     }
-    if has("ANATHEMA") && parts.iter().any(|p| p.fs == "APFS") {
+    let ours = has("ANATHEMA") && parts.iter().any(|p| p.fs == "APFS");
+    // Our boot files and a macOS volume, the table already final, but no loader folder on any boot partition: the PC
+    // lost power in the last second of an installation, between the final table and the loader getting its name
+    // (target.rs, `name_loader`). Only when those two partitions are all the drive holds: with anything else on it,
+    // "no loader" says nothing (another system's boot partition may simply have no EFI/BOOT).
+    let names_ours = |p: &Part| p.name == "EFI System Partition" || p.name == "macOS";
+    if ours && !has("EFI/BOOT") && !windows && parts.len() == 2 && parts.iter().all(names_ours) {
+        return vec![crate::model::UNFINISHED.to_string()];
+    }
+    if ours {
         v.push("macOS (Anathema)".to_string());
     } else if parts.iter().any(|p| p.fs == "APFS" || p.fs == "Mac OS Extended") {
         v.push("macOS".to_string());
@@ -404,13 +413,43 @@ mod tests {
         assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("Microsoft reserved", "", 1), p("Microsoft basic data", "NTFS", 400)], &["EFI".into(), "EFI/MICROSOFT".into(), "EFI/BOOT".into()]), vec!["Windows"]);
         assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("Linux filesystem", "ext4", 200)], &["EFI".into(), "EFI/UBUNTU".into()]), vec!["Ubuntu"]);
         assert_eq!(systems(&[p("Linux filesystem", "Btrfs", 200)], &[]), vec!["Linux"]);
-        assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("APFS", "APFS", 200)], &["EFI".into(), "ANATHEMA".into()]), vec!["macOS (Anathema)"]);
+        assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("APFS", "APFS", 200)], &["EFI".into(), "EFI/BOOT".into(), "ANATHEMA".into()]), vec!["macOS (Anathema)"]);
+        // the final table, our files, the loader not named yet: cut in the last second, and not a system
+        let named = |kind: &str, fs: &str, gib: u64, name: &str| {
+            let mut x = p(kind, fs, gib);
+            x.name = name.into();
+            x
+        };
+        let ours = [named("EFI system", "FAT32", 1, "EFI System Partition"), named("APFS", "APFS", 200, "macOS")];
+        assert_eq!(systems(&ours, &["ANATHEMA".into()]), vec![crate::model::UNFINISHED]);
+        assert_eq!(systems(&ours, &["EFI".into(), "ANATHEMA".into()]), vec![crate::model::UNFINISHED]);
         assert_eq!(systems(&[p("Microsoft basic data", "NTFS", 100), p("Linux filesystem", "ext4", 100)], &["EFI/MICROSOFT".into(), "EFI/FEDORA".into()]), vec!["Windows", "Fedora"]);
         assert!(systems(&[p("Linux", "ext4", 1)], &[]).is_empty(), "a small data partition is not a system");
         // the installer's own half-made layout, whatever is in its partitions by now
         let mut build = p("Linux LUKS", "", 300);
         build.name = "anathema-build".into();
         assert_eq!(systems(&[p("Linux filesystem", "FAT32", 1), p("Linux filesystem", "APFS", 200), build], &["ANATHEMA".into()]), vec![crate::model::UNFINISHED]);
+    }
+
+    /// "No loader" only means "unfinished" when our two partitions are all the drive holds.
+    #[test]
+    fn no_loader_is_unfinished_only_on_a_drive_that_is_all_ours() {
+        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new() };
+        let named = |kind: &str, fs: &str, gib: u64, name: &str| {
+            let mut x = p(kind, fs, gib);
+            x.name = name.into();
+            x
+        };
+        // our two final partitions alone, the loader not named yet
+        let ours = [named("EFI system", "FAT32", 1, "EFI System Partition"), named("APFS", "APFS", 200, "macOS")];
+        assert_eq!(systems(&ours, &["ANATHEMA".into()]), vec![crate::model::UNFINISHED]);
+        // a Linux whose boot partition has only EFI/<distro>, next to our two partitions: both are listed, and the
+        // drive is never called only "unfinished"
+        let shared = [p("EFI system", "FAT32", 1), p("Linux filesystem", "ext4", 100), ours[0].clone(), ours[1].clone()];
+        let found = systems(&shared, &["EFI".into(), "EFI/DEBIAN".into(), "ANATHEMA".into()]);
+        assert_eq!(found, vec!["macOS (Anathema)", "Debian"]);
+        // the same two kinds of partition under other names are not taken for ours
+        assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("APFS", "APFS", 200)], &["ANATHEMA".into()]), vec!["macOS (Anathema)"]);
     }
 
     #[test]

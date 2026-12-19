@@ -17,6 +17,9 @@ pub const WORK: &str = "/run/anathema/work";
 pub const ESP_MNT: &str = "/run/anathema/esp";
 pub const LOG_DIR: &str = "anathema-install-log";
 const DM_NAME: &str = "anathema-build";
+/// Where the loader's folder waits on the boot partition until the drive is complete (inside `anathema`). The firmware
+/// only ever looks for `\EFI\BOOT\BOOTX64.EFI`, so under this name nothing on the drive can be started.
+const LOADER_PENDING: &str = "loader-pending";
 const SECTOR: u64 = 512;
 
 const ESP_GUID: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
@@ -495,13 +498,50 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
         run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,flush", &target.esp_dev.display().to_string(), ESP_MNT])?;
     }
     let mnt = ESP_MNT;
-    // The loader goes on last. Until it is there the partition holds nothing a PC can start, so a drive that lost
-    // power in the middle is never started as a half-made macOS; it is offered for erasing instead.
+    // The loader does not get its name here. A firmware starts `\EFI\BOOT\BOOTX64.EFI` from any FAT partition it can
+    // read, whatever the partition table calls it: with the loader in place and the table not yet final, a PC that
+    // lost power in those seconds started the macOS kernel, which then waited for a root device for ever (seen in
+    // QEMU, 2026-12-19). So the loader's folder waits under another name, and `finish` gives it its real one as the
+    // very last step, after the final partition table is on the drive.
+    let efi = Path::new(mnt).join("EFI");
+    if efi.exists() {
+        fs::remove_dir_all(&efi).map_err(err("an earlier loader on the boot partition"))?;
+    }
     let data = copy_tree(&tree.join("anathema"), &Path::new(mnt).join("anathema"))?;
     unsafe { libc::sync() };
-    let bytes = data + copy_tree(&tree.join("EFI"), &Path::new(mnt).join("EFI"))?;
+    let bytes = data + copy_tree(&tree.join("EFI"), &Path::new(mnt).join("anathema").join(LOADER_PENDING))?;
     unsafe { libc::sync() };
-    note(&format!("boot files written: {}", human_size(bytes)));
+    note(&format!("boot files written: {} (the loader is not named yet)", human_size(bytes)));
+    Ok(())
+}
+
+/// The last step of an installation: the loader's folder gets the name a firmware looks for. Before this the drive
+/// starts nothing; after it everything it needs is there. A rename on FAT adds the new name before it takes the old
+/// one away, so a cut in the middle leaves the loader under its old name, or under both.
+fn name_loader(target: &Target, note: Note) -> Result<(), String> {
+    wait_for(&target.esp_dev)?;
+    fs::create_dir_all(ESP_MNT).map_err(err(ESP_MNT))?;
+    run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,flush", &target.esp_dev.display().to_string(), ESP_MNT])?;
+    let r = (|| {
+        let (pending, efi) = (Path::new(ESP_MNT).join("anathema").join(LOADER_PENDING), Path::new(ESP_MNT).join("EFI"));
+        if pending.exists() {
+            fs::rename(&pending, &efi).map_err(err("naming the loader"))?;
+        }
+        if fs::metadata(efi.join("BOOT/BOOTX64.EFI")).map(|m| m.len()).unwrap_or(0) == 0 {
+            return Err("the loader is not on the boot partition".to_string());
+        }
+        // the two folders whose entries changed, then everything. A file system that cannot flush one folder alone is
+        // no reason to fail here: the sync below covers it.
+        for d in [Path::new(ESP_MNT).to_path_buf(), Path::new(ESP_MNT).join("anathema")] {
+            let _ = File::open(&d).and_then(|f| f.sync_all());
+        }
+        unsafe { libc::sync() };
+        Ok(())
+    })();
+    let u = run("umount", &[ESP_MNT]).or_else(|_| run("umount", &["-l", ESP_MNT]));
+    unsafe { libc::sync() };
+    r.and(u)?;
+    note("the loader is in place: the drive can start macOS now");
     Ok(())
 }
 
@@ -552,7 +592,13 @@ pub fn finish(target: &Target, ok: bool, note: Note) -> Result<(), String> {
         // a few megabytes at the front of the old build area, so nothing there looks like a file system
         let old = layout_parts(size / SECTOR, &target.layout, [unique(0), unique(1), unique(2)], false);
         keep(zero(&dev, old[2].first * SECTOR, 4 * MIB));
-        keep(write_gpt(&dev, size / SECTOR, &parts, disk_guid));
+        let table = write_gpt(&dev, size / SECTOR, &parts, disk_guid);
+        let _ = dev.sync_all();
+        unsafe { libc::sync() };
+        // only a drive whose final table is written and flushed gets a loader a firmware can find
+        let named = if table.is_ok() { name_loader(target, note) } else { Ok(()) };
+        keep(table);
+        keep(named);
     }
     let _ = dev.sync_all();
     unsafe { libc::sync() };
