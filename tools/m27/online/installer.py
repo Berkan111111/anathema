@@ -106,8 +106,25 @@ def watch_scratch():
     threading.Thread(target=loop, daemon=True).start()
 
 
+def external_devices(listing):
+    """Ethernet devices NetworkManager only sees as 'connected (externally)', from `nmcli -t -f DEVICE,TYPE,STATE`.
+    A NIC the initramfs configured (netboot) comes up like that without DNS."""
+    return [dev for dev, kind, state in (line.split(":", 2) for line in listing.splitlines() if line.count(":") >= 2)
+            if kind == "ethernet" and "externally" in state]
+
+
+def reactivate_ethernet():
+    try:
+        for dev in external_devices(output("nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device")):
+            sp.run(["nmcli", "device", "disconnect", dev], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            sp.run(["nmcli", "device", "connect", dev], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    except (OSError, sp.CalledProcessError):
+        pass
+
+
 def wait_online(seconds=60):
     """DHCP and Wi-Fi association take a few seconds after the link comes up."""
+    reactivate_ethernet()
     if sp.run(["nm-online", "--quiet", "--timeout", str(seconds)]).returncode:
         print("No network connection yet. Use option 2 to connect (Wi-Fi asks for its password there).")
 
@@ -115,7 +132,9 @@ def wait_online(seconds=60):
 def engine(*args, password=None, preview=False):
     # Consume the core's JSON stream. Never put account credentials on the command line.
     license_text = None
-    with sp.Popen([CORE, *args], text=True, stdout=sp.PIPE, stdin=sp.PIPE) as p:
+    # never depend on the translator's default: Cranelift is the backend the installer is built and timed with
+    env = dict(os.environ, M27AOT_BACKEND="cranelift", M27AOT_CL_CGLUE="1")
+    with sp.Popen([CORE, *args], text=True, stdout=sp.PIPE, stdin=sp.PIPE, env=env) as p:
         if password is not None:
             p.stdin.write(password + "\n")
         p.stdin.close()
@@ -656,7 +675,9 @@ def main():
                     engine("fetch", "--cache", tmp, preview=True)
                 print("27.3 package found. License not accepted. Full download not started.")
             elif choice == "0":
-                run("systemctl", "poweroff")
+                # the live medium is read-only and the installer has synced: skip the noisy unmount of it
+                run("sync")
+                run("systemctl", "poweroff", "--force")
                 return
         except (OSError, ValueError, RuntimeError, sp.CalledProcessError, getpass.GetPassWarning, KeyboardInterrupt) as err:
             print("\nStopped.", err)

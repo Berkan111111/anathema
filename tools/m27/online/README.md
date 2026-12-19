@@ -73,6 +73,22 @@ Verified on real hardware so far: menu **7** picks the right partition on a stic
 partition rewrite, the GRUB chainload, and macOS booting from USB. Menu 7 stays marked experimental
 until one end-to-end run has passed.
 
+## Install beside other systems (menu 8)
+
+Menu **8** installs into unallocated space on an internal GPT disk (or into one empty partition you pick) and keeps
+everything else: Windows, Linux or data. It only adds partitions inside that space, never writes a new partition
+table, never moves, resizes or deletes existing partitions, and checks after the partitioning that every existing
+entry is identical. The only entry it ever deletes is the empty partition you chose (no filesystem signature, first
+MiB all zeros, not a boot, reserved or recovery partition). It lists the partitions that are kept before it asks for
+the confirmation phrase (`INSTALL BESIDE <disk> <serial tail>`). It needs about 101 GiB of free space (200 MiB boot
+partition, 40 GiB or more for macOS, 60 GiB of temporary build area that is removed again) and shares the macOS size
+choice with menu 4.
+
+The boot partition is Anathema's own: a new 200 MiB EFI partition is added, and a UEFI entry "Anathema" is created
+without touching BootOrder. It is set as BootNext, so the first restart boots it, and after that the firmware's own
+order applies (pick it in the boot menu, or reorder it with `efibootmgr`/the firmware setup). Windows' boot manager and
+its EFI partition are not modified. Safe rules after miguel's #135.
+
 ## Rebuild
 
 The image is made from the release bundle of the Linux core, `anathema-beta1-linux-x86_64.tar.gz`

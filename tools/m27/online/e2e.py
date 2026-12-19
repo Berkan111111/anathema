@@ -22,6 +22,7 @@ import tempfile
 import time
 
 PASSWORD = "anathema-test-1234"
+os.environ["PATH"] += ":/usr/sbin:/sbin"
 MIB = 1 << 20
 
 
@@ -52,6 +53,18 @@ def make_windows_disk(path, size_gib):
         f.write(b"\xeb\x52\x90NTFS    " + os.urandom(512 * MIB // 512 - 11))
         f.seek((ntfs["start"] + ntfs["size"]) * 512 - 64 * MIB)
         f.write(os.urandom(64 * MIB))
+
+
+def translation_rate(log):
+    """Programs per minute of the 'Recompiling' step, from the installer's stage lines, or None."""
+    text = Path(log).read_bytes().decode("utf-8", "replace").replace("\r", "\n")
+    a = re.search(r"\[ *([0-9.]+)s\] Recompiling", text)
+    b = re.search(r"\[ *([0-9.]+)s\] Assembling", text)
+    n = re.findall(r"([0-9,]+) / ([0-9,]+) binaries", text)
+    if not (a and b and n):
+        return None
+    total = int(n[-1][1].replace(",", ""))
+    return total / ((float(b.group(1)) - float(a.group(1))) / 60)
 
 
 def partitions(path):
@@ -204,6 +217,9 @@ def main():
             assert fingerprint(a.target, kept_before) == prints_before, "an existing partition's bytes changed"
             print(f"beside check: {len(kept_before)} existing partitions identical (table entries and bytes); "
                   f"{len(after) - len(kept_before)} entries added (ours: ESP + macOS; the build partition is removed)")
+        rate = translation_rate(a.log)
+        print(f"translation: {rate:.0f} programs/min" if rate else "translation rate not found in the log")
+        assert rate is None or rate >= 30, f"translation is too slow: {rate:.0f} programs per minute (need 30)"
         for k, v in stages.items():
             print(f"{k}: {v:.0f} s")
         print(f"console log: {a.log}  (the [  t s] lines are the installer's per-stage times)")

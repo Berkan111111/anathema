@@ -242,6 +242,14 @@ LINUX = layout((1, 2048, 512 * MIB_S, ESP_T, "ESP"), (2, 2048 + 512 * MIB_S, 100
                (3, 2048 + 512 * MIB_S + 300 * GIB_S, 50 * GIB_S, LINUX_T, "home"), last=512 * GIB_S - 34)
 
 
+class NetworkTests(unittest.TestCase):
+    def test_only_externally_managed_ethernet_is_reactivated(self):
+        listing = "enp0s2:ethernet:connected (externally)\nwlo1:wifi:connected (externally)\nlo:loopback:connected (externally)\n" \
+                  "enp3s0:ethernet:connected\nenx1:ethernet:disconnected"
+        self.assertEqual(i.external_devices(listing), ["enp0s2"])
+        self.assertEqual(i.external_devices(""), [])
+
+
 class BesideTests(unittest.TestCase):
     def test_windows_disk_with_free_space_at_the_end(self):
         regions = i.free_regions(WINDOWS)
