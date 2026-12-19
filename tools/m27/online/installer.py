@@ -148,13 +148,27 @@ def engine(*args, password=None, preview=False):
     return license_text
 
 
-def eligible(d):
-    # A stick or an existing OS/data disk must never be a candidate.
-    return (d["type"] == "disk" and d["tran"] in ("nvme", "sata", "ata")
-            and not d["rm"] and not d["ro"] and d["log-sec"] == 512
+def live_disk():
+    # The disk the installer itself booted from. The USB menus fail closed if it can't tell.
+    source = output("findmnt", "--noheadings", "--output", "SOURCE", "/run/live/medium")
+    parent = output("lsblk", "--noheadings", "--nodeps", "--output", "PKNAME", source)
+    require(parent, "Cannot identify the installer USB")
+    return parent
+
+
+def eligible(d, usb=False, live=None):
+    # Menu 4 takes only fixed SATA/NVMe drives, so a stick or an existing OS/data disk is never
+    # a candidate there. Menu 6 takes only USB drives (which usually report removable or
+    # hotplug), and never the one the installer booted from.
+    if usb:
+        medium = d["tran"] == "usb" and live is not None and d["name"] != live
+    else:
+        medium = d["tran"] in ("nvme", "sata", "ata") and not d["rm"] and not d["hotplug"]
+    return (d["type"] == "disk" and medium
+            and not d["ro"] and d["log-sec"] == 512
             and d["size"] >= MIN_DISK and not d.get("children")
             and not any(d["mountpoints"]) and not d["fstype"] and not d["pttype"]
-            and bool((d["serial"] or "").strip()) and not d["hotplug"]
+            and bool((d["serial"] or "").strip())
             and re.fullmatch(r"(sd[a-z]+|nvme\d+n\d+)", d["name"]) is not None)
 
 
@@ -180,11 +194,14 @@ def confirm_drive(d, seq):
     require(generation(d) == seq, "Drive was removed or replaced")
 
 
-def select_disk():
-    candidates = [d for d in disks() if eligible(d)]
+def select_disk(usb=False):
+    live = live_disk() if usb else None
+    candidates = [d for d in disks() if eligible(d, usb, live)]
     for d in candidates:
         print(f"  {d['name']}   {d['model']}   {d['size'] // GIB} GiB   serial ending {d['serial'][-6:]}")
-    require(candidates, f"No empty, non-removable SATA/NVMe drive of at least {MIN_DISK // GIB + 1} GiB with 512-byte sectors.")
+    need = f"of at least {MIN_DISK // GIB + 1} GiB with 512-byte sectors"
+    require(candidates, f"No empty USB drive {need}, other than the installer." if usb
+            else f"No empty, non-removable SATA/NVMe drive {need}.")
     choice = input("Destination name (Enter cancels) > ").strip()
     matches = [d for d in candidates if d["name"] == choice]
     require(len(matches) == 1, "No destination selected")
@@ -235,8 +252,9 @@ def choose_root(d):
     return root_size(d, choice)
 
 
-def prepare(d, seq, root):
-    require(d in disks() and eligible(d), "Drive changed, cancelled")
+def prepare(d, seq, root, usb=False):
+    live = live_disk() if usb else None
+    require(d in disks() and eligible(d, usb, live), "Drive changed, cancelled")
     require(ROOT_MIN <= root <= root_room(d), "Unexpected macOS size")
     path = blank(d)
     confirm_drive(d, seq)
@@ -250,6 +268,57 @@ def prepare(d, seq, root):
         length = int(output("blockdev", "--getsize64", dev))
         require(length == expected if expected else length >= SCRATCH - 4 * GIB, "Unexpected partition size")
     return parts
+
+
+def sysfs(name, field):
+    return int((Path("/sys/class/block") / name / field).read_text())
+
+
+def holders(name):
+    return list((Path("/sys/class/block") / name / "holders").iterdir())
+
+
+def tail_target():
+    # The partition after the installer's own one on the stick it booted from. Everything before
+    # it, including the installer, is kept; only this last partition is replaced.
+    source = output("findmnt", "--noheadings", "--output", "SOURCE", "/run/live/medium")
+    live = Path(source).name
+    disk = next((d for d in disks() if d["name"] == live_disk()), None)
+    require(disk is not None and disk["tran"] == "usb" and not disk["ro"] and disk["log-sec"] == 512
+            and bool((disk["serial"] or "").strip()), "The installer disk is not a usable USB drive")
+    parts = disk.get("children") or []
+    number, end = sysfs(live, "partition"), sysfs(live, "start") + sysfs(live, "size")
+    later = [c for c in parts if sysfs(c["name"], "partition") > number]
+    require(len(later) == 1, "Expected exactly one partition after the installer partition")
+    t = later[0]
+    require(sysfs(t["name"], "start") >= end, "The partition overlaps the installer")
+    require(not any(t["mountpoints"]) and not t.get("children"), "The partition is in use")
+    require(not holders(t["name"]), "The partition is busy")
+    require(sysfs(t["name"], "size") * 512 >= MIN_DISK, "The partition is too small")
+    return disk, t
+
+
+def prepare_tail(d, t, seq, root):
+    path = "/dev/" + d["name"]
+    confirm_drive(d, seq)
+    num, start = sysfs(t["name"], "partition"), sysfs(t["name"], "start")
+    require(ROOT_MIN <= root <= root_room({"size": sysfs(t["name"], "size") * 512}), "Unexpected macOS size")
+    # Replace only the last partition, in the same place. Never zap the partition table.
+    run("sgdisk", "-d", str(num), "-n", f"{num}:{start}:+200M", "-t", f"{num}:8300",
+        "-n", f"{num + 1}:0:+{root // GIB}G", "-t", f"{num + 1}:8300",
+        "-n", f"{num + 2}:0:0", "-t", f"{num + 2}:8309", path)
+    run("udevadm", "settle")
+    # The installer partition is mounted, so the kernel may not re-read the table by itself.
+    sp.run(["partx", "--delete", "--nr", f"{num}:{num}", path], check=False)
+    sp.run(["partx", "--add", "--nr", f"{num}:{num + 2}", path], check=False)
+    run("udevadm", "settle")
+    nums = (num, num + 1, num + 2)
+    parts = [partition(path, n) for n in nums]
+    for dev, expected in zip(parts, (ESP, root, None)):
+        require(output("lsblk", "-ndo", "PKNAME", dev) == d["name"], "Unexpected partition parent")
+        length = int(output("blockdev", "--getsize64", dev))
+        require(length == expected if expected else length >= SCRATCH - 4 * GIB, "Unexpected partition size")
+    return parts, nums
 
 
 def copy_verified(image, device, size, used=None):
@@ -301,14 +370,23 @@ def populate(efi, apfs, root, out, disk, seq):
     copy_verified(fat, efi, ESP)
 
 
-def install():
+def install(usb=False, tail=False):
     check_assets()
     require(Path("/run/live/medium/live/filesystem.squashfs").is_file(), "Start from the installer USB")
     require(not Path(MAPPER).exists() and not WORK.is_mount(), "Workspace already in use")
-    disk = select_disk()
+    if tail:
+        disk, target = tail_target()
+    else:
+        disk = select_disk(usb)
     seq = generation(disk)
     print("This experimental system relaxes macOS security checks. Use a disposable PC.")
     print("The selected drive will be erased. A failed installation can leave an incomplete partition table.")
+    if tail:
+        print("EXPERIMENTAL: this mode has not been verified end to end (partition rewrite, GRUB chainload, boot from USB).")
+        print(f"Only partition {target['name']} ({target['size'] // GIB} GiB) of the installer USB is erased. "
+              "The installer partition is kept. Do not unplug the USB until it finishes.")
+    elif usb:
+        print("USB target: its whole contents are lost. Do not unplug it or the installer USB until it finishes.")
     wait_online()
     with tempfile.TemporaryDirectory(dir="/run") as tmp:
         terms = engine("fetch", "--cache", tmp, preview=True)
@@ -319,11 +397,19 @@ def install():
         password = getpass.getpass("New password for the anathema account > ")
         require(len(password) >= 4 and password.isprintable(), "Use at least four printable characters")
         require(password == getpass.getpass("Repeat password > "), "Passwords did not match")
-    root = choose_root(disk)
-    phrase = f"ERASE {disk['name']} {disk['serial'][-6:]}"
-    print(f"Erase {disk['model']} ({disk['size'] // GIB} GiB), including all data. macOS gets {root // GIB} GiB.")
+    root = choose_root({"size": sysfs(target["name"], "size") * 512} if tail else disk)
+    if tail:
+        phrase = f"ERASE PARTITION {target['name']} {disk['serial'][-6:]}"
+        print(f"Erase {target['name']} of {disk['model']}, including all data on it. macOS gets {root // GIB} GiB.")
+    else:
+        phrase = f"ERASE {'USB ' if usb else ''}{disk['name']} {disk['serial'][-6:]}"
+        print(f"Erase {disk['model']} ({disk['size'] // GIB} GiB), including all data. macOS gets {root // GIB} GiB.")
     require(input(f"Type {phrase} to begin > ") == phrase, "Cancelled")
-    efi, apfs, scratch = prepare(disk, seq, root)
+    if tail:
+        (efi, apfs, scratch), nums = prepare_tail(disk, target, seq, root)
+    else:
+        efi, apfs, scratch = prepare(disk, seq, root, usb)
+        nums = (1, 2, 3)
     WORK.mkdir(mode=0o700, exist_ok=True)
     run("cryptsetup", "open", "--type", "plain", "--cipher", "aes-xts-plain64",
         "--key-size", "512", "--key-file", "-", scratch, "ana-build", input=os.urandom(64))
@@ -348,9 +434,11 @@ def install():
     finally:
         run("cryptsetup", "close", "ana-build")
     confirm_drive(disk, seq)
-    run("sgdisk", "-d", "3", "-t", "2:af0a", "-t", "1:ef00", "/dev/" + disk["name"])
+    first, second, last = map(str, nums)
+    run("sgdisk", "-d", last, "-t", second + ":af0a", "-t", first + ":ef00", "/dev/" + disk["name"])
     run("sync")
-    boot_entry("/dev/" + disk["name"])
+    if not (usb or tail):
+        boot_entry("/dev/" + disk["name"])
     note(f"done. peak RAM in use {PEAK['used_mib']} MiB, peak scratch {PEAK['scratch_gib']:.1f} GiB of {SCRATCH // GIB}. Shut down, remove the USB and select the new UEFI disk.")
 
 
@@ -362,7 +450,8 @@ def main():
     while True:
         try:
             print("\n1  Hardware check     2  Configure network     3  Test HTTPS")
-            print("4  Install on blank SSD    5  Check Apple package    0  Power off")
+            print("4  Install on blank SSD    5  Check Apple package    6  Install on blank USB")
+            print("7  Install on this USB's last partition (experimental)    0  Power off")
             choice = input("Choose > ").strip()
             if choice == "1":
                 engine("check")
@@ -376,6 +465,10 @@ def main():
                 print("Apple HTTPS reachable")
             elif choice == "4":
                 install()
+            elif choice == "6":
+                install(usb=True)
+            elif choice == "7":
+                install(tail=True)
             elif choice == "5":
                 wait_online()
                 with tempfile.TemporaryDirectory(dir="/run") as tmp:
