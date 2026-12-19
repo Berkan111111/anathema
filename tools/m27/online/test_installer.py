@@ -1,4 +1,5 @@
 """No root, real disks, network, or Apple installer required."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -220,6 +221,167 @@ class TailTests(unittest.TestCase):
         self.assertIn("3:3180544:+200M", sgdisk)
         self.assertIn(f"4:0:+{root // i.GIB}G", sgdisk)
         self.assertEqual(sgdisk[1:3], ("-d", "3"))
+
+
+ESP_T, MSR_T, NTFS_T, REC_T = ("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "E3C9E316-0B5C-4DB8-817D-F92DF00215AE",
+                               "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC")
+LINUX_T = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+
+
+def layout(*parts, last=None):
+    rows = [{"num": n, "start": s, "size": z, "type": ty, "uuid": f"U{n}", "name": nm} for n, s, z, ty, nm in parts]
+    return {"first": 34, "last": last if last is not None else 1000 * 1024 * 2048 - 34, "parts": rows}
+
+
+MIB_S = 2048  # sectors per MiB
+GIB_S = 1024 * MIB_S
+WINDOWS = layout((1, 2048, 100 * MIB_S, ESP_T, "EFI system partition"), (2, 2048 + 100 * MIB_S, 16 * MIB_S, MSR_T, "Microsoft reserved"),
+                 (3, 2048 + 116 * MIB_S, 200 * GIB_S, NTFS_T, "Basic data partition"),
+                 (4, 2048 + 116 * MIB_S + 200 * GIB_S, 700 * MIB_S, REC_T, "Recovery"), last=512 * GIB_S - 34)
+LINUX = layout((1, 2048, 512 * MIB_S, ESP_T, "ESP"), (2, 2048 + 512 * MIB_S, 100 * GIB_S, LINUX_T, "root"),
+               (3, 2048 + 512 * MIB_S + 300 * GIB_S, 50 * GIB_S, LINUX_T, "home"), last=512 * GIB_S - 34)
+
+
+class BesideTests(unittest.TestCase):
+    def test_windows_disk_with_free_space_at_the_end(self):
+        regions = i.free_regions(WINDOWS)
+        self.assertEqual(len(regions), 1)
+        r = regions[0]
+        end = 2048 + 116 * MIB_S + 200 * GIB_S + 700 * MIB_S
+        self.assertEqual(r["start"], -(-end // 2048) * 2048)
+        self.assertEqual(r["start"] % 2048, 0)
+        self.assertGreater(r["sectors"] * 512, 250 * i.GIB)
+        self.assertIsNone(r["partition"])
+
+    def test_linux_disk_with_a_gap_in_the_middle(self):
+        regions = i.free_regions(LINUX)
+        starts = [r["start"] for r in regions]
+        self.assertIn(2048 + 512 * MIB_S + 100 * GIB_S, starts)  # the 200 GiB hole between root and home
+        self.assertEqual(len(regions), 2)
+        hole = regions[0]
+        self.assertGreaterEqual(hole["sectors"] * 512, 199 * i.GIB)
+        self.assertLessEqual(hole["start"] + hole["sectors"], LINUX["parts"][2]["start"])
+
+    def test_too_small_or_no_free_space(self):
+        small = layout((1, 2048, 100 * MIB_S, ESP_T, "ESP"), (2, 2048 + 100 * MIB_S, 20 * GIB_S, NTFS_T, "d"), last=60 * GIB_S)
+        self.assertEqual(i.free_regions(small), [])
+        full = layout((1, 2048, 100 * MIB_S, ESP_T, "ESP"), (2, 2048 + 100 * MIB_S, 300 * GIB_S - 100 * MIB_S - 2048 - 20, NTFS_T, "d"),
+                      last=300 * GIB_S - 35)
+        self.assertEqual(i.free_regions(full), [])
+
+    def test_only_empty_non_system_partitions_are_offered(self):
+        t = layout((1, 2048, 100 * MIB_S, ESP_T, "ESP"), (2, 2048 + 100 * MIB_S, 150 * GIB_S, NTFS_T, "old"),
+                   (3, 2048 + 100 * MIB_S + 150 * GIB_S, 150 * GIB_S, ESP_T, "empty esp"), last=301 * GIB_S)
+        got = i.empty_partitions(t, lambda n: True)
+        self.assertEqual([g["partition"] for g in got], [2])  # the ESP-type ones are never reused
+        self.assertEqual(i.empty_partitions(t, lambda n: False), [])
+
+    def test_unsupported_tables_are_refused(self):
+        with patch.object(i, "output", return_value=json.dumps({"partitiontable": {"label": "dos", "partitions": []}})):
+            with self.assertRaisesRegex(RuntimeError, "GPT"):
+                i.gpt("/dev/sda")
+
+    def test_layout_stays_inside_the_space(self):
+        region = {"start": 4096, "sectors": 300 * GIB_S, "partition": None}
+        root = i.root_size({"size": 300 * i.GIB}, "default")
+        esp, mac, scratch = i.plan_layout(region, root)
+        self.assertEqual(esp[0], 4096)
+        self.assertEqual(esp[1] + 1, mac[0])
+        self.assertEqual(mac[1] + 1, scratch[0])
+        self.assertEqual(scratch[1], 4096 + 300 * GIB_S - 1)
+        self.assertEqual((esp[1] - esp[0] + 1) * 512, i.ESP)
+        self.assertEqual((mac[1] - mac[0] + 1) * 512, root)
+        with self.assertRaisesRegex(RuntimeError, "too small"):
+            i.plan_layout({"start": 4096, "sectors": 80 * GIB_S, "partition": None}, 64 * i.GIB)
+
+    def test_numbers_and_unchanged_check(self):
+        self.assertEqual(i.new_numbers(WINDOWS), (5, 6, 7))
+        self.assertEqual(i.new_numbers(layout((1, 2048, 1, "A", ""), (3, 4096, 1, "A", "")), None), (2, 4, 5))
+        self.assertEqual(i.new_numbers(WINDOWS, 3), (3, 5, 6))
+        added = {**WINDOWS, "parts": WINDOWS["parts"] + [{"num": 5, "start": 1 << 30, "size": 1, "type": "X", "uuid": "N", "name": ""}]}
+        self.assertTrue(i.unchanged(WINDOWS, added))
+        moved = {**WINDOWS, "parts": [dict(p, start=p["start"] + (2048 if p["num"] == 3 else 0)) for p in WINDOWS["parts"]]}
+        self.assertFalse(i.unchanged(WINDOWS, moved))
+        gone = {**WINDOWS, "parts": [p for p in WINDOWS["parts"] if p["num"] != 4]}
+        self.assertFalse(i.unchanged(WINDOWS, gone))
+        self.assertTrue(i.unchanged(WINDOWS, gone, removed=4))
+
+    def test_candidates_skip_other_disks(self):
+        base = dict(EMPTY, pttype="gpt", size=512 * i.GIB)
+        disks = [base, dict(base, name="sdb", tran="usb"), dict(base, name="sdc", pttype=None), dict(base, name="sda", rm=True),
+                 dict(base, name="sdd", serial=" "), dict(base, name="nvme1n1", hotplug=True)]
+        with patch.object(i, "gpt", return_value=WINDOWS):
+            found = i.beside_candidates(disks)
+        self.assertEqual([d["name"] for d, _, _ in found], ["nvme0n1"])
+        with patch.object(i, "gpt", return_value=WINDOWS):
+            self.assertEqual(i.beside_candidates(disks, live="nvme0n1"), [])
+
+    def run_prepare(self, region, tables, sizes=None):
+        calls = []
+        disk = dict(EMPTY, pttype="gpt", size=512 * i.GIB)
+        root = i.root_size({"size": region["sectors"] * 512}, "default")
+        lengths = iter([i.ESP, root, 100 * i.GIB])
+        with patch.object(i, "confirm_drive"), patch.object(i, "gpt", side_effect=tables), \
+             patch.object(i, "partition_is_blank", return_value=True), \
+             patch.object(i, "run", side_effect=lambda *a, **k: calls.append(a)), patch.object(i.sp, "run"), \
+             patch.object(i, "output", side_effect=lambda *a: str(next(lengths))):
+            result = i.prepare_beside(disk, "13", region, root)
+        return result, calls, root
+
+    def after(self, base, nums, region_part=None):
+        extra = [{"num": n, "start": 1 << 29 + n, "size": 1, "type": "X", "uuid": f"N{n}", "name": ""} for n in nums]
+        keep = [p for p in base["parts"] if p["num"] != region_part]
+        return {**base, "parts": keep + extra}
+
+    def test_prepare_only_adds_partitions_in_free_space(self):
+        region = i.free_regions(WINDOWS)[0]
+        (parts, nums), calls, root = self.run_prepare(region, [WINDOWS, self.after(WINDOWS, (5, 6, 7))])
+        self.assertEqual(nums, (5, 6, 7))
+        sg = next(c for c in calls if c[0] == "sgdisk")
+        self.assertNotIn("-o", sg)
+        self.assertNotIn("-d", sg)
+        self.assertNotIn("-Z", sg)
+        self.assertNotIn("-g", sg)
+        self.assertEqual(sum(1 for a in sg if a == "-n"), 3)
+        # every new partition starts and ends inside the free space
+        for a in sg:
+            if isinstance(a, str) and a.count(":") == 2 and a[0].isdigit():
+                n, lo, hi = a.split(":")
+                self.assertGreaterEqual(int(lo), region["start"])
+                self.assertLess(int(hi), region["start"] + region["sectors"])
+
+    def test_prepare_replaces_only_the_empty_partition_it_was_given(self):
+        t = layout((1, 2048, 100 * MIB_S, ESP_T, "ESP"), (2, 2048 + 100 * MIB_S, 200 * GIB_S, NTFS_T, "ntfs"),
+                   (3, 2048 + 100 * MIB_S + 200 * GIB_S, 250 * GIB_S, NTFS_T, "empty"), last=500 * GIB_S)
+        region = {"start": t["parts"][2]["start"], "sectors": t["parts"][2]["size"], "partition": 3}
+        (parts, nums), calls, root = self.run_prepare(region, [t, self.after(t, (3, 4, 5), 3)])
+        self.assertEqual(nums, (3, 4, 5))
+        sg = next(c for c in calls if c[0] == "sgdisk")
+        self.assertEqual([sg[k + 1] for k, a in enumerate(sg) if a == "-d"], ["3"])
+
+    def test_prepare_stops_when_an_existing_partition_changed(self):
+        region = i.free_regions(WINDOWS)[0]
+        bad = self.after({**WINDOWS, "parts": [dict(p, size=p["size"] - 2048) if p["num"] == 3 else p for p in WINDOWS["parts"]]}, (5, 6, 7))
+        with self.assertRaisesRegex(RuntimeError, "existing partition changed"):
+            self.run_prepare(region, [WINDOWS, bad])
+
+    def test_prepare_refuses_if_the_space_is_gone(self):
+        region = i.free_regions(WINDOWS)[0]
+        taken = {**WINDOWS, "parts": WINDOWS["parts"] + [{"num": 5, "start": region["start"] + 2048, "size": 100 * GIB_S, "type": "X", "uuid": "N", "name": ""}]}
+        with self.assertRaisesRegex(RuntimeError, "disk changed"):
+            self.run_prepare(region, [taken, taken])
+
+    def test_boot_entry_leaves_the_boot_order_alone(self):
+        calls = []
+
+        def fake(cmd, **k):
+            calls.append(cmd)
+            return type("R", (), {"returncode": 0, "stdout": "BootCurrent: 0001\nBoot0007* Anathema\tHD(5,GPT)"})()
+        with patch.object(i.sp, "run", side_effect=fake):
+            i.boot_entry("/dev/nvme0n1", 5)
+        self.assertIn("--create-only", calls[0])
+        self.assertEqual(calls[1], ["efibootmgr", "--bootnext", "0007"])
+        self.assertFalse(any("--bootorder" in c or "-o" in c for c in calls))
 
 
 if __name__ == "__main__":

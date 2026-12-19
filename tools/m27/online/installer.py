@@ -210,14 +210,18 @@ def select_disk(usb=False):
     return matches[0]
 
 
-def boot_entry(device):
-    """Add a UEFI boot entry for the new disk. Best effort: firmware that boots the removable path needs none."""
+def boot_entry(device, part=1):
+    """Add a UEFI boot entry for the new boot partition and make it the next boot only (BootNext). BootOrder and other
+    systems' entries are left alone; the removable path on the ESP is the fallback. Best effort."""
     try:
-        failed = sp.run(["efibootmgr", "--create", "--disk", device, "--part", "1", "--label", "Anathema",
-                         "--loader", "\\EFI\\BOOT\\BOOTX64.EFI"], stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode
+        made = sp.run(["efibootmgr", "--create-only", "--disk", device, "--part", str(part), "--label", "Anathema",
+                       "--loader", "\\EFI\\BOOT\\BOOTX64.EFI"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
+        entry = re.search(r"^Boot([0-9A-Fa-f]{4})\*? Anathema", made.stdout, re.M)
+        if made.returncode or not entry:
+            raise OSError("no entry")
+        if sp.run(["efibootmgr", "--bootnext", entry.group(1)], stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode:
+            raise OSError("no bootnext")
     except OSError:
-        failed = True
-    if failed:
         print("No UEFI boot entry was added. Pick the new disk in the boot menu.")
 
 
@@ -322,6 +326,166 @@ def prepare_tail(d, t, seq, root):
     return parts, nums
 
 
+# ---- install beside other systems: only into free space, only adding partitions ----
+
+SECTOR = 512
+ALIGN = 2048  # 1 MiB in sectors
+# the boot partition, the smallest macOS and the build area have to fit in the space, with a little to spare
+MIN_REGION = ESP + ROOT_MIN + SCRATCH + GIB
+# never reused even when empty: boot, Windows reserved and recovery partitions
+KEEP_TYPES = {"C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "E3C9E316-0B5C-4DB8-817D-F92DF00215AE",
+              "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", "21686148-6449-6E6F-744E-656564454649"}
+
+
+def gpt(path):
+    """The partition table of `path` as sfdisk reports it, normalised."""
+    t = json.loads(output("sfdisk", "--json", path))["partitiontable"]
+    require(t["label"] == "gpt" and t.get("sectorsize", 512) == SECTOR, "Only GPT disks with 512-byte sectors are supported here")
+    parts = []
+    for p in t.get("partitions", []):
+        parts.append({"num": int(re.search(r"(\d+)$", p["node"]).group(1)), "start": p["start"], "size": p["size"],
+                      "type": p["type"].upper(), "uuid": p.get("uuid", "").upper(), "name": p.get("name", "")})
+    return {"first": t["firstlba"], "last": t["lastlba"], "parts": sorted(parts, key=lambda p: p["start"])}
+
+
+def free_regions(t):
+    """Unallocated 1 MiB aligned stretches of the disk that can hold an install."""
+    out, cur = [], t["first"]
+    for p in t["parts"] + [{"start": t["last"] + 1, "size": 0}]:
+        lo, hi = -(-cur // ALIGN) * ALIGN, p["start"] // ALIGN * ALIGN
+        if (hi - lo) * SECTOR >= MIN_REGION:
+            out.append({"start": lo, "sectors": hi - lo, "partition": None})
+        cur = max(cur, p["start"] + p["size"])
+    return out
+
+
+def empty_partitions(t, blank_check):
+    """Partitions with no filesystem at all (`blank_check(num)` says so after reading the disk), big enough."""
+    return [{"start": p["start"], "sectors": p["size"], "partition": p["num"]} for p in t["parts"]
+            if p["type"] not in KEEP_TYPES and p["size"] * SECTOR >= MIN_REGION and blank_check(p["num"])]
+
+
+def plan_layout(region, root):
+    """Boot partition, macOS partition and build partition (start, last sector) inside the region."""
+    esp = (region["start"], region["start"] + ESP // SECTOR - 1)
+    mac = (esp[1] + 1, esp[1] + root // SECTOR)
+    scratch = (mac[1] + 1, region["start"] + region["sectors"] - 1)
+    require((scratch[1] - scratch[0] + 1) * SECTOR >= SCRATCH - 4 * MIB, "The free space is too small for the chosen size")
+    return esp, mac, scratch
+
+
+def new_numbers(t, reuse=None):
+    used = {p["num"] for p in t["parts"]} - ({reuse} if reuse else set())
+    free = [n for n in range(1, 129) if n not in used]
+    nums = ([reuse] if reuse else []) + [n for n in free if n != reuse]
+    require(len(nums) >= 3, "The partition table has no room for three more entries")
+    return tuple(nums[:3])
+
+
+def unchanged(before, after, removed=None):
+    """Every partition that was there is still there, identical, except the one (empty) partition we replace."""
+    now = {p["num"]: p for p in after["parts"]}
+    return all(now.get(p["num"]) == p for p in before["parts"] if p["num"] != removed)
+
+
+def beside_candidates(disk_list, live=None, blank_check=None):
+    """(disk, table, regions) for each internal GPT disk with usable free space or an empty partition."""
+    found = []
+    for d in disk_list:
+        if not (d["type"] == "disk" and d["tran"] in ("nvme", "sata", "ata") and not d["rm"] and not d["hotplug"]
+                and not d["ro"] and d["log-sec"] == 512 and bool((d["serial"] or "").strip())
+                and d["pttype"] == "gpt" and d["name"] != live
+                and re.fullmatch(r"(sd[a-z]+|nvme\d+n\d+)", d["name"])):
+            continue
+        t = gpt("/dev/" + d["name"])
+        regions = free_regions(t) + (empty_partitions(t, lambda n, d=d: blank_check(d, n)) if blank_check else [])
+        if regions:
+            found.append((d, t, regions))
+    return found
+
+
+def partition_is_blank(d, num):
+    """No signature, not in use, and its first MiB reads as zeros."""
+    dev = partition("/dev/" + d["name"], num)
+    name = Path(dev).name
+    if output("wipefs", "--no-act", "--noheadings", "--output", "TYPE", dev):
+        return False
+    if (Path("/sys/class/block") / name / "holders").exists() and any((Path("/sys/class/block") / name / "holders").iterdir()):
+        return False
+    with open(dev, "rb") as f:
+        return not any(f.read(MIB))
+
+
+def kept_listing(d, t, region):
+    kids = {c["name"]: c for c in d.get("children") or []}
+    rows = []
+    for p in t["parts"]:
+        if p["num"] == region["partition"]:
+            continue
+        c = kids.get(Path(partition("/dev/" + d["name"], p["num"])).name, {})
+        rows.append(f"  {p['num']:>3}  {p['size'] * SECTOR // MIB:>8} MiB  {c.get('fstype') or 'no filesystem':<10} "
+                    f"{c.get('label') or p['name']}")
+    return rows
+
+
+def prepare_beside(d, seq, region, root):
+    """Add our three partitions inside `region`. Existing entries are never rewritten, moved or resized: only
+    an empty partition the user picked is replaced. Returns the device names and the numbers used."""
+    path = "/dev/" + d["name"]
+    confirm_drive(d, seq)
+    before = gpt(path)
+    again = free_regions(before) + [r for r in [region] if r["partition"]]
+    require(any(r["start"] == region["start"] and r["sectors"] == region["sectors"] for r in again),
+            "The disk changed, cancelled")
+    if region["partition"]:
+        require(partition_is_blank(d, region["partition"]), "The partition is not empty any more")
+    require(ROOT_MIN <= root <= root_room({"size": region["sectors"] * SECTOR}), "Unexpected macOS size")
+    esp, mac, scratch = plan_layout(region, root)
+    nums = new_numbers(before, region["partition"])
+    cmd = ["sgdisk"] + (["-d", str(region["partition"])] if region["partition"] else [])
+    for n, (a, b), name in zip(nums, (esp, mac, scratch), ("Anathema EFI", "Anathema macOS", "Anathema build")):
+        cmd += ["-n", f"{n}:{a}:{b}", "-t", f"{n}:8300", "-c", f"{n}:{name}"]
+    run(*cmd, path)
+    run("udevadm", "settle")
+    sp.run(["partx", "--add", path], check=False, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    run("udevadm", "settle")
+    after = gpt(path)
+    require(unchanged(before, after, region["partition"]), "An existing partition changed. Stopping.")
+    require({p["num"] for p in after["parts"]} - {p["num"] for p in before["parts"]} - {region["partition"]} == set(nums)
+            - ({region["partition"]} if region["partition"] else set()), "Unexpected partition table")
+    parts = [partition(path, n) for n in nums]
+    for dev, expected in zip(parts, (ESP, root, None)):
+        length = int(output("blockdev", "--getsize64", dev))
+        require(length == expected if expected else length >= SCRATCH - 4 * GIB, "Unexpected partition size")
+    return parts, nums
+
+
+def select_beside():
+    found = beside_candidates(disks(), live_disk_or_none(), partition_is_blank)
+    require(found, f"No internal GPT disk has at least {MIN_REGION // GIB + 1} GiB of free space or an empty partition.")
+    options = []
+    for d, t, regions in found:
+        for r in regions:
+            options.append((d, t, r))
+    for n, (d, t, r) in enumerate(options, 1):
+        what = (f"empty partition {r['partition']}" if r["partition"] else "free space")
+        print(f"  {n}  {d['name']}  {d['model']}  {what}, {r['sectors'] * SECTOR // GIB} GiB at sector {r['start']}")
+    pick = input("Where to install (number, Enter cancels) > ").strip()
+    require(pick.isdigit() and 1 <= int(pick) <= len(options), "Nothing selected")
+    d, t, r = options[int(pick) - 1]
+    print(f"\nKept exactly as they are on {d['name']}:")
+    print("\n".join(kept_listing(d, t, r)) or "  (nothing)")
+    return d, t, r
+
+
+def live_disk_or_none():
+    try:
+        return live_disk()
+    except (RuntimeError, sp.CalledProcessError, OSError):
+        return None
+
+
+
 def copy_verified(image, device, size, used=None):
     """Write `image` to `device` and read it back. With `used`, only that many leading bytes: the engine
     writes the volume front to back, so the rest of the container is free space and is left as it is."""
@@ -369,17 +533,23 @@ def populate(efi, out, disk, seq):
     note(f"boot partition written and read back in {time.monotonic() - t:.0f} s")
 
 
-def install(usb=False, tail=False):
+def install(usb=False, tail=False, beside=False):
     check_assets()
     require(Path("/run/live/medium/live/filesystem.squashfs").is_file(), "Start from the installer USB")
     require(not Path(MAPPER).exists() and not WORK.is_mount(), "Workspace already in use")
+    region = None
     if tail:
         disk, target = tail_target()
+    elif beside:
+        disk, _table, region = select_beside()
     else:
         disk = select_disk(usb)
     seq = generation(disk)
     print("This experimental system relaxes macOS security checks. Use a disposable PC.")
-    print("The selected drive will be erased. A failed installation can leave an incomplete partition table.")
+    if beside:
+        print("Only the chosen free space (or empty partition) is used. Other partitions are not touched.")
+    else:
+        print("The selected drive will be erased. A failed installation can leave an incomplete partition table.")
     if tail:
         print("EXPERIMENTAL: this mode has not been verified end to end (partition rewrite, GRUB chainload, boot from USB).")
         print(f"Only partition {target['name']} ({target['size'] // GIB} GiB) of the installer USB is erased. "
@@ -396,15 +566,22 @@ def install(usb=False, tail=False):
         password = getpass.getpass("New password for the anathema account > ")
         require(len(password) >= 4 and password.isprintable(), "Use at least four printable characters")
         require(password == getpass.getpass("Repeat password > "), "Passwords did not match")
-    root = choose_root({"size": sysfs(target["name"], "size") * 512} if tail else disk)
-    if tail:
+    root = choose_root({"size": sysfs(target["name"], "size") * 512} if tail
+                       else {"size": region["sectors"] * SECTOR} if beside else disk)
+    if beside:
+        phrase = f"INSTALL BESIDE {disk['name']} {disk['serial'][-6:]}"
+        print(f"Install into {region['sectors'] * SECTOR // GIB} GiB of {disk['model']}. macOS gets {root // GIB} GiB. "
+              "Everything listed above is kept.")
+    elif tail:
         phrase = f"ERASE PARTITION {target['name']} {disk['serial'][-6:]}"
         print(f"Erase {target['name']} of {disk['model']}, including all data on it. macOS gets {root // GIB} GiB.")
     else:
         phrase = f"ERASE {'USB ' if usb else ''}{disk['name']} {disk['serial'][-6:]}"
         print(f"Erase {disk['model']} ({disk['size'] // GIB} GiB), including all data. macOS gets {root // GIB} GiB.")
     require(input(f"Type {phrase} to begin > ") == phrase, "Cancelled")
-    if tail:
+    if beside:
+        (efi, apfs, scratch), nums = prepare_beside(disk, seq, region, root)
+    elif tail:
         (efi, apfs, scratch), nums = prepare_tail(disk, target, seq, root)
     else:
         efi, apfs, scratch = prepare(disk, seq, root, usb)
@@ -439,7 +616,7 @@ def install(usb=False, tail=False):
     run("sgdisk", "-d", last, "-t", second + ":af0a", "-t", first + ":ef00", "/dev/" + disk["name"])
     run("sync")
     if not (usb or tail):
-        boot_entry("/dev/" + disk["name"])
+        boot_entry("/dev/" + disk["name"], nums[0])
     note(f"done. peak RAM in use {PEAK['used_mib']} MiB, peak scratch {PEAK['scratch_gib']:.1f} GiB of {SCRATCH // GIB}. Shut down, remove the USB and select the new UEFI disk.")
 
 
@@ -452,7 +629,8 @@ def main():
         try:
             print("\n1  Hardware check     2  Configure network     3  Test HTTPS")
             print("4  Install on blank SSD    5  Check Apple package    6  Install on blank USB")
-            print("7  Install on this USB's last partition (experimental)    0  Power off")
+            print("7  Install on this USB's last partition (experimental)")
+            print("8  Install beside other systems, in free space (keeps everything else)    0  Power off")
             choice = input("Choose > ").strip()
             if choice == "1":
                 engine("check")
@@ -470,6 +648,8 @@ def main():
                 install(usb=True)
             elif choice == "7":
                 install(tail=True)
+            elif choice == "8":
+                install(beside=True)
             elif choice == "5":
                 wait_online()
                 with tempfile.TemporaryDirectory(dir="/run") as tmp:
