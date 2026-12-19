@@ -412,7 +412,16 @@ pub fn run(a: &Args) -> Result<()> {
     // them plain
     let compress = !a.flag("no-compress");
     // "auto4": sized from the writer's block estimate + HEADROOM; no clock or random values
-    let apfs_params = format!("{}{}", size_arg.as_deref().unwrap_or("auto4"), if compress { " compress-lzvn8" } else { "" });
+    // --target: the volume is written onto that partition (or a file standing in for one) instead of apfs.img
+    let target = a.path("target");
+    // --target-reserve BYTES: the end of the target the build's scratch space occupies (inside the container's free
+    // space, never written)
+    let reserve: u64 = match a.opt("target-reserve") {
+        Some(r) if target.is_some() => r.parse().context("--target-reserve is a number of bytes")?,
+        Some(_) => return fail("args", "--target-reserve goes with --target", ""),
+        None => 0,
+    };
+    let apfs_params = format!("{}{}{}", size_arg.as_deref().unwrap_or("auto4"), if compress { " compress-lzvn8" } else { "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
     steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
@@ -440,16 +449,36 @@ pub fn run(a: &Args) -> Result<()> {
         }
         let size = match &size_arg {
             Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
+            None if target.is_some() => target_size(target.as_deref().unwrap())?,
             None => container_size(&t),
         };
         let opts = volume_opts(&account_stamp, deterministic, size);
         let vol_uuid = opts.vol_uuid;
-        let part = apfs.with_extension("img.part");
-        let r = apfs_tree_write::write(&t, &part, &opts)?;
-        if size + STICK_OVERHEAD > SMALLEST_STICK {
-            ev::warn(format!("the stick needs {:.2} GB: more than the {:.1} GB of the smallest 32 GB stick", (size + STICK_OVERHEAD) as f64 / 1e9, SMALLEST_STICK as f64 / 1e9));
-        }
-        std::fs::rename(&part, &apfs)?;
+        let r = match &target {
+            // straight onto the partition: no image in the scratch space, no copy and read-back of it afterwards
+            Some(dev) => {
+                let _ = std::fs::remove_file(&apfs);
+                let (r, ip) = apfs_tree_write::write_in_place(&t, dev, &opts, reserve)?;
+                ev::log(format!(
+                    "wrote the volume onto {}: {:.2} GB used ({:.3} GB of it zeros where an image has holes); read back and checked {} pieces, {:.2} GB",
+                    dev.display(),
+                    ip.used_bytes as f64 / 1e9,
+                    ip.zeroed as f64 / 1e9,
+                    ip.samples,
+                    ip.sampled_bytes as f64 / 1e9
+                ));
+                r
+            }
+            None => {
+                let part = apfs.with_extension("img.part");
+                let r = apfs_tree_write::write(&t, &part, &opts)?;
+                if size + STICK_OVERHEAD > SMALLEST_STICK {
+                    ev::warn(format!("the stick needs {:.2} GB: more than the {:.1} GB of the smallest 32 GB stick", (size + STICK_OVERHEAD) as f64 / 1e9, SMALLEST_STICK as f64 / 1e9));
+                }
+                std::fs::rename(&part, &apfs)?;
+                r
+            }
+        };
         // the writer allocates linearly: everything from here to the end of the container is free space
         let used = ctx.out.join("apfs.used");
         let used_part = ctx.out.join("apfs.used.part");
@@ -519,6 +548,12 @@ fn extract_and_release(cache: &Path, keep: bool, extract: impl FnOnce() -> Resul
         ev::log("removed the download store: the inputs hold everything the build needs from it (--keep-store keeps it)");
     }
     Ok(())
+}
+
+/// Bytes of a partition or file (seeking to its end: a block device's metadata says 0).
+fn target_size(p: &Path) -> Result<u64> {
+    use std::io::Seek;
+    Ok(std::fs::File::open(p).with_context(|| format!("opening {}", p.display()))?.seek(std::io::SeekFrom::End(0))?)
 }
 
 pub(crate) fn dir_bytes(p: &Path) -> Result<u64> {
