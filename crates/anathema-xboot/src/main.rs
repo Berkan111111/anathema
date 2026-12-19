@@ -1720,9 +1720,15 @@ mod uefi_app {
             let r = core::arch::x86_64::__cpuid(0);
             r.ebx == 0x6874_7541 && r.edx == 0x6974_6e65 && r.ecx == 0x444d_4163
         };
+        let leaf1_eax = core::arch::x86_64::__cpuid(1).eax;
+        // an intel cpu the kernel's cpuid_set_cpufamily does not map (alder lake and newer). The install writes
+        // \anathema\xpatch-amd on every stick, but the amd set on an intel cpu breaks the kernel's cache topology
+        // (LLCDepth -1, cpu_topology_start faults), so here only the haswell spoof is used and those files are ignored.
+        let intel_unknown = !is_amd && intel_needs_cpuid_spoof(leaf1_eax);
         let want_amd_patch = is_amd
-            || fs.read(cstr16!("\\anathema\\xpatch-amd")).is_ok()
-            || fs.read(cstr16!("\\anathema\\xpatch-spoof")).is_ok();
+            || (!intel_unknown
+                && (fs.read(cstr16!("\\anathema\\xpatch-amd")).is_ok()
+                    || fs.read(cstr16!("\\anathema\\xpatch-spoof")).is_ok()));
         // core, thread and cache counts for the kernel; \\anathema\\xamdflat reports every thread as its own package
         let topo = if !is_amd {
             None
@@ -1740,11 +1746,14 @@ mod uefi_app {
                 t.cores, t.threads, t.llc_threads
             );
         }
-        let leaf1_eax = core::arch::x86_64::__cpuid(1).eax;
-        let want_intel_spoof = !want_amd_patch && intel_needs_cpuid_spoof(leaf1_eax);
-        if want_intel_spoof {
+        let want_intel_spoof = intel_unknown;
+        {
             let (family, model) = cpuid_family_model(leaf1_eax);
-            println!("intel cpu family {:#x} model {:#x} is unknown to the kernel: spoofing haswell", family, model);
+            println!(
+                "cpu: family {:#x} model {:#x} (leaf1 eax {:#x}), amd={}, amd patches={}{}",
+                family, model, leaf1_eax, is_amd, want_amd_patch,
+                if want_intel_spoof { ", unknown to the kernel: spoofing haswell" } else { "" }
+            );
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
