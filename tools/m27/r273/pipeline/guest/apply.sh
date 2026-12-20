@@ -351,6 +351,14 @@ done
 /usr/sbin/chown 0:0 "$DU"; /bin/chmod 644 "$DU"
 say "disabled.501: $(/usr/bin/plutil -p "$DU" | /usr/bin/tr -d '\n')"
 
+say "== CMFSyncAgent off: Control Center waits for it"
+# Control Center's main thread waits for calaccessd, that one for communicationtrustd, that one for CMFSyncAgent, and
+# CMFSyncAgent for dasd, which waits without a limit for a charging prediction ospredictiond never gives. So the clock
+# is missing or stands still. Off for every account, communicationtrustd's lookup fails at once and the rest carries on.
+# Not ospredictiond or dasd: with dasd running, axassetsd restarts five speech plugins every 7 minutes, for good (they
+# die without a container), at about 120 CPU seconds a round.
+off $LA/com.apple.cmfsyncagent.plist
+
 say "== fix273du: no 'disk not readable' alert"
 # A PC's Linux or Windows disks make DiskArbitrationAgent post "The disk you attached was not readable by this
 # computer" at every login (the stick turns the agent off for uid 501, installs turn it back on). Its Initialize...

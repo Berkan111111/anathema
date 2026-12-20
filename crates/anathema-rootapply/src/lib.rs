@@ -776,6 +776,11 @@ impl Applier {
         self.t.chown(du, 0, 0);
         self.t.chmod(du, 0o644);
 
+        // Control Center (clock, icons) waits for it through calaccessd and communicationtrustd, and it waits for dasd for
+        // good. Why this one and not dasd or ospredictiond: see guest/apply.sh.
+        say("== CMFSyncAgent off: Control Center waits for it");
+        self.off(&format!("{la}/com.apple.cmfsyncagent.plist"))?;
+
         // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
         // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
         say("== fix273du: no 'disk not readable' alert");

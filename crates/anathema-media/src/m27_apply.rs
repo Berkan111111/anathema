@@ -724,6 +724,9 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // this image has m27aot builds of the 27.3 binaries in their place.
     t.say("== fix273sa: siriactionsd off for the user");
     t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.501.plist", "com.apple.siriactionsd", Value::Bool(true), 0o644)?;
+    // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
+    t.say("== CMFSyncAgent off: Control Center waits for it");
+    t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
     t.set("private/var/db/com.apple.xpc.launchd/disabled.501.plist", Some(0), Some(0), Some(0o644));
     // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
     // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
@@ -1266,7 +1269,10 @@ mod tests {
         let tmp = Tmp::new("menubar");
         let mut t = Tree::new(&tmp.0);
         t.put(&format!("{KSA}/Contents/MacOS/KeyboardSetupAssistant"), b"x", 0o755).unwrap();
+        let cmf = format!("{LA}/com.apple.cmfsyncagent.plist");
+        t.put(&cmf, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
+        assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
         let (ff, bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap();
         assert!(!bin);
         for k in ["MenuBarQFA", "LiveActivitiesQFA"] {
@@ -1283,7 +1289,7 @@ mod tests {
         let (da, _) = t.read_plist(DA_PREFS).unwrap();
         assert!(matches!(da.get("DADisableUnreadableNotification"), Some(Value::Bool(true))));
         assert_eq!(t.meta[DA_PREFS]["mode"].as_u64(), Some(0o644));
-        // a second pass (KSA already moved) changes nothing and doesn't fail
+        // a second pass (KSA and cmfsyncagent already moved) changes nothing and doesn't fail
         menu_bar(&mut t).unwrap();
     }
 
