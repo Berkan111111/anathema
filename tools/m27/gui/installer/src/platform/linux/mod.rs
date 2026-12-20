@@ -240,8 +240,8 @@ impl Platform for Linux {
     fn previous_log(&self) -> Option<String> {
         target::previous_log()
     }
-    fn volume_target(&self, target: &Target) -> Option<PathBuf> {
-        Some(target.macos_dev.clone())
+    fn volume_target(&self, target: &Target) -> Result<Option<PathBuf>, String> {
+        target::volume_target(target).map(Some)
     }
     fn versions(&self) -> Versions {
         // written by the image build from the bundle's own metadata and the checkout it was built from
@@ -253,8 +253,14 @@ impl Platform for Linux {
         "/run/anathema/tmp".into()
     }
 
-    fn prepare_target(&self, disk: &Disk, layout: Layout, note: Note) -> Result<Target, String> {
-        target::prepare(disk, layout, note)
+    fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, note: Note) -> Result<Target, DriveError> {
+        target::prepare(disk, layout, place, note)
+    }
+    fn erase_unfinished(&self, disk: &Disk, note: Note) -> Result<(), DriveError> {
+        target::erase_unfinished(disk, note)
+    }
+    fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
+        target::save_log(reason, text)
     }
     fn scratch_used(&self, _target: &Target) -> u64 {
         target::scratch_used()
@@ -264,6 +270,9 @@ impl Platform for Linux {
     }
     fn finish_target(&self, target: &Target, ok: bool, note: Note) -> Result<(), String> {
         target::finish(target, ok, note)
+    }
+    fn boot_entry(&self) -> Option<BootEntry> {
+        target::last_boot_entry()
     }
 
     fn power(&self, off: bool) {
