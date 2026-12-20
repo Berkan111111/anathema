@@ -27,6 +27,10 @@ struct AnaImage {
 	// a linear texture's image (gRecycle): goes back to texture.mm's pool instead of being destroyed
 	bool recycle = false;
 	uint32_t createFlags = 0;
+	// the picture's linear copy in video memory, which the display shows instead of the surface's pages (twin.h). While
+	// twinSet the pages are stale. noTwin: somebody else reads the pages
+	AnaAlloc twin;
+	bool twinSet = false, noTwin = false;
 	~AnaImage();
 };
 
