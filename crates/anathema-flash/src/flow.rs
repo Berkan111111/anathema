@@ -7,9 +7,11 @@
 use crate::disks::{self, Disk};
 use crate::download::{self, Source};
 use crate::event::{Event, Failure, Sink};
+use crate::macos;
 use crate::safety::{self, Picked, Policy, Refusal};
 use crate::write::{self, Dest, Device};
 use crate::NEXT_STEPS;
+use anathema_mediapack::Manifest;
 use std::path::{Path, PathBuf};
 
 pub struct Env<'a> {
@@ -52,6 +54,7 @@ fn fake_env(path: PathBuf) -> Env<'static> {
             path: p.display().to_string(),
             model: "Test drive (file)".into(),
             size: 16_000_000_000,
+            sector: 512,
             bus: "usb".into(),
             removable: true,
             ..Default::default()
@@ -114,17 +117,40 @@ pub struct WriteRequest<'a> {
 /// The gate, then unmount, write, read back. The drive is looked up again right here: nothing the front end said
 /// earlier is trusted.
 pub fn write_disk(env: &Env, req: &WriteRequest, out: &mut dyn Sink) -> Result<(), Failure> {
+    gate_and_write(env, req, None, out)
+}
+
+/// `write_disk` with the copy of macOS in `pack`. The image and the pack are both checked before the drive is looked
+/// up, so the gate knows how large the drive has to be.
+pub fn write_disk_macos(env: &Env, req: &WriteRequest, manifest: Manifest, pack: &Path, out: &mut dyn Sink) -> Result<(), Failure> {
+    let image = write::check_image(req.image, req.sha256, out)?;
+    let copy = macos::Copy::check(manifest, pack, out)?;
+    gate_and_write(env, req, Some((image, copy)), out)
+}
+
+fn gate_and_write(env: &Env, req: &WriteRequest, mut with: Option<(write::Scan, macos::Copy)>, out: &mut dyn Sink) -> Result<(), Failure> {
+    let mut policy = req.policy;
+    if let Some((image, copy)) = &with {
+        policy.image_len = copy.drive_len(image.raw_len);
+    }
     out.emit(Event::Step { id: "disks", title: "Checking the drive".into() });
     let fresh = (env.list)().map_err(|e| Failure::new("disks", format!("Could not list the drives: {e}"), "Run it again as administrator."))?;
-    let d = safety::gate(&fresh, &req.picked, req.confirm, &req.policy).map_err(refuse)?;
+    let d = safety::gate(&fresh, &req.picked, req.confirm, &policy).map_err(refuse)?;
     // a second look at the one drive chosen: a system disk is never written, whatever `gate` was told
     if d.system {
         return Err(refuse(Refusal::System));
     }
+    if with.is_some() && d.sector != 512 {
+        return Err(refuse(Refusal::Sector(d.sector)));
+    }
     out.emit(Event::Step { id: "unmount", title: "Freeing the drive".into() });
     (env.release)(d).map_err(|e| Failure::new("unmount", format!("Could not free the drive: {e}"), "Close any window showing it, then try again."))?;
     let dest = (env.dest)(d);
-    write::write_verified(req.image, req.sha256, dest.as_ref(), out)?;
+    match &mut with {
+        None => write::write_verified(req.image, req.sha256, dest.as_ref(), out)?,
+        // a file standing in for a drive has no size of its own
+        Some((image, copy)) => write::write_with_macos(req.image, image, copy, dest.as_ref(), dest.is_device().then_some(d.size), out)?,
+    }
     out.emit(Event::Next(NEXT_STEPS.iter().map(|s| s.to_string()).collect()));
     out.emit(Event::Done);
     Ok(())
@@ -134,6 +160,20 @@ pub fn write_disk(env: &Env, req: &WriteRequest, out: &mut dyn Sink) -> Result<(
 pub fn write_file(image: &Path, sha256: &str, to: &Path, out: &mut dyn Sink) -> Result<(), Failure> {
     let dest = write::FileDest { path: to.to_path_buf() };
     write::write_verified(image, sha256, &dest, out)?;
+    out.emit(Event::Done);
+    Ok(())
+}
+
+/// `write_file` with the copy of macOS: a file as large as the smallest drive that takes both.
+pub fn write_file_macos(image: &Path, sha256: &str, to: &Path, manifest: Manifest, pack: &Path, out: &mut dyn Sink) -> Result<(), Failure> {
+    let same = |a: &Path| std::fs::canonicalize(to).ok().is_some_and(|t| std::fs::canonicalize(a).ok() == Some(t));
+    if same(image) || same(pack) {
+        return Err(Failure::new("io", "The file to write is one of the files to read. Nothing was written.", "Give another name."));
+    }
+    let scan = write::check_image(image, sha256, out)?;
+    let mut copy = macos::Copy::check(manifest, pack, out)?;
+    let dest = write::FileDest { path: to.to_path_buf() };
+    write::write_with_macos(image, &scan, &mut copy, &dest, None, out)?;
     out.emit(Event::Done);
     Ok(())
 }

@@ -8,14 +8,17 @@
 //!   `disks`     what could take the image, `safety` which of those may be written (never the system disk)
 //!   `write`     image to drive, read back from the drive, compared by SHA-256
 //!   `elevate`   running `write` as administrator and following its events
+//!   `macos`     the optional copy of macOS: downloaded, checked, put behind the image (`anathema-mediapack`)
 //!
-//! Nothing here downloads or builds macOS: that happens on the PC that boots the USB drive.
+//! Without that copy nothing here downloads macOS, and nothing here ever builds it: that happens on the PC that boots
+//! the USB drive.
 
 pub mod disks;
 pub mod download;
 pub mod elevate;
 pub mod event;
 pub mod flow;
+pub mod macos;
 pub mod platform;
 pub mod safety;
 pub mod sums;
