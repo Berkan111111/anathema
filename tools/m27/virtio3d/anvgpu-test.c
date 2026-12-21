@@ -4,7 +4,7 @@
 // submit + wait, and what a careless or hostile client gets (bad handles, bad sizes, a client that dies holding
 // everything). Prints one line per check and "anvgpu-test: PASS" at the end. MIT.
 //   build: clang -target x86_64-apple-macos13 -isysroot SDK -fuse-ld=lld -I../kext/AnathemaFB anvgpu-test.c \
-//          -framework IOKit -framework CoreFoundation -o anvgpu-test
+//          -framework IOKit -framework IOSurface -framework CoreFoundation -o anvgpu-test
 #include "AnathemaVirtGPU.h"
 #include <mach/mach_time.h>
 #include <signal.h>
@@ -12,6 +12,12 @@
 #include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/sysctl.h>
+#include <string.h>
+#include <IOSurface/IOSurface.h>
+#include <CoreFoundation/CoreFoundation.h>
 
 static int fails;
 #define CHECK(c, ...) do { int ok_ = !!(c); printf("%s ", ok_ ? "ok  " : "FAIL"); printf(__VA_ARGS__); printf("\n"); if (!ok_) fails++; } while (0)
@@ -53,6 +59,181 @@ static int child(void)
 	anvgpu_execbuffer(c, &e, NULL);
 	kill(getpid(), SIGKILL);
 	return 0;
+}
+
+// ---- syncs shared between connections (ANVGPU_SYNC_EXPORT / IMPORT) --------------------------------------------
+struct waiter { io_connect_t c; uint32_t h; uint64_t value; kern_return_t kr; double ms; };
+static void *waitThread(void *arg)
+{
+	struct waiter *w = arg;
+	struct anvgpu_sync_point p = {.handle = w->h, .value = w->value};
+	uint64_t t0 = mach_absolute_time();
+	w->kr = anvgpu_sync_wait(w->c, &p, 1, 1, 2000000000ull, NULL);
+	w->ms = ms(mach_absolute_time() - t0);
+	return NULL;
+}
+
+// ANVGPU_BLOB_FROM_MEMORY: guest blobs over the caller's own memory (a buffer, an IOSurface's pages)
+static void memoryTests(void)
+{
+	io_connect_t a = 0, b = 0;
+	if (anvgpu_open(&a) || anvgpu_open(&b)) { CHECK(0, "memory: two connections"); return; }
+	CHECK(anvgpu_getparam(a, ANVGPU_PARAM_BLOB_FROM_MEMORY) == 1, "memory: ANVGPU_PARAM_BLOB_FROM_MEMORY says it exists");
+	size_t pg = (size_t)getpagesize();
+	uint8_t *buf = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	memset(buf, 0x5a, 1 << 20);
+	struct anvgpu_create_blob_out o = {0};
+	kern_return_t kr = anvgpu_create_blob_from_memory(a, (uint64_t)(uintptr_t)buf, 1 << 20, &o);
+	CHECK(kr == 0 && o.handle && o.res_id, "memory: a blob over a 1 MiB buffer of this task (0x%x, handle %u, resource %u)",
+	      kr, o.handle, o.res_id);
+	uint64_t sz = 0;
+	CHECK(!anvgpu_map(a, o.handle, &sz), "memory: it cannot be mapped again through ANVGPU_MAP");
+	CHECK(anvgpu_resource_destroy(a, o.handle) == 0, "memory: destroyed");
+	CHECK(anvgpu_create_blob_from_memory(a, (uint64_t)(uintptr_t)buf + 16, pg, &o) == kIOReturnBadArgument,
+	      "memory: an unaligned address is refused");
+	CHECK(anvgpu_create_blob_from_memory(a, (uint64_t)(uintptr_t)buf, 100, &o) == kIOReturnBadArgument,
+	      "memory: an unaligned size is refused");
+	uint8_t *gone = mmap(NULL, 4 * pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	munmap(gone, 4 * pg);
+	kr = anvgpu_create_blob_from_memory(a, (uint64_t)(uintptr_t)gone, 4 * pg, &o);
+	CHECK(kr == kIOReturnBadArgument, "memory: an address this task has not mapped is refused (0x%x)", kr);
+	CHECK(anvgpu_create_blob_from_memory(a, 0, pg, &o) == kIOReturnBadArgument, "memory: address 0 is refused");
+	// a read-only mapping cannot be wired for writing by the host
+	uint8_t *ro = mmap(NULL, pg, PROT_READ, MAP_ANON | MAP_PRIVATE, -1, 0);
+	kr = anvgpu_create_blob_from_memory(a, (uint64_t)(uintptr_t)ro, pg, &o);
+	CHECK(kr != 0, "memory: a read-only mapping is refused (0x%x)", kr);
+	if (!kr) anvgpu_resource_destroy(a, o.handle);
+	munmap(ro, pg);
+	// unmapped by the task while the blob lives: the pages stay wired until the blob goes
+	uint8_t *tmp = mmap(NULL, 64 * pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	memset(tmp, 1, 64 * pg);
+	kr = anvgpu_create_blob_from_memory(a, (uint64_t)(uintptr_t)tmp, 64 * pg, &o);
+	munmap(tmp, 64 * pg);
+	CHECK(kr == 0 && anvgpu_resource_destroy(a, o.handle) == 0, "memory: unmapped by the task, then destroyed (0x%x)", kr);
+	// an IOSurface's own pages
+	int w = 1920, h = 1080, bpe = 4, fmt = 'BGRA';
+	CFMutableDictionaryRef d = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFNumberRef nw = CFNumberCreate(NULL, kCFNumberIntType, &w), nh = CFNumberCreate(NULL, kCFNumberIntType, &h),
+	            nb = CFNumberCreate(NULL, kCFNumberIntType, &bpe), nf = CFNumberCreate(NULL, kCFNumberIntType, &fmt);
+	CFDictionarySetValue(d, kIOSurfaceWidth, nw);
+	CFDictionarySetValue(d, kIOSurfaceHeight, nh);
+	CFDictionarySetValue(d, kIOSurfaceBytesPerElement, nb);
+	CFDictionarySetValue(d, kIOSurfacePixelFormat, nf);
+	IOSurfaceRef sf = IOSurfaceCreate(d);
+	if (sf) {
+		IOSurfaceLock(sf, 0, NULL);
+		uint64_t base = (uint64_t)(uintptr_t)IOSurfaceGetBaseAddress(sf);
+		uint64_t len = ((uint64_t)IOSurfaceGetAllocSize(sf) + pg - 1) & ~(uint64_t)(pg - 1);
+		kr = anvgpu_create_blob_from_memory(a, base & ~(uint64_t)(pg - 1), len, &o);
+		CHECK(kr == 0, "memory: a blob over an IOSurface's pages (%dx%d, %llu bytes at 0x%llx: 0x%x, resource %u)", w, h,
+		      (unsigned long long)len, (unsigned long long)base, kr, o.res_id);
+		IOSurfaceUnlock(sf, 0, NULL);
+		CFRelease(sf);              // the surface goes first, the blob keeps its pages
+		CHECK(kr || anvgpu_resource_destroy(a, o.handle) == 0, "memory: the IOSurface released, then the blob destroyed");
+	} else CHECK(0, "memory: IOSurfaceCreate");
+	CFRelease(nw); CFRelease(nh); CFRelease(nb); CFRelease(nf); CFRelease(d);
+	// the caps: 64 MiB a blob; 1 GiB wired per connection (the same 64 MiB, wired 16 times, reaches it)
+	uint64_t big = 64ull << 20;
+	uint8_t *m64 = mmap(NULL, big + pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	memset(m64, 2, big + pg);
+	CHECK(anvgpu_create_blob_from_memory(a, (uint64_t)(uintptr_t)m64, big + pg, &o) == kIOReturnNoResources,
+	      "memory: more than 64 MiB in one blob is refused");
+	uint32_t hs[17] = {0};
+	int made = 0;
+	for (int i = 0; i < 17; i++) {
+		kr = anvgpu_create_blob_from_memory(a, (uint64_t)(uintptr_t)m64, big, &o);
+		if (kr) break;
+		hs[made++] = o.handle;
+	}
+	// wired: at most 1 GiB a connection and a quarter of physical memory for the device, whichever is less
+	uint64_t memsize = 0;
+	size_t msl = sizeof memsize;
+	sysctlbyname("hw.memsize", &memsize, &msl, NULL, 0);
+	uint64_t limit = memsize / 4 < (1ull << 30) ? memsize / 4 : (1ull << 30);
+	int want = (int)(limit / big);
+	CHECK(made == want && kr == kIOReturnNoResources, "memory: wired per connection / device: %d blobs of 64 MiB (want %d), "
+	      "then 0x%x", made, want, kr);
+	// another connection: room for one page unless the device's cap (a quarter of physical memory) is reached
+	kr = anvgpu_create_blob_from_memory(b, (uint64_t)(uintptr_t)buf, pg, &o);
+	int full = (uint64_t)made * big + pg > memsize / 4;
+	CHECK(kr == (full ? kIOReturnNoResources : 0), "memory: another connection under the device's cap (a quarter of %llu MiB, "
+	      "%s): 0x%x", (unsigned long long)(memsize >> 20), full ? "full" : "room left", kr);
+	if (!kr) anvgpu_resource_destroy(b, o.handle);
+	for (int i = 0; i < made; i++) anvgpu_resource_destroy(a, hs[i]);
+	CHECK(anvgpu_create_blob_from_memory(a, (uint64_t)(uintptr_t)m64, big, &o) == 0, "memory: room again after destroying them");
+	// closed with blobs alive: the connection's teardown unwires them after the device lets go
+	kr = anvgpu_create_blob_from_memory(b, (uint64_t)(uintptr_t)m64, big, &o);
+	IOServiceClose(b);
+	CHECK(kr == 0, "memory: a connection closed with a blob alive (0x%x)", kr);
+	IOServiceClose(a);
+	munmap(m64, big + pg);
+	munmap(buf, 1 << 20);
+}
+
+static void shareTests(void)
+{
+	io_connect_t a = 0, b = 0, c3 = 0, d = 0;
+	// none of these connections makes a 3D context: a process that only waits on an event must not need one
+	if (anvgpu_open(&a) || anvgpu_open(&b) || anvgpu_open(&c3) || anvgpu_open(&d)) { CHECK(0, "share: four connections"); return; }
+	CHECK(anvgpu_getparam(a, ANVGPU_PARAM_SYNC_SHARE) == 1, "share: ANVGPU_PARAM_SYNC_SHARE says export/import exist");
+	uint32_t sa = 0, sb = 0, sc = 0, sd = 0;
+	uint64_t tok[2] = {0, 0}, tok2[2] = {1, 1}, v = 0;
+	CHECK(anvgpu_sync_create(a, 3, &sa) == 0 && anvgpu_sync_export(a, sa, tok) == 0 && (tok[0] || tok[1]),
+	      "share: created and exported on a connection with no context (token %016llx%016llx)", tok[1], tok[0]);
+	CHECK(anvgpu_sync_export(a, sa, tok2) == 0 && tok2[0] == tok[0] && tok2[1] == tok[1], "share: a second export gives the same token");
+	CHECK(anvgpu_sync_import(b, tok, &sb) == 0 && sb, "share: imported on another connection (handle %u)", sb);
+	CHECK(anvgpu_sync_query(b, &sb, &v, 1) == 0 && v == 3, "share: the importer sees the value (%llu)", v);
+	struct anvgpu_sync_point up = {.handle = sb, .value = 10}, down = {.handle = sb, .value = 4};
+	CHECK(anvgpu_sync_signal(b, &up, 1) == 0 && anvgpu_sync_query(a, &sa, &v, 1) == 0 && v == 10,
+	      "share: signalled by the importer, seen by the creator (%llu)", v);
+	CHECK(anvgpu_sync_signal(a, &down, 1) == 0 && anvgpu_sync_query(b, &sb, &v, 1) == 0 && v == 10,
+	      "share: a lower value is ignored (still %llu)", v);
+	CHECK(anvgpu_sync_reset(a, &sa, 1) == kIOReturnNotPermitted && anvgpu_sync_reset(b, &sb, 1) == kIOReturnNotPermitted,
+	      "share: an exported sync cannot be reset");
+	// a waiter on one connection is woken by a signal from another
+	struct waiter w = {a, sa, 20, -1, 0};
+	pthread_t t;
+	pthread_create(&t, NULL, waitThread, &w);
+	usleep(20000);
+	struct anvgpu_sync_point to20 = {.handle = sb, .value = 20};
+	anvgpu_sync_signal(b, &to20, 1);
+	pthread_join(t, NULL);
+	CHECK(w.kr == 0 && w.ms < 1000, "share: a wait on one connection ends by a signal on another (0x%x, %.1f ms)", w.kr, w.ms);
+	// another user (WindowServer's, _windowserver: one that may open the user client) imports with the token: the
+	// token is the right
+	pid_t pid = fork();
+	if (!pid) {
+		if (setgid(88) || setuid(88)) _exit(3);
+		io_connect_t e = 0;
+		uint32_t se = 0;
+		struct anvgpu_sync_point to30 = {.value = 30};
+		if (anvgpu_open(&e)) _exit(4);
+		if (anvgpu_sync_import(e, tok, &se)) _exit(5);
+		to30.handle = se;
+		_exit(anvgpu_sync_signal(e, &to30, 1) ? 6 : 0);
+	}
+	int st = 0;
+	waitpid(pid, &st, 0);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0 && anvgpu_sync_query(a, &sa, &v, 1) == 0 && v == 30,
+	      "share: a process of another user (_windowserver) imports and signals it (exit %d, value %llu)",
+	      WIFEXITED(st) ? WEXITSTATUS(st) : -1, v);
+	// lifetime: the creator goes; the sync lives on while anyone holds it, and the token with it
+	IOServiceClose(a);
+	CHECK(anvgpu_sync_import(c3, tok, &sc) == 0, "share: after the creator closed, a third connection still imports it");
+	struct anvgpu_sync_point to40 = {.handle = sc, .value = 40};
+	CHECK(anvgpu_sync_signal(c3, &to40, 1) == 0 && anvgpu_sync_query(b, &sb, &v, 1) == 0 && v == 40,
+	      "share: and its signal reaches the second (%llu)", v);
+	IOServiceClose(b);
+	IOServiceClose(c3);
+	CHECK(anvgpu_sync_import(d, tok, &sd) == kIOReturnNotFound, "share: once everyone let go, the token is gone");
+	// guessing tokens: 64 misses and the connection imports nothing more
+	uint64_t junk[2] = {0x1234, 0x5678};
+	int misses = 0;
+	for (int i = 0; i < 70; i++)
+		if (anvgpu_sync_import(d, junk, &sd) == kIOReturnNotFound) misses++;
+	CHECK(misses == 63 && anvgpu_sync_import(d, junk, &sd) == kIOReturnNotPermitted,
+	      "share: unknown tokens are refused, and after 64 misses no import at all (%d not found)", misses);
+	IOServiceClose(d);
 }
 
 int main(int argc, char **argv)
@@ -272,6 +453,8 @@ int main(int argc, char **argv)
 	printf("     fences completed on this connection: %llu, device interrupts so far: %llu\n",
 	       anvgpu_getparam(c, ANVGPU_PARAM_FENCES_DONE), anvgpu_getparam(c, ANVGPU_PARAM_INTERRUPTS));
 	IOServiceClose(c);
+	shareTests();
+	memoryTests();
 	printf("anvgpu-test: %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
 	return fails != 0;
 }
