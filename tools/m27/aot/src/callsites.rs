@@ -78,8 +78,20 @@ pub fn named_for_va_list(name: &str) -> bool {
 /// argument (`objc_release_x8`).
 pub fn scan(p: &Program, takes_x8: &dyn Fn(usize) -> bool) -> HashMap<u64, Hint> {
     let mut out: HashMap<u64, Hint> = HashMap::new();
-    for pc in sret_sites(p, takes_x8) {
+    let sites = sret_sites(p, takes_x8);
+    // An import returns its result in memory at every call or none: one call that shows it makes them all struct-return
+    // calls, whatever the others do with x8 before (libbotan: get_future after `add x8, sp` once, after a reload
+    // twice, where x86 get_future wrote its future to the wrong place: "Argon2 error: ... no associated state").
+    let shown: BTreeSet<usize> = sites.iter().filter_map(|&a| callee(p, a)).collect();
+    for pc in sites {
         out.entry(pc).or_default().sret = true;
+    }
+    for &a in p.insns.keys() {
+        if let Some(i) = callee(p, a).filter(|i| shown.contains(i)) {
+            if matches!(p.insns[&a].1, Insn::Bl { .. } | Insn::Blr { .. } | Insn::B { .. }) && !takes_x8(i) {
+                out.entry(a).or_default().sret = true;
+            }
+        }
     }
     for u in &p.units {
         for (pc, r) in va_list_sites(p, u) {
@@ -107,6 +119,91 @@ pub fn scan(p: &Program, takes_x8: &dyn Fn(usize) -> bool) -> HashMap<u64, Hint>
     out
 }
 
+/// M27AOT_SRET_LOG: why each call site got the struct-return hint, as (call address, import, reason), sorted.
+pub fn sret_reasons(p: &Program, takes_x8: &dyn Fn(usize) -> bool) -> Vec<(u64, usize, String)> {
+    let mut why = Some(vec![]);
+    let sites = sret_sites_why(p, takes_x8, &mut why);
+    let mut out: Vec<(u64, usize, String)> = why.unwrap().into_iter().filter_map(|(a, r)| callee(p, a).map(|i| (a, i, r))).collect();
+    let direct: BTreeSet<u64> = sites.iter().copied().collect();
+    let hints = scan(p, takes_x8);
+    for (&a, h) in &hints {
+        if h.sret && !direct.contains(&a) {
+            if let Some(i) = callee(p, a) {
+                let r = if matches!(p.insns[&a].1, Insn::B { .. }) { "a tail call whose import's other calls all have the hint" } else { "another call of the same import has the hint (consensus)" };
+                out.push((a, i, r.to_string()));
+            }
+        }
+    }
+    out.sort();
+    out.dedup_by(|x, y| x.0 == y.0);
+    out
+}
+
+/// The stack arguments a call is seen to store: (offset from sp, size) of each store since the call before it, by offset.
+pub fn stack_args(p: &Program, call: u64) -> Vec<(i64, i64)> {
+    let mut out = vec![];
+    let mut a = call;
+    // the stores of one call sit right before it; a frame with more locals than this is no argument list
+    for _ in 0..400 {
+        a -= 4;
+        let Some((_, ins)) = p.insns.get(&a) else { break };
+        let mut put = |off: i64, size: u8, n: i64| (0..n).for_each(|k| out.push((off + (k << size), 1i64 << size)));
+        match *ins {
+            Insn::St { size, rn: SP, addr: Addr::Imm { off, mode: Mode::Offset }, .. }
+            | Insn::VSt { size, rn: SP, addr: Addr::Imm { off, mode: Mode::Offset }, .. } => put(off, size, 1),
+            Insn::Stp { sz, rn: SP, off, mode: Mode::Offset, .. } | Insn::VStp { sz, rn: SP, off, mode: Mode::Offset, .. } => put(off, sz, 2),
+            Insn::Bl { .. } | Insn::Blr { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret => break,
+            _ => {
+                let mut w = vec![];
+                writes(ins, &mut w);
+                if w.contains(&SP) {
+                    break;
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// How many 8-byte words of `args` follow each other from sp on. One word may be missing: a nil's payload is not stored.
+fn stack_words(args: &[(i64, i64)]) -> u32 {
+    let mut end = 0;
+    for &(off, size) in args {
+        if off > ((end + 7) & !7) + 8 {
+            break;
+        }
+        end = end.max(off + size);
+    }
+    (end as u64).div_ceil(8) as u32
+}
+
+/// Calls out of the image with more stack argument words than `min`, what the runtime hands every callee, and how many.
+/// The runtime cannot see how many the callee takes. `swift`: the imports this can be true for. C functions with that many
+/// arguments do not exist among the imports, but plenty of calls (stat, memcpy) with a local buffer just stored at sp.
+pub fn wide_calls(p: &Program, min: u32, swift: &dyn Fn(usize) -> bool) -> HashMap<u64, u32> {
+    let mut out = HashMap::new();
+    for (&a, (_, ins)) in &p.insns {
+        let leaves = match *ins {
+            Insn::Bl { .. } | Insn::B { .. } => callee(p, a).is_some_and(swift),
+            Insn::Blr { .. } | Insn::Br { .. } => match p.resolved.get(&a) {
+                Some(Resolved::Import(i)) => swift(*i),
+                Some(Resolved::Table(_)) => false,
+                _ => true,
+            },
+            _ => false,
+        };
+        if leaves {
+            let n = stack_words(&stack_args(p, a));
+            if n > min {
+                out.insert(a, n);
+            }
+        }
+    }
+    out
+}
+
 /// The import the instruction at `a` calls or jumps to.
 pub fn callee(p: &Program, a: u64) -> Option<usize> {
     match p.insns.get(&a)?.1 {
@@ -120,33 +217,64 @@ pub fn callee(p: &Program, a: u64) -> Option<usize> {
 }
 
 /// Calls to imports that some value of x8 reaches which nothing else reads on any path. A local function that gets such
-/// a value may pass it on without touching it, so its entry counts as one more place that sets x8.
+/// a value may pass it on without touching it, so its entry counts as one more place that sets x8, but only once every
+/// direct call of it does: its bridges serve all its callers, and a function that some caller calls with x8 dead
+/// (KeyEcho's 0x10021dcf4, a Rust allocation helper with 30 callers, one reached by a dead stack address) does not take
+/// x8 at all. Its first import calls (malloc) then went through the struct-return bridge, which handed malloc x8.
 fn sret_sites(p: &Program, takes_x8: &dyn Fn(usize) -> bool) -> Vec<u64> {
+    sret_sites_why(p, takes_x8, &mut None)
+}
+
+/// sret_sites, and with `why` each site's reason: the x8 definition (or the local function entry it was passed into)
+/// and whether the way went past an outlined helper that keeps x8
+fn sret_sites_why(p: &Program, takes_x8: &dyn Fn(usize) -> bool, why: &mut Option<Vec<(u64, String)>>) -> Vec<u64> {
     let mut out = vec![];
     let mut entries: BTreeSet<u64> = BTreeSet::new();
     let mut from: Vec<u64> = vec![];
-    for (&def, (_, ins)) in &p.insns {
-        // an address in the frame, or one kept over calls (a loaded x8 that nothing reads is a dead load: Finder,
-        // before strlen and objc_release)
+    // the direct calls (bl, b) of each local function
+    let mut callers: HashMap<u64, usize> = HashMap::new();
+    for (&a, (_, ins)) in &p.insns {
         let kept = |r: u8| (19..=28).contains(&r);
+        // an address in the frame, or one kept over calls. Loads stay out: a loaded x8 that nothing reads can be a dead
+        // load (Finder, before strlen and objc_release), even one from the frame (UniversalControl's call of
+        // CFPasteboardGetDataFlags, which returns a scalar). A call that passes a reloaded result address on is covered
+        // when another call of the same import shows it (scan).
         let addr = match *ins {
             Insn::AddSubImm { sf: true, set: false, rd: 8, rn, .. } => rn == SP || rn == 29 || kept(rn),
             Insn::LogSh { sf: true, op: LogOp::Orr, inv: false, rd: 8, rn: ZR, rm, amt: 0, .. } => kept(rm),
             _ => false,
         };
         if addr {
-            from.push(def + 4);
+            from.push(a + 4);
+        }
+        if let Insn::Bl { off } | Insn::B { off } = *ins {
+            let t = (a as i64 + off) as u64;
+            if p.entry_of.contains_key(&t) && p.stub_import(t).is_none() {
+                *callers.entry(t).or_default() += 1;
+            }
         }
     }
+    let mut passing: HashMap<u64, BTreeSet<u64>> = HashMap::new();
     while let Some(start) = from.pop() {
-        for a in x8_dies_at(p, start).unwrap_or_default() {
+        for (a, via) in x8_dies_at_via(p, start, true).unwrap_or_default() {
             match callee(p, a) {
                 Some(i) if takes_x8(i) => {}
-                Some(_) => out.push(a),
+                Some(_) => {
+                    out.push(a);
+                    if let Some(w) = why.as_mut() {
+                        let from = if entries.contains(&start) { format!("x8 passed into the local function {start:#x}") } else { format!("x8 set at {:#x}", start - 4) };
+                        w.push((a, format!("{from}{}", if via { ", past an outlined helper that keeps x8" } else { "" })));
+                    }
+                }
                 None => {
                     if let Insn::Bl { off } | Insn::B { off } = p.insns[&a].1 {
                         let t = (a as i64 + off) as u64;
-                        if p.entry_of.contains_key(&t) && entries.insert(t) {
+                        if !p.entry_of.contains_key(&t) {
+                            continue;
+                        }
+                        let ps = passing.entry(t).or_default();
+                        ps.insert(a);
+                        if ps.len() >= callers.get(&t).copied().unwrap_or(0) && entries.insert(t) {
                             from.push(t);
                         }
                     }
@@ -154,14 +282,76 @@ fn sret_sites(p: &Program, takes_x8: &dyn Fn(usize) -> bool) -> Vec<u64> {
             }
         }
     }
+    out.sort_unstable();
+    out.dedup();
     out
 }
 
-/// The calls that the value of x8 at `start` reaches, unless something reads it first.
-fn x8_dies_at(p: &Program, start: u64) -> Option<Vec<u64>> {
-    let unit = p.unit_of.get(&start)?;
-    let (mut work, mut seen, mut calls) = (vec![start], BTreeSet::new(), vec![]);
+#[derive(PartialEq)]
+enum X8 {
+    Reads,
+    Keeps,
+    Ends,
+}
+
+/// What the local function at `t` does with x8. Outlined helpers do not follow the calling convention: one may read
+/// x8 as it is (KeyEcho's `cmp x8, x10`), or leave it alone, so that it lives on past the `bl`.
+fn callee_x8(p: &Program, t: u64) -> X8 {
+    let Some(unit) = p.unit_of.get(&t) else { return X8::Ends };
+    let (mut work, mut seen, mut keeps) = (vec![t], BTreeSet::new(), true);
     while let Some(a) = work.pop() {
+        if p.unit_of.get(&a) != Some(unit) || !seen.insert(a) {
+            continue;
+        }
+        if seen.len() > 64 {
+            return X8::Ends;
+        }
+        let (word, ins) = &p.insns[&a];
+        let mut r = vec![];
+        reads(*word, ins, &mut r);
+        if r.contains(&8) {
+            return X8::Reads;
+        }
+        match *ins {
+            Insn::Ret { .. } => continue,
+            Insn::Bl { .. } | Insn::Blr { .. } | Insn::Br { .. } | Insn::Eret | Insn::Exc { .. } => {
+                keeps = false;
+                continue;
+            }
+            Insn::B { off } => {
+                let n = (a as i64 + off) as u64;
+                if p.unit_of.get(&n) == Some(unit) && !p.entry_of.contains_key(&n) {
+                    work.push(n);
+                } else {
+                    keeps = false;
+                }
+                continue;
+            }
+            Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => work.push((a as i64 + off) as u64),
+            _ => {}
+        }
+        let mut w = vec![];
+        writes(ins, &mut w);
+        if w.contains(&8) {
+            keeps = false;
+        } else {
+            work.push(a + 4);
+        }
+    }
+    if keeps { X8::Keeps } else { X8::Ends }
+}
+
+/// The calls that the value of x8 at `start` reaches, unless something reads it first, a local callee included (`look`).
+fn x8_dies_at(p: &Program, start: u64, look: bool) -> Option<Vec<u64>> {
+    x8_dies_at_via(p, start, look).map(|v| v.into_iter().map(|(a, _)| a).collect())
+}
+
+/// x8_dies_at, each call with whether the way there went past an outlined helper that keeps x8 (for M27AOT_SRET_LOG)
+fn x8_dies_at_via(p: &Program, start: u64, look: bool) -> Option<Vec<(u64, bool)>> {
+    let local = |t: u64| if look && p.stub_import(t).is_none() && p.insns.contains_key(&t) { callee_x8(p, t) } else { X8::Ends };
+    let unit = p.unit_of.get(&start)?;
+    let (mut work, mut seen, mut calls) = (vec![(start, false)], BTreeSet::new(), vec![]);
+    while let Some((a, via)) = work.pop() {
         if p.unit_of.get(&a) != Some(unit) || !seen.insert(a) {
             continue;
         }
@@ -175,34 +365,44 @@ fn x8_dies_at(p: &Program, start: u64) -> Option<Vec<u64>> {
             return None;
         }
         match *ins {
-            Insn::Bl { .. } | Insn::Blr { .. } => {
-                calls.push(a);
+            Insn::Bl { off } => {
+                match local((a as i64 + off) as u64) {
+                    X8::Reads => return None,
+                    X8::Keeps => work.push((a + 4, true)),
+                    X8::Ends => calls.push((a, via)),
+                }
+                continue;
+            }
+            Insn::Blr { .. } => {
+                calls.push((a, via));
                 continue;
             }
             Insn::B { off } => {
                 let t = (a as i64 + off) as u64;
                 if p.unit_of.get(&t) == Some(unit) && !p.entry_of.contains_key(&t) {
-                    work.push(t);
+                    work.push((t, via));
+                } else if local(t) == X8::Reads {
+                    return None;
                 } else {
-                    calls.push(a); // a tail call
+                    calls.push((a, via)); // a tail call
                 }
                 continue;
             }
             Insn::Br { .. } => {
                 match p.resolved.get(&a) {
-                    Some(Resolved::Table(ts)) => work.extend(ts),
-                    _ => calls.push(a),
+                    Some(Resolved::Table(ts)) => work.extend(ts.iter().map(|&t| (t, via))),
+                    _ => calls.push((a, via)),
                 }
                 continue;
             }
-            Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => work.push((a as i64 + off) as u64),
+            Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => work.push(((a as i64 + off) as u64, via)),
             Insn::Ret { .. } | Insn::Eret | Insn::Exc { .. } => continue,
             _ => {}
         }
         let mut w = vec![];
         writes(ins, &mut w);
         if !w.contains(&8) {
-            work.push(a + 4);
+            work.push((a + 4, via));
         }
     }
     Some(calls)
@@ -213,8 +413,10 @@ fn x8_dies_at(p: &Program, start: u64) -> Option<Vec<u64>> {
 struct Frame {
     r: [Option<i64>; 33],
     slots: BTreeMap<i64, i64>,
-    /// frame addresses handed to a callee or stored: calls may change the slots from there up
-    out: BTreeSet<i64>,
+    /// the lowest frame address handed to a callee or stored: calls may change the slots from there up. (Only the
+    /// lowest one is ever used; keeping them all made the analysis clone, compare and merge sets at every branch:
+    /// 645 s and 12 GB on an 821k-instruction app.)
+    out: Option<i64>,
 }
 
 impl Frame {
@@ -225,7 +427,12 @@ impl Frame {
             }
         }
         self.slots.retain(|k, v| o.slots.get(k) == Some(v));
-        self.out.extend(&o.out);
+        self.hand_out(o.out);
+    }
+    fn hand_out(&mut self, vs: impl IntoIterator<Item = i64>) {
+        for v in vs {
+            self.out = Some(self.out.map_or(v, |o| o.min(v)));
+        }
     }
 }
 
@@ -239,7 +446,7 @@ fn va_list_sites(p: &Program, u: &Unit) -> Vec<(u64, u8)> {
     }
     let mut at: HashMap<u64, Frame> = HashMap::new();
     for &e in &u.entries {
-        let mut f = Frame { r: [None; 33], slots: BTreeMap::new(), out: BTreeSet::new() };
+        let mut f = Frame { r: [None; 33], slots: BTreeMap::new(), out: None };
         f.r[SP as usize] = Some(0);
         at.insert(e, f);
     }
@@ -267,10 +474,10 @@ fn va_list_sites(p: &Program, u: &Unit) -> Vec<(u64, u8)> {
                         }
                     }
                     let args: Vec<i64> = f.r[..9].iter().flatten().copied().collect();
-                    f.out.extend(args);
+                    f.hand_out(args);
                     f.r[..19].fill(None);
                     f.r[30] = None;
-                    if let Some(&lo) = f.out.first() {
+                    if let Some(lo) = f.out {
                         f.slots.retain(|&s, _| s < lo); // the callee may have moved a va_list on
                     }
                 }
@@ -333,7 +540,8 @@ fn step(ins: &Insn, f: &mut Frame) {
         Insn::LogSh { sf: true, op: LogOp::Orr, inv: false, rd, rn: ZR, rm, amt: 0, .. } => set.push((rd, get(f, rm))),
         Insn::St { size: 3, rt, rn, addr: Addr::Imm { off, mode } } => {
             if let Some(s) = base(f, rn, off, mode) {
-                f.out.extend(get(f, rt));
+                let v = get(f, rt);
+                f.hand_out(v);
                 match get(f, rt) {
                     Some(v) => f.slots.insert(s, v),
                     None => f.slots.remove(&s),
@@ -344,7 +552,8 @@ fn step(ins: &Insn, f: &mut Frame) {
         Insn::Stp { sz: 3, rt, rt2, rn, off, mode } => {
             if let Some(s) = base(f, rn, off, mode) {
                 for (k, r) in [(0, rt), (8, rt2)] {
-                    f.out.extend(get(f, r));
+                    let v = get(f, r);
+                    f.hand_out(v);
                     match get(f, r) {
                         Some(v) => f.slots.insert(s + k, v),
                         None => f.slots.remove(&(s + k)),
@@ -438,6 +647,31 @@ mod tests {
         assert_eq!(hints(&[&PROLOGUE, &[ADD_X8_SP8, cbz, ADRP_X9, LDR_X9, BLR_X9, RET, LDR_X1_X8, RET]]), vec![]);
         // set before a branch, the call after it
         assert_eq!(hints(&[&PROLOGUE, &[ADD_X8_SP8, cbz, ADRP_X9, LDR_X9, BLR_X9, RET, 0xd280_0008, RET]]), vec![(7, SRET)]);
+        // the other path hands x8 to a local helper that reads it (an outlined `cmp x8, x10`): not an address
+        let (cbz4, bl7, cmp_x8_x10) = (0xb400_0080, 0x9400_0007, 0xeb0a_011f);
+        let code = [ADD_X8_SP8, cbz4, bl7, RET, RET, ADRP_X9, LDR_X9, BLR_X9, RET, cmp_x8_x10, RET];
+        assert_eq!(hints(&[&PROLOGUE, &code]), vec![]);
+        // a helper that leaves x8 alone keeps it alive past the bl, and what follows reads it (KeyEcho before linkat)
+        let code = [ADD_X8_SP8, cbz4, bl7, cmp_x8_x10, RET, ADRP_X9, LDR_X9, BLR_X9, RET, RET, RET];
+        assert_eq!(hints(&[&PROLOGUE, &code]), vec![]);
+        // a helper that writes x8 ends it like any call
+        let mov_x8_0 = 0xd280_0008;
+        let code = [ADD_X8_SP8, cbz4, bl7, cmp_x8_x10, RET, ADRP_X9, LDR_X9, BLR_X9, RET, mov_x8_0, RET];
+        assert_eq!(hints(&[&PROLOGUE, &code]), vec![(10, SRET)]);
+
+    }
+
+    #[test]
+    fn every_call_of_an_import_shown_to_return_in_memory() {
+        // libbotan: promise<void>::get_future after `add x8, sp, #8` once, and after a reload of the function's own
+        // result address (or with x8 not touched at all) elsewhere: all three calls return through x8
+        let (ldr_x8_sp16, ldr_x8_x19) = (0xf940_0be8, 0xf940_0a68);
+        // a load alone is not taken as an address, from the frame or from anywhere else
+        assert_eq!(hints(&[&PROLOGUE, &[ldr_x8_sp16, ADRP_X9, LDR_X9, BLR_X9, RET]]), vec![]);
+        assert_eq!(hints(&[&PROLOGUE, &[ldr_x8_x19, ADRP_X9, LDR_X9, BLR_X9, RET]]), vec![]);
+        // one call shows it, the other call of the same import follows
+        let code = [ldr_x8_sp16, ADRP_X9, LDR_X9, BLR_X9, ADD_X8_SP8, ADRP_X9, LDR_X9, BLR_X9, RET];
+        assert_eq!(hints(&[&PROLOGUE, &code]), vec![(6, SRET), (10, SRET)]);
     }
 
     #[test]
@@ -447,6 +681,11 @@ mod tests {
         assert_eq!(hints(&[&PROLOGUE, &[ADD_X8_SP8, bl, RET, ADRP_X9, LDR_X9, BLR_X9, RET]]), vec![(8, SRET)]);
         // a stub is the import itself
         assert_eq!(hints(&[&PROLOGUE, &[ADD_X8_SP8, bl, RET, ADRP_X9, LDR_X9, BR_X9]]), vec![(4, SRET)]);
+        // f has another caller that leaves x8 alone: f does not take it (KeyEcho: malloc got x8 for its size)
+        let (bl3, bl2) = (0x9400_0003, 0x9400_0002);
+        assert_eq!(hints(&[&PROLOGUE, &[ADD_X8_SP8, bl3, bl2, RET, ADRP_X9, LDR_X9, BLR_X9, RET]]), vec![]);
+        // both callers pass a buffer
+        assert_eq!(hints(&[&PROLOGUE, &[ADD_X8_SP8, 0x9400_0004, ADD_X8_SP8, bl, RET, ADRP_X9, LDR_X9, BLR_X9, RET]]), vec![(10, SRET)]);
     }
 
     #[test]
@@ -456,6 +695,91 @@ mod tests {
         }
         for n in ["_memcpy", "__Block_copy", "_swift_dynamicCast", "_CFNumberCreate", "_swift_endAccess"] {
             assert!(!named_for_va_list(n), "{n}");
+        }
+    }
+
+    /// A function that stores `words` stack arguments, 100 and up, and calls import 0 through its GOT slot.
+    #[cfg(target_os = "linux")]
+    fn call_with(words: u32) -> Vec<u32> {
+        let frame = 8 * words + 32 & !15;
+        let mut v = vec![0xd100_03ff | frame << 10, 0xa900_7bfd | (frame - 16) / 8 << 15]; // sub sp; stp x29, x30
+        v.extend((0..8).map(|i| 0xd280_0000 | (i + 1) << 5 | i)); // mov x<i>, #i+1
+        v.extend((0..words).flat_map(|k| [0xd280_000a | (100 + k) << 5, 0xf900_03ea | k << 10])); // str x10, [sp, #8k]
+        v.extend([ADRP_X9, LDR_X9, BLR_X9, 0xa940_7bfd | (frame - 16) / 8 << 15, 0x9100_03ff | frame << 10, RET]);
+        v
+    }
+
+    #[test]
+    fn stack_words_in_a_row() {
+        assert_eq!(stack_words(&[]), 0);
+        assert_eq!(stack_words(&[(0, 8), (8, 1), (16, 8)]), 3);
+        // a nil whose payload is not stored, then a local far above
+        assert_eq!(stack_words(&[(0, 8), (16, 1), (24, 8), (64, 8)]), 4);
+        assert_eq!(stack_words(&[(32, 8)]), 0);
+    }
+
+    /// Both backends' code for a call with 22 stack words, run with the real runtime: the callee gets them all.
+    /// tests/stack_words/main.c; needs clang.
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn callee_gets_every_stack_word() {
+        use std::path::Path;
+        use std::process::Command;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cc = std::env::var("M27AOT_CC").unwrap_or_else(|_| "clang".into());
+        if Command::new(&cc).arg("--version").output().is_err() {
+            eprintln!("no {cc}: skipped");
+            return;
+        }
+        let mut m = image(&call_with(22));
+        m.imports.push(crate::macho::Import { name: "_$s4Test4wideyyF".into(), lib_ordinal: 1, weak: false });
+        let p = Program::build(&m);
+        let mut lf = crate::lift::Lifter::new(&m, &p);
+        lf.wide = wide_calls(&p, crate::bridge::STACK_WORDS, &|i| crate::bridge::may_be_wide(&m.imports[i].name));
+        assert_eq!(lf.wide.values().collect::<Vec<_>>(), [&22]);
+        assert!(wide_calls(&p, 22, &|_| true).is_empty());
+        assert!(wide_calls(&p, 16, &|_| false).is_empty());
+
+        let dir = std::env::temp_dir().join(format!("m27aot-stack-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = String::from("#include \"aot.h\"\nvoid B_0(cpu_t *c);\n");
+        lf.lift_unit(&p.units[0], &mut c);
+        std::fs::write(dir.join("lift.c"), c).unwrap();
+        let (s, c) = crate::bridge::emit(&[(0, m.imports[0].name.clone())]);
+        std::fs::write(dir.join("bridge.s"), s).unwrap();
+        std::fs::write(dir.join("bridge.c"), c).unwrap();
+        #[allow(unused_mut)]
+        let mut lifted = vec!["lift.c"];
+        #[cfg(feature = "cranelift")]
+        {
+            let o = crate::clif::build_for("x86_64-unknown-linux-gnu", &m, &p, 1, &lf, &|_| false).unwrap();
+            assert!(o.fallback.is_empty());
+            std::fs::write(dir.join("clif.o"), o.obj).unwrap();
+            lifted.push("clif.o");
+        }
+        let run = |c: &mut Command| {
+            let o = c.output().unwrap();
+            (o.status.success(), format!("{}\n{}{}", o.status, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+        };
+        let outs: Vec<_> = lifted
+            .iter()
+            .map(|code| {
+                let (ok, out) = run(Command::new(&cc)
+                    .args(["--target=x86_64-linux-gnu", "-D_GNU_SOURCE", "-O1", "-w", "-Wno-error=incompatible-pointer-types", "-Wno-int-conversion"])
+                    .args(["-no-pie", "-Wl,--unresolved-symbols=ignore-all", "-I"])
+                    .arg(root.join("tests/linux_rt"))
+                    .arg("-I")
+                    .arg(root.join("rt"))
+                    .args([root.join("tests/stack_words/main.c"), root.join("rt/aot_x86.s")])
+                    .args([dir.join(code), dir.join("bridge.c"), dir.join("bridge.s")])
+                    .args(["-lm", "-pthread", "-o"])
+                    .arg(dir.join("t")));
+                if ok { run(&mut Command::new(dir.join("t"))) } else { (ok, out) }
+            })
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        for (code, (ok, out)) in lifted.iter().zip(outs) {
+            assert!(ok, "{code}: {out}");
         }
     }
 }

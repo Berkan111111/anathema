@@ -114,53 +114,7 @@ fn probe() -> Result<Hardware> {
     Ok(hw)
 }
 
-#[cfg(windows)]
-fn probe() -> Result<Hardware> {
-    const SCRIPT: &str = "$ErrorActionPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; \
-        $c=Get-CimInstance Win32_Processor | Select-Object -First 1; \
-        $sb=$null; $v=Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State'; if($v){$sb=[bool]$v.UEFISecureBootEnabled}; \
-        [pscustomobject]@{ vendor=$c.Manufacturer; desc=$c.Description; name=$c.Name; \
-        ram=(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory; uefi=($env:firmware_type -eq 'UEFI'); secure=$sb; \
-        pci=@(Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPDeviceID -like 'PCI\\*' } | ForEach-Object { \
-        [pscustomobject]@{ name=$_.Name; cc=[string]($_.CompatibleID | Where-Object { $_ -match 'CC_[0-9A-F]{6}' } | Select-Object -First 1); id=$_.PNPDeviceID } }) } | ConvertTo-Json -Depth 3 -Compress";
-    let o = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]).output().context("running PowerShell")?;
-    let v: Value = serde_json::from_slice(&o.stdout).context("reading the hardware list from PowerShell")?;
-    let mut hw = Hardware::default();
-    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
-    hw.cpu_vendor = s(&v["vendor"]);
-    hw.cpu_name = s(&v["name"]).trim().to_string();
-    // "Intel64 Family 6 Model 60 Stepping 3"
-    let desc = s(&v["desc"]);
-    let after = |k: &str| desc.split_whitespace().skip_while(|w| *w != k).nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
-    hw.cpu_family = after("Family");
-    hw.cpu_model = after("Model");
-    hw.ram = v["ram"].as_u64().unwrap_or(0);
-    hw.uefi = v["uefi"].as_bool();
-    hw.secure_boot = v["secure"].as_bool();
-    for p in v["pci"].as_array().into_iter().flatten() {
-        let (id, cc) = (s(&p["id"]), s(&p["cc"]));
-        // the instance id ends in a per-device serial: only the vendor and device numbers are kept
-        let part = |text: &str, k: &str, n: usize| text.find(k).and_then(|i| text.get(i + k.len()..i + k.len() + n)).and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or(0);
-        hw.pci.push(Pci { class: part(&cc, "CC_", 6), vendor: part(&id, "VEN_", 4) as u16, device: part(&id, "DEV_", 4) as u16, name: s(&p["name"]) });
-    }
-    Ok(hw)
-}
-
-#[cfg(target_os = "macos")]
-fn probe() -> Result<Hardware> {
-    // a Mac is where the stick is built, not where it boots
-    let sysctl = |k: &str| {
-        std::process::Command::new("/usr/sbin/sysctl").args(["-n", k]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
-    };
-    let mut hw = Hardware { cpu_name: sysctl("machdep.cpu.brand_string"), cpu_vendor: sysctl("machdep.cpu.vendor"), ram: sysctl("hw.memsize").parse().context("hw.memsize")?, ..Default::default() };
-    if hw.cpu_vendor.is_empty() {
-        hw.cpu_vendor = "Apple".into();
-    }
-    ev::warn("this is a Mac: build the stick here, but run `check` on the PC that will boot it");
-    Ok(hw)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(target_os = "linux"))]
 fn probe() -> Result<Hardware> {
     anyhow::bail!("checking hardware is not supported on this system")
 }
@@ -169,13 +123,62 @@ fn probe() -> Result<Hardware> {
 mod tests {
     use super::*;
 
+    fn cpu(vendor: &str, family: u32, model: u32) -> String {
+        let rules: Value = serde_json::from_str(COMPAT).unwrap();
+        judge(&rules, "cpu", &json!({"vendor": vendor, "family": family, "model": model})).0
+    }
+
+    /// The models the macOS kernel maps to a processor family (cpuid_set_cpufamily; thweep's list from the 26B131
+    /// kernel, hub #355). Any other Intel model panics with "Unsupported CPU" before the console exists, so an install
+    /// on it finishes and then starts nothing: the check has to say so before a drive is erased.
+    const KERNEL_KNOWS: [u32; 27] = [
+        0x17, 0x1a, 0x1e, 0x1f, 0x2e, 0x25, 0x2c, 0x2f, 0x2a, 0x2d, 0x3a, 0x3e, 0x3c, 0x3f, 0x45, 0x46, 0x3d, 0x47, 0x4e, 0x55, 0x5e, 0x7d, 0x7e, 0x9f, 0x8e,
+        0x9e, 0xa5,
+    ];
+
+    #[test]
+    fn an_intel_processor_the_kernel_knows_is_not_refused() {
+        assert_eq!(cpu("GenuineIntel", 6, 0x3c), "supported"); // Haswell, the Dell
+        assert_eq!(cpu("GenuineIntel", 6, 0xa5), "supported"); // Comet Lake: `-cpu host` on the test box
+        assert_eq!(cpu("GenuineIntel", 6, 0x2a), "unknown"); // Sandy Bridge: known to the kernel, never tried
+        for m in KERNEL_KNOWS {
+            assert_ne!(cpu("GenuineIntel", 6, m), "unsupported", "model {m:#x}");
+        }
+    }
+
+    #[test]
+    fn an_intel_processor_the_kernel_does_not_know_is_refused() {
+        // Alder Lake, Raptor Lake (0xba is the HP laptop of hub #1448), Tiger Lake, Rocket Lake, Comet Lake U, and
+        // Broadwell-E and -DE, which used to be listed as supported without being in the kernel's list
+        for m in [0x97u32, 0x9a, 0xb7, 0xba, 0xbf, 0x8c, 0x8d, 0xa7, 0xa6, 0x4f, 0x56] {
+            assert_eq!(cpu("GenuineIntel", 6, m), "unsupported", "model {m:#x}");
+        }
+        // every model outside the list, whatever comes later
+        for m in (0u32..=0xff).filter(|m| !KERNEL_KNOWS.contains(m)) {
+            assert_eq!(cpu("GenuineIntel", 6, m), "unsupported", "model {m:#x}");
+        }
+        assert_eq!(cpu("GenuineIntel", 15, 6), "unsupported"); // not family 6 at all
+    }
+
+    #[test]
+    fn amd_and_emulated_processors_are_judged_as_before() {
+        assert_eq!(cpu("AuthenticAMD", 25, 0x50), "partial"); // Ryzen 5 5500
+        assert_eq!(cpu("AuthenticAMD", 23, 0x31), "partial"); // EPYC-Rome, as QEMU shows it
+        assert_eq!(cpu("AuthenticAMD", 15, 107), "unknown"); // QEMU's default qemu64
+        assert_eq!(cpu("GenuineIntel", 6, 60), "supported"); // QEMU's Haswell-noTSX, the machine our macOS test VMs use
+    }
+
     #[test]
     fn compat_judges_the_optiplex() {
         let rules: Value = serde_json::from_str(COMPAT).unwrap();
         let cpu = judge(&rules, "cpu", &json!({"vendor": "GenuineIntel", "family": 6, "model": 60}));
         assert_eq!(cpu.0, "supported");
         let nic = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x8086, "device": 0x153a}));
-        assert_eq!(nic.0, "unsupported");
+        assert_eq!(nic.0, "partial");
+        let re = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x10ec, "device": 0x8168}));
+        assert_eq!(re.0, "partial");
+        let other = judge(&rules, "network", &json!({"class": 0x200, "vendor": 0x14e4, "device": 0x1682}));
+        assert_eq!(other.0, "unsupported");
         let sata = judge(&rules, "storage", &json!({"class": 0x104, "vendor": 0x8086, "device": 0x2822}));
         assert_eq!(sata.0, "supported");
     }

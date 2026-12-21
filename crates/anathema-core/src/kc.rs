@@ -48,14 +48,26 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 4] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 7] = [
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
+    ("AnathemaEM.kext", "net.summyt.anathema.em"),
+    ("AnathemaIGC.kext", "net.summyt.anathema.igc"),
+    ("AnathemaRE.kext", "net.summyt.anathema.re"),
     ("AnathemaHDA.kext", "net.summyt.anathema.hda"),
     ("AnathemaFB.kext", "net.summyt.anathema.fb"),
 ];
-/// What Apple's networking stack needs next to AnathemaGbE (the entitlement shim below, and these drivers).
-const NET_ROOTS: [&str; 3] = ["com.apple.iokit.IONetworkingFamily", "com.apple.driver.usb.cdc.ecm", "com.apple.driver.AppleVirtIO"];
+/// Our Ethernet drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
+/// cards, so a bundle carries one of the two.
+const NET_DRIVERS: [&str; 4] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re"];
+/// The networking stack (with the entitlement shim below) and Apple's own drivers: RTL8125, USB adapters, VirtIO.
+const NET_ROOTS: [&str; 5] = [
+    "com.apple.iokit.IONetworkingFamily",
+    "com.apple.driver.AppleEthernetRL",
+    "com.apple.driver.usb.cdc.ecm",
+    "com.apple.driver.usb.ethernet.asix",
+    "com.apple.driver.AppleVirtIO",
+];
 const NET_UNDEFER: [&str; 2] = ["com.apple.driver.usb.cdc", "com.apple.driver.usb.cdc.ecm"];
 const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
@@ -75,6 +87,22 @@ fn kdk(cache: &Path, k: &Kdk) -> Result<PathBuf> {
     if tree.join(MARKER).exists() && fs::read_to_string(&pin).is_ok_and(|s| s.trim() == k.sha256) {
         return Ok(tree);
     }
+    // with a pinned chunk index only the kernel's and the kexts' chunks are downloaded (0.24 of 1.26 GB for 26C60);
+    // if that fails in any way, the whole dmg as before
+    let name = k.url.rsplit('/').next().unwrap_or("");
+    if let Some(ix) = anathema_media::chunkindex::find("kdk", name, k.size) {
+        let _ = fs::remove_dir_all(&tree);
+        match kdk_ranged(cache, k, ix, &tree) {
+            Ok(()) => {
+                fs::write(&pin, k.sha256)?;
+                return Ok(tree);
+            }
+            Err(e) => {
+                ev::warn(format!("downloading only the needed parts of the Kernel Debug Kit failed ({e:#}); downloading all of it"));
+                let _ = fs::remove_dir_all(&tree);
+            }
+        }
+    }
     let dmg = cache.join("kdk").join(format!("{}.dmg", k.build));
     ev::log(format!("downloading Kernel Debug Kit {} from {}", k.build, k.url));
     let mut prog = ev::Progress::new("bytes");
@@ -85,6 +113,26 @@ fn kdk(cache: &Path, k: &Kdk) -> Result<PathBuf> {
     fs::write(pin, k.sha256)?;
     let _ = fs::remove_file(dmg);
     Ok(tree)
+}
+
+/// The kernel and the kexts out of the KDK's needed chunks only (a resumable block store; each chunk checked
+/// against the pinned index's SHA-256). The store goes once the tree is there, like the dmg does.
+fn kdk_ranged(cache: &Path, k: &Kdk, ix: &anathema_media::chunkindex::Index, tree: &Path) -> Result<()> {
+    use anathema_media::{blockstore::Store, kdk::extract};
+    let dir = cache.join("kdk").join(format!("{}.store", k.build));
+    let store = std::sync::Arc::new(Store::open(&dir, k.url, None)?);
+    ensure!(anathema_media::readat::ReadAt::len(&*store) == k.size, "the KDK on the server is not the pinned one");
+    let plan = extract::index_plan(ix);
+    ev::log(format!("downloading the kernel and kexts of Kernel Debug Kit {} ({:.2} of {:.2} GB)", k.build, plan.iter().map(|(a, b)| b - a).sum::<u64>() as f64 / 1e9, k.size as f64 / 1e9));
+    let mut prog = ev::Progress::new("bytes");
+    store.ensure(&plan, crate::fetch::FETCH_CONNECTIONS, &mut |a, b| prog.at(a, b))?;
+    ev::log(format!("unpacking Kernel Debug Kit {}", k.build));
+    let r = extract::extract_indexed(store.clone(), ix, tree, &mut |_, _| {})?;
+    let st = store.stats();
+    ev::log(format!("{} files from the KDK; downloaded {:.2} GB in {} requests", r.files, st.bytes as f64 / 1e9, st.requests));
+    drop(store);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
 }
 
 fn va_to_off(m: &Macho, va: u64) -> Result<usize> {
@@ -259,7 +307,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     for (k, _) in &have {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
-    let net = have.iter().any(|(_, id)| id.ends_with(".gbe"));
+    let net = have.iter().any(|(_, id)| NET_DRIVERS.contains(id));
     let mut shim: Vec<&str> = Vec::new();
     if net {
         shim.push("com.apple.iokit.IONetworkingFamily");
@@ -336,7 +384,7 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     for (name, data) in [("xcp.bin", XCP), ("xcp2.bin", XCP2), ("xcp3.bin", XCP3), ("xmark.bin", XMARK)] {
         fs::write(a.join(name), data)?;
     }
-    let args = format!("-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid={volume_uuid} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1");
+    let args = format!("-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid={volume_uuid} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1");
     // AnathemaFB takes over the firmware framebuffer: anfb=5 first, then 1 (cursor), then 3 (scaled modes). assets/anfb holds N
     let args = if ctx.assets.join("AnathemaFB.kext/Contents/Info.plist").is_file() {
         let n = fs::read_to_string(ctx.assets.join("anfb")).unwrap_or_default();

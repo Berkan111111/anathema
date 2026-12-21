@@ -88,6 +88,10 @@ impl Obj {
         }
         Ok(Obj { data, sects, syms })
     }
+    /// the external symbols it defines
+    pub fn defined(&self) -> impl Iterator<Item = &str> {
+        self.syms.iter().filter(|s| s.ty & 0xe0 == 0 && s.ty & 0x01 != 0 && s.ty & 0x0e == 0x0e).map(|s| s.name.as_str())
+    }
 }
 
 impl Obj {
@@ -399,6 +403,19 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     sym_addr.insert("___aot_img".into(), m.base);
     // the image's own header, for __cxa_atexit in rt/aot_cxx.cpp
     sym_addr.insert("___dso_handle".into(), m.base);
+    // ld64's section$start$SEG$SECT / section$end$SEG$SECT (rt/aot_cxx.cpp's AOT_EH section, for its unwind rule)
+    for (i, s) in obj.syms.iter().enumerate() {
+        if !undef.contains_key(&i) {
+            continue;
+        }
+        let Some((end, rest)) = s.name.strip_prefix("section$start$").map(|r| (false, r)).or_else(|| s.name.strip_prefix("section$end$").map(|r| (true, r))) else {
+            continue;
+        };
+        let Some((seg, sect)) = rest.split_once('$') else { continue };
+        let found = obj.sects.iter().enumerate().find(|(_, x)| x.seg == seg && x.name == sect).and_then(|(k, x)| sect_new[k].map(|a| a + if end { x.size } else { 0 }));
+        // a section that is not there is empty: both ends the same, at the start of __XTEXT
+        sym_addr.insert(s.name.clone(), found.unwrap_or(xtext_vm));
+    }
     // external definitions in the object, for binds the runtime satisfies itself
     let obj_defs: HashMap<String, u64> = obj
         .syms
@@ -419,7 +436,7 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     let imp_key = |name: &str, addend: i64| -> ImpKey {
         let (ord, weak) = orig_imp
             .get(name)
-            .or_else(|| orig_imp.get(crate::x86names::arm_name(name)))
+            .or_else(|| crate::x86names::arm_names(name).find_map(|a| orig_imp.get(a)))
             .copied()
             .unwrap_or((li.default_ord, false));
         ImpKey { name: name.to_string(), ord, weak, addend }

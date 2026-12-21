@@ -13,6 +13,7 @@
 //!   --dump-ents FILE     print FILE's XML entitlements (as embedded in its signature) to stdout
 //!   --dump-ident FILE    print FILE's code signing identifier
 //!   --arch FILE          print FILE's architecture: x86_64, arm64, arm64e, fat or other (instead of lipo -archs)
+//!   --check-rt DIR       fail unless the runtime objects in DIR define every symbol translated code can use
 //!   --sign FILE          just (re)sign FILE in place [--ident ID] [--entitlements FILE]
 
 mod bridge;
@@ -29,10 +30,12 @@ mod decode;
 mod eh;
 mod entries;
 mod itanium;
+mod libcxx;
 mod lift;
 mod link;
 mod macho;
 mod objc;
+mod rtsyms;
 mod variadic_db;
 mod x86names;
 
@@ -56,7 +59,7 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 /// FNV-1a over the runtime sources, to notice prebuilt objects that are out of date
 fn rt_stamp(rtdir: &Path) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for f in ["aot.h", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp"] {
+    for f in ["aot.h", "aot_pop.h", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp"] {
         for b in std::fs::read(rtdir.join(f)).unwrap_or_default() {
             h = (h ^ b as u64).wrapping_mul(0x100000001b3);
         }
@@ -263,6 +266,50 @@ fn finish_output(tmp: &Path, output: &str) -> Result<(), String> {
     r
 }
 
+/// A Qt plugin (a section named qtmetadata) goes out as a fat file: the translated x86_64 slice, which dyld loads, and
+/// the input's arm64 slice as it was. QtCore was built for arm64 and its plugin loader reads the plugin file itself,
+/// takes the slice of its own architecture and checks the metadata there before it loads the plugin; with only an
+/// x86_64 slice it rejects every plugin ("not a valid Mach-O binary (wrong architecture)") and finds no platform plugin.
+/// The arm64 slice is never mapped as code. None of Qt's code is involved, so any Qt version works this way.
+pub fn qt_plugin(m: &macho::Macho) -> bool {
+    m.segs.iter().any(|s| s.sects.iter().any(|x| x.name == "qtmetadata"))
+}
+
+/// The fat file of the x86_64 image `x86` and the arm64 image `arm` (both thin), slices 16 KB aligned, x86_64 first.
+pub fn fat_with_arm64(x86: &[u8], arm: &[u8]) -> Result<Vec<u8>, String> {
+    const ALIGN: usize = 1 << 14;
+    let up = |n: usize| (n + ALIGN - 1) & !(ALIGN - 1);
+    let rd = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    if x86.len() < 12 || arm.len() < 12 || rd(x86, 0) != 0xfeedfacf || rd(arm, 0) != 0xfeedfacf || rd(x86, 4) != 0x0100_0007 || rd(arm, 4) != 0x0100_000c {
+        return Err("fat output: not a thin x86_64 and a thin arm64 image".into());
+    }
+    let (xo, ao) = (ALIGN, up(ALIGN + x86.len()));
+    if ao + arm.len() > u32::MAX as usize {
+        return Err("fat output: past 4 GB".into());
+    }
+    let mut out = vec![0u8; ao + arm.len()];
+    out[0..8].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]);
+    for (k, (img, off)) in [(x86, xo), (arm, ao)].into_iter().enumerate() {
+        let e = 8 + k * 20;
+        out[e..e + 4].copy_from_slice(&rd(img, 4).to_be_bytes());
+        out[e + 4..e + 8].copy_from_slice(&rd(img, 8).to_be_bytes());
+        out[e + 8..e + 12].copy_from_slice(&(off as u32).to_be_bytes());
+        out[e + 12..e + 16].copy_from_slice(&(img.len() as u32).to_be_bytes());
+        out[e + 16..e + 20].copy_from_slice(&14u32.to_be_bytes());
+        out[off..off + img.len()].copy_from_slice(img);
+    }
+    Ok(out)
+}
+
+/// The signed thin output at `path` becomes the fat file with the input's arm64 slice (see qt_plugin).
+fn add_arm64_slice(path: &str, arm: &[u8]) -> Result<(), String> {
+    let x86 = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let fat = fat_with_arm64(&x86, arm)?;
+    std::fs::write(path, fat).map_err(|e| format!("{path}: {e}"))?;
+    eprintln!("m27aot: a Qt plugin: the input's arm64 slice is kept beside the x86_64 one (Qt checks its metadata there)");
+    Ok(())
+}
+
 fn report_stamp() -> String {
     REPORT.lock().unwrap().as_ref().map(|r| r.rt_stamp.clone()).unwrap_or_default()
 }
@@ -300,6 +347,24 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
             return Err(format!("{path}: not a Mach-O"));
         };
         println!("{}", archs.join(" "));
+        return Ok(());
+    }
+    if what == "--dump-async" {
+        // the functions that may be Swift async ones and pop more than 8 bytes as x86_64 (Program::async_pop), then a count
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let mut starts: Vec<u64> = p.entry_of.keys().copied().collect();
+        starts.sort();
+        let (mut maybe, mut big) = (0, 0);
+        for s in starts {
+            let w = p.entry_word(&m.imports, s, 0);
+            maybe += (w >> 32 & 1 == 0) as usize;
+            if w >> 40 > 1 {
+                big += 1;
+                println!("{s:#x} {}", (w >> 40) * 8);
+            }
+        }
+        println!("entries {} maybe-async {maybe} more-than-8 {big}", p.entry_of.len());
         return Ok(());
     }
     if what == "--dump-resolved" {
@@ -491,7 +556,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }
@@ -506,6 +571,15 @@ fn real_main() -> Result<(), String> {
                 ident_arg = Some(args[i + 1].clone());
                 i += 1
             }
+            // the backends this build has, one a line: callers check for cranelift before hours of work
+            "--backends" => {
+                println!("c");
+                if cfg!(feature = "cranelift") {
+                    println!("cranelift");
+                }
+                return Ok(());
+            }
+            "--check-rt" => return rtsyms::check(Path::new(args.get(i + 1).ok_or("--check-rt needs a folder")?)),
             "--backend" => {
                 backend = args[i + 1].clone();
                 i += 1
@@ -593,6 +667,12 @@ fn real_main() -> Result<(), String> {
     }
     let p = cfg::Program::build(&m);
     tm.mark("cfg");
+    if p.go {
+        eprintln!(
+            "m27aot: a Go program: {} pcs can be resumed (calls and their return sites: saved pcs, goroutine switches), GODEBUG=asyncpreemptoff=1 unless set",
+            p.resume.iter().map(Vec::len).sum::<usize>()
+        );
+    }
     eprintln!(
         "m27aot: {} instructions, {} starts, {} units, {} resolved indirect, {} tiny",
         p.insns.len(),
@@ -631,6 +711,16 @@ fn real_main() -> Result<(), String> {
     // Lift.
     let mut lf = lift::Lifter::new(&m, &p);
     lf.hints = callsites::scan(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some());
+    lf.wide = callsites::wide_calls(&p, bridge::STACK_WORDS, &|i| bridge::may_be_wide(&m.imports[i].name));
+    // M27AOT_SRET_LOG=1: which rule gave each call its struct-return hint
+    if std::env::var_os("M27AOT_SRET_LOG").is_some() {
+        for (a, i, why) in callsites::sret_reasons(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some()) {
+            let n = &m.imports[i].name;
+            // bridge::may_sret drops the hint for Swift (x8 goes on in rax), objc_ and the runtime calls that take no result address
+            let used = if bridge::may_sret(n) { "" } else { " [not used for this import]" };
+            eprintln!("m27aot-sret: {a:#x} {n}: {why}{used}");
+        }
+    }
     let mut decls = String::from("#include \"aot.h\"\n");
     for t in refs.sites.values().collect::<std::collections::BTreeSet<_>>() {
         if plan.noroom.contains(t) {
@@ -762,21 +852,21 @@ fn real_main() -> Result<(), String> {
     let mut starts: Vec<(u64, usize, usize)> = p.entry_of.iter().map(|(&s, &(u, e))| (s, u, e)).collect();
     starts.sort();
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const aot_fent aot_ftab[] = {{");
-    let mut nplain = 0;
+    let (mut nplain, mut nbig) = (0, 0);
     for &(s, u, e) in &starts {
         let first = p.units[u].entries[0];
         let _ = writeln!(ft, "  {{ 0x{:x}, U_{first:x}, {e} }},", s - m.base);
         // bit 32 of the entry word: the function is not async, so aot_enter returns with a plain `ret` whatever
         // follows the caller's call (see Program::returns_plainly)
-        let plain = p.returns_plainly(&m.imports, s);
-        nplain += plain as usize;
-        let ew = e as u64 | (plain as u64) << 32;
+        let ew = p.entry_word(&m.imports, s, e);
+        nplain += (ew >> 32 & 1) as usize;
+        nbig += (ew >> 40 > 1) as usize;
         let _ = writeln!(
             ents_s,
             "\t.globl _E_{s:x}\n\t.p2align 3\n_E_{s:x}:\n\tlea r11, [rip + _U_{first:x}]\n\tmov r10, {ew}\n\tjmp _aot_enter"
         );
     }
-    eprintln!("m27aot: {} entries, {nplain} return plainly (never `ret 8`)", starts.len());
+    eprintln!("m27aot: {} entries, {nplain} return plainly, {nbig} async ones pop more than 8 bytes", starts.len());
     let _ = writeln!(ft, "}};");
     let mut ntyped = 0;
     for &(s, u, e) in starts.iter().filter(|e| typed(&e.0)) {
@@ -815,6 +905,9 @@ fn real_main() -> Result<(), String> {
         "__attribute__((visibility(\"hidden\"))) const u64 aot_eh_sect[4] = {{ 0x{:x}, 0x{:x}, 0x{:x}, 0x{:x} }};",
         uw.0, uw.1, fr.0, fr.1
     );
+    // the thread-local variable descriptors, for aot_icall (rt/aot_rt.c): {{offset from the image base, end}}
+    let tlv = m.tlv_descriptors();
+    let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_tlv_sect[2] = {{ 0x{:x}, 0x{:x} }};", tlv[0], tlv[1]);
     let _ = writeln!(ft, "typedef struct {{ const char *sel; u8 fixed, fmt, kind; }} varsel;");
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const varsel aot_variadic_sel[] = {{");
     let vsel = objc_variadic_table();
@@ -839,7 +932,12 @@ fn real_main() -> Result<(), String> {
     let need_cxx = m.imports.iter().any(|i| {
         let n = &i.name;
         n.starts_with("__ZNSt3__1") || n.starts_with("__ZNKSt3__1") || n.starts_with("__ZTVNSt3__1") || n.starts_with("__ZTTNSt3__1")
-    } && ["basic_string", "stringbuf", "stringstream", "to_string", "getline", "_category", "filesystem", "6locale4name"].iter().any(|k| i.name.contains(k)));
+    } && ([
+        "basic_string", "stringbuf", "stringstream", "to_string", "to_wstring", "getline", "_category", "filesystem", "6locale4name",
+        "system_error", "7messageEv", "8ios_base7failureC",
+    ].iter().any(|k| i.name.contains(k))
+        // the stream operators for long double (a double on arm64)
+        || i.name.ends_with("lsEe") || i.name.ends_with("rsERe")));
     if need_cxx && !portable {
         files.push(rtdir.join("aot_cxx.cpp"));
     }
@@ -904,7 +1002,7 @@ fn real_main() -> Result<(), String> {
                 .map(|&(s, u, e)| glue::Entry {
                     start: s,
                     first: p.units[u].entries[0],
-                    word: e as u64 | (p.returns_plainly(&m.imports, s) as u64) << 32,
+                    word: p.entry_word(&m.imports, s, e),
                     typed: if typed(&s) { Some(mtypes[&s].clone()) } else { None },
                 })
                 .collect(),
@@ -913,9 +1011,11 @@ fn real_main() -> Result<(), String> {
             code_hi: hi,
             name: &name,
             eh_sect: [uw.0, uw.1, fr.0, fr.1],
+            tlv_sect: m.tlv_descriptors(),
             variadic_sel: vsel.clone(),
             targets: vec![],
             generic: vec![],
+            setjmp: vec![],
             stret: vec![],
             fatal: vec![],
             csig: vec![],
@@ -1007,6 +1107,9 @@ fn real_main() -> Result<(), String> {
         let like = codesign::read_identity(&m.data);
         rust_sign(&tmp_s, &out_name, ident_arg, ents.as_deref(), Some(&like), linker_signed)?;
         tm.mark("sign");
+        if qt_plugin(&m) {
+            add_arm64_slice(&tmp_s, &m.data)?;
+        }
         finish_output(&tmp, &output)?;
         eprintln!("m27aot: wrote {output}");
         return Ok(());
@@ -1032,6 +1135,9 @@ fn real_main() -> Result<(), String> {
     }
     cs.arg(&output);
     run(&mut cs)?;
+    if qt_plugin(&m) {
+        add_arm64_slice(&output, &m.data)?;
+    }
     eprintln!("m27aot: wrote {output}");
     Ok(())
 }
@@ -1042,6 +1148,31 @@ fn objc_variadic_table() -> Vec<(&'static str, u8, u8, u8)> {
     v.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     v.dedup_by(|a, b| a.0 == b.0);
     v
+}
+
+#[cfg(test)]
+mod qt_fat_tests {
+    #[test]
+    fn fat_file_of_the_two_slices() {
+        let img = |ct: u32, st: u32, n: usize| {
+            let mut v = vec![0u8; n];
+            v[0..4].copy_from_slice(&0xfeedfacfu32.to_le_bytes());
+            v[4..8].copy_from_slice(&ct.to_le_bytes());
+            v[8..12].copy_from_slice(&st.to_le_bytes());
+            v[n - 1] = 0x5a;
+            v
+        };
+        let (x, a) = (img(0x0100_0007, 3, 20000), img(0x0100_000c, 0, 5000));
+        let f = super::fat_with_arm64(&x, &a).unwrap();
+        let be = |o: usize| u32::from_be_bytes(f[o..o + 4].try_into().unwrap());
+        assert_eq!((be(0), be(4)), (0xcafebabe, 2));
+        assert_eq!((be(8), be(12), be(16), be(20), be(24)), (0x0100_0007, 3, 0x4000, 20000, 14));
+        assert_eq!((be(28), be(32), be(36), be(40), be(44)), (0x0100_000c, 0, 0xc000, 5000, 14));
+        assert_eq!(&f[0x4000..0x4000 + 20000], &x[..]);
+        assert_eq!(&f[0xc000..], &a[..]);
+        // slices the wrong way round are refused
+        assert!(super::fat_with_arm64(&a, &x).is_err());
+    }
 }
 
 #[cfg(test)]

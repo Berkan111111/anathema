@@ -23,14 +23,16 @@ typedef int (*load_t)(const char *, int, int, unsigned short, unsigned short, vo
 typedef int (*reg_t)(void *, void *, void *);
 
 /* aligned(1): clang pads each string array to 16 bytes otherwise, which the 0x700 bytes cannot spare */
-static const char k1[] __attribute__((section(".text"), aligned(1))) = "com.apple.filesystems.tmpfs";
-static const char k2[] __attribute__((section(".text"), aligned(1))) = "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib";
-static const char k3[] __attribute__((section(".text"), aligned(1))) = "com.apple.AppleFSCompression.AppleFSCompressionTypeDataless";
-/* fskitd refuses to start without the LiveFS kext, and diskarbitrationd then blocks waiting for it */
-static const char k4[] __attribute__((section(".text"), aligned(1))) = "com.apple.filesystems.lifs";
+/* ids back to back, an empty one ends the list. the disk image driver (last) matches nothing by themselves here, and hdiutil or open cannot attach a .dmg without them. fskitd refuses to start without the LiveFS kext (lifs), and diskarbitrationd then blocks waiting for it */
+static const char kextids[] __attribute__((section(".text"), aligned(1))) =
+	"com.apple.filesystems.tmpfs\0"
+	"com.apple.AppleFSCompression.AppleFSCompressionTypeZlib\0"
+	"com.apple.AppleFSCompression.AppleFSCompressionTypeDataless\0"
+	"com.apple.filesystems.lifs\0"
+	"com.apple.driver.AppleDiskImages2\0";
 static const char fmt[] __attribute__((section(".text"), aligned(1))) = "anx loadkext %s: %d\n";
-static const char fmt2[] __attribute__((section(".text"), aligned(1))) = "anx sandbox stand-in registered: %d\n";
-static const char fmt3[] __attribute__((section(".text"), aligned(1))) = "anx sandbox: pid %d entered, slot %d\n";
+static const char fmt2[] __attribute__((section(".text"), aligned(1))) = "anx sandbox reg: %d\n";
+static const char fmt3[] __attribute__((section(".text"), aligned(1))) = "anx sandbox: pid %d slot %d\n";
 static const char nm[] __attribute__((section(".text"), aligned(1))) = "Sandbox";
 static const char fn[] __attribute__((section(".text"), aligned(1))) = "Sandbox stand-in";
 /* the policy names libquarantine and the entitlement checks look for */
@@ -170,7 +172,9 @@ static void register_sandbox(void)
 	*(void **)(ops + 0x3a8) = (void *)sbx_syscall;
 	int r = ((reg_t)MAC_POLICY_REGISTER)(conf, conf + 0x50, 0);
 	((int (*)(const char *, ...))KPRINTF)(fmt2, r);
-	/* the Quarantine stand-in shares the sandbox ops table */
+	/* the Quarantine stand-in shares the sandbox ops table. AnathemaAMFI (quarantine.c) registers a Quarantine policy
+	 * of its own long before this runs, which answers libquarantine's audit token lookup; this registration then gets
+	 * EEXIST and only stands in on a collection without AnathemaAMFI */
 	unsigned char *q = conf + 0x1800;
 	*(const char **)(q + 0x0) = qn;
 	*(const char **)(q + 0x8) = qfn;
@@ -213,10 +217,11 @@ __attribute__((noinline)) static void one(const char *id)
 void anx_loadkexts(void)
 {
 	register_sandbox();
-	one(k1);
-	one(k2);
-	one(k3);
-	one(k4);
+	for (const char *p = kextids; *p; p++) {
+		one(p);
+		while (*p)
+			p++;
+	}
 }
 
 __asm__(

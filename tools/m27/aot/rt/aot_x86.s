@@ -51,24 +51,18 @@ _aot_enter:
 	movdqu xmm1, [rsp+320]
 	movdqu xmm2, [rsp+336]
 	movdqu xmm3, [rsp+352]
-	# Swift async (swifttailcc) callers on x86_64 expect the callee to pop 8 bytes and follow
-	# the call with `sub rsp, 8` (48 83 ec 08). The runtime calls a task's resume function that
-	# way (swift_job_run), and async code reaches continuations by jmp, which keeps that return
-	# address. Answer such a call with `ret 8`, or the caller's stack ends up 8 bytes off. Only an async function
-	# can be called that way: an entry whose arm code returns with `ret` (bit 32 of the entry word, set by
-	# m27aot) always returns plainly, since an ordinary call can be followed by the same bytes (padding before
-	# the next call's stack arguments; SwiftUI's confirmationDialog calls its message closure so).
-	test byte ptr [rsp+92], 1
-	jnz Lenter_plain
-	mov r11, [rbp+8]
-	cmp dword ptr [r11], 0x08ec8348
-	je Lenter_pop8
-Lenter_plain:
+	# An async (swifttailcc) function pops its stack argument area, whose size aot_enter_c worked out (aot_pop.h): this
+	# is `ret N` with N from the frame. r10 and r11 hold no result in either convention.
+	mov r10, [rsp+392]
+	test r10, r10
+	jnz Lenter_pop
 	leave
 	ret
-Lenter_pop8:
-	leave
-	ret 8
+Lenter_pop:
+	mov r11, [rbp+8]
+	lea rsp, [rbp+r10+16]
+	mov rbp, [rbp]
+	jmp r11
 Lenter_resume:
 	call qword ptr [rip + __Unwind_Resume@GOTPCREL]
 	ud2
@@ -239,3 +233,39 @@ Ltyped_resume:
 	ud2
 	.globl _aot_enter_typed_end
 _aot_enter_typed_end:
+
+# setjmp for lifted code, reached by jmp from its bridge: rdi = cpu, esi = which setjmp, [rsp] = the return address
+# into the lifted function that called it. An x86 setjmp would save the bridge's frame, gone before arm code
+# longjmps; this saves the lifted caller's: callee-saved registers, rsp after the return, the return address
+# (aot_setjmp_c adds a copy of its frame). aot_sjmp_resume returns from that call a second time.
+	.globl _aot_setjmp
+	.p2align 4
+_aot_setjmp:
+	mov rax, [rsp]
+	lea rdx, [rsp+8]
+	sub rsp, 72
+	mov [rsp+0], rbx
+	mov [rsp+8], rbp
+	mov [rsp+16], r12
+	mov [rsp+24], r13
+	mov [rsp+32], r14
+	mov [rsp+40], r15
+	mov [rsp+48], rdx
+	mov [rsp+56], rax
+	mov rdx, rsp
+	call _aot_setjmp_c
+	add rsp, 72
+	ret
+
+# void aot_sjmp_resume(const u64 regs[8]): the registers _aot_setjmp saved, in its order
+	.globl _aot_sjmp_resume
+	.p2align 4
+_aot_sjmp_resume:
+	mov rbx, [rdi+0]
+	mov rbp, [rdi+8]
+	mov r12, [rdi+16]
+	mov r13, [rdi+24]
+	mov r14, [rdi+32]
+	mov r15, [rdi+40]
+	mov rsp, [rdi+48]
+	jmp qword ptr [rdi+56]

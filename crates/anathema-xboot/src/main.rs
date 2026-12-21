@@ -28,9 +28,11 @@ mod uefi_app {
         DEFAULT_ARGS,
     };
     use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, display_pci_path, usb_map_node};
+    use anathema_xboot::fwcfg;
     use anathema_xboot::fwvars;
     use anathema_xboot::usbmap;
     use anathema_xboot::tco;
+    use anathema_xboot::twin;
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
         fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, sandbox_tables_va, KBASE,
@@ -43,7 +45,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -482,12 +484,9 @@ mod uefi_app {
         }
     }
 
-    // what identifies this pc: serial numbers and uuid from smbios, the network cards' addresses. and how many network
-    // cards have an address that neither the firmware's driver nor the card's serial number tells
-    fn pc_identifiers() -> (Vec<Vec<u8>>, usize) {
-        use uefi::proto::network::snp::SimpleNetwork;
+    // the SMBIOS structures (without the entry point), 3.0 table first
+    fn smbios_table() -> Option<&'static [u8]> {
         use uefi::table::cfg::ConfigTableEntry;
-        let mut ids = Vec::new();
         let table = uefi::system::with_config_table(|t| {
             let find = |g| t.iter().find(|e| e.guid == g).map(|e| e.address as usize);
             unsafe {
@@ -502,8 +501,17 @@ mod uefi_app {
                 }
             }
         });
-        if let Some((at, len)) = table.filter(|t| t.0 != 0 && t.1 <= 0x10_0000) {
-            ids.extend(fwvars::smbios_identifiers(unsafe { core::slice::from_raw_parts(at as *const u8, len) }));
+        let (at, len) = table.filter(|t| t.0 != 0 && t.1 <= 0x10_0000)?;
+        Some(unsafe { core::slice::from_raw_parts(at as *const u8, len) })
+    }
+
+    // what identifies this pc: serial numbers and uuid from smbios, the network cards' addresses. and how many network
+    // cards have an address that neither the firmware's driver nor the card's serial number tells
+    fn pc_identifiers() -> (Vec<Vec<u8>>, usize) {
+        use uefi::proto::network::snp::SimpleNetwork;
+        let mut ids = Vec::new();
+        if let Some(t) = smbios_table() {
+            ids.extend(fwvars::smbios_identifiers(t));
         }
         let mut from_drivers = Vec::new();
         for h in boot::find_handles::<SimpleNetwork>().unwrap_or_default() {
@@ -532,6 +540,402 @@ mod uefi_app {
         ids.extend(cards);
         ids.extend(from_drivers);
         (ids, unknown)
+    }
+
+    // EFI_PCI_IO_PROTOCOL, only Pci.Read (the 7th function) and GetLocation (the 15th): uefi 0.42 has no wrapper for it
+    #[repr(C)]
+    #[uefi::proto::unsafe_protocol("4cf5b200-68b8-4ca5-9eec-b23e3f50029a")]
+    struct PciIoLocation {
+        before: [usize; 6],
+        pci_read: unsafe extern "efiapi" fn(*mut PciIoLocation, u32, u32, usize, *mut u32) -> Status,
+        between: [usize; 7],
+        get_location: unsafe extern "efiapi" fn(*mut PciIoLocation, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
+    }
+
+    // the pci controller a device hangs on: the nearest handle on its path with pci io
+    fn pci_address(dp: &uefi::proto::device_path::DevicePath) -> Option<(u8, u8, u8)> {
+        let mut path = dp;
+        pci_location(&mut *protocol::<PciIoLocation>(boot::locate_device_path::<PciIoLocation>(&mut path).ok()?)?)
+    }
+
+    fn pci_location(pio: &mut PciIoLocation) -> Option<(u8, u8, u8)> {
+        let (mut seg, mut bus, mut dev, mut func) = (0usize, 0usize, 0usize, 0usize);
+        let me: *mut PciIoLocation = pio;
+        let st = unsafe { ((*me).get_location)(me, &mut seg, &mut bus, &mut dev, &mut func) };
+        st.is_success().then_some((bus as u8, dev as u8, func as u8))
+    }
+
+    // a look at a protocol the firmware's own drivers keep using
+    fn protocol<P: uefi::proto::ProtocolPointer + ?Sized>(handle: uefi::Handle) -> Option<boot::ScopedProtocol<P>> {
+        let params = boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
+        unsafe { boot::open_protocol::<P>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()
+    }
+
+    // a device path's nodes as bytes, without the end node
+    fn path_bytes(handle: uefi::Handle) -> Vec<u8> {
+        let Some(dp) = protocol::<uefi::proto::device_path::DevicePath>(handle) else { return Vec::new() };
+        dp.node_iter()
+            .flat_map(|n| unsafe { core::slice::from_raw_parts(n as *const _ as *const u8, n.length() as usize) }.to_vec())
+            .collect()
+    }
+
+    struct Partition(boot::ScopedProtocol<uefi::proto::media::block::BlockIO>);
+
+    impl twin::Blocks for Partition {
+        fn block_size(&self) -> u32 {
+            self.0.media().block_size()
+        }
+        fn last_block(&self) -> u64 {
+            self.0.media().last_block()
+        }
+        fn read(&mut self, len: usize) -> Result<Vec<u8>, String> {
+            let (id, align) = (self.0.media().media_id(), self.0.media().io_align().max(1) as usize);
+            let mut buf = uefi::mem::AlignedBuffer::from_size_align(len, align).map_err(|_| String::from("buffer"))?;
+            let data = unsafe { core::slice::from_raw_parts_mut(buf.ptr_mut().cast::<u8>(), len) };
+            data.fill(0);
+            self.0.read_blocks(id, 0, data).map_err(|e| alloc::format!("{}", e.status()))?;
+            Ok(data.to_vec())
+        }
+    }
+
+    // the drive's own name and serial number: asked only when there is something to show, not on a normal start
+    fn drive_names(drive: uefi::Handle) -> Option<twin::Names> {
+        use uefi::proto::media::disk_info::{DiskInfo, DiskInfoInterface};
+        use uefi::proto::nvme::{pass_thru::NvmePassThru, NvmeQueueType, NvmeRequestBuilder};
+        if let Some(dp) = protocol::<uefi::proto::device_path::DevicePath>(drive) {
+            let mut path: &uefi::proto::device_path::DevicePath = &dp;
+            if let Some(nvme) = boot::locate_device_path::<NvmePassThru>(&mut path).ok().and_then(protocol::<NvmePassThru>) {
+                // admin command 6, Identify, of the controller
+                let request = NvmeRequestBuilder::new(nvme.io_align(), 6, NvmeQueueType::ADMIN)
+                    .with_timeout(core::time::Duration::from_secs(2))
+                    .with_cdw10(1)
+                    .with_transfer_buffer(4096)
+                    .ok()?
+                    .build();
+                let answer = nvme.controller().execute_command(request).ok()?;
+                return Some(twin::nvme_names(answer.transfer_buffer()?));
+            }
+        }
+        let info = protocol::<DiskInfo>(drive)?;
+        let mut buf = [0u8; 512];
+        if matches!(info.interface(), DiskInfoInterface::AHCI | DiskInfoInterface::IDE) {
+            info.identify(&mut buf).ok()?;
+            Some(twin::ata_names(&buf))
+        } else {
+            info.inquiry(&mut buf[..96]).ok()?;
+            Some(twin::scsi_names(&buf))
+        }
+    }
+
+    // whole drives with a medium that the firmware shows
+    fn drive_count() -> usize {
+        use uefi::proto::media::block::BlockIO;
+        boot::find_handles::<BlockIO>()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(protocol::<BlockIO>)
+            .filter(|io| io.media().is_media_present() && !io.media().is_logical_partition())
+            .count()
+    }
+
+    // Firmware often connects only the drive it starts from (OVMF does, PCs with a fast start may too), and a copy on
+    // another drive would stay unseen while macos finds it. So every controller that can have drives is connected here,
+    // graphics and network are not. Also those the firmware uses already: it may have connected only one port of them.
+    // This runs firmware drivers that a normal start may never have run, and one can hang: the line before each
+    // controller is on the screen, the serial port and in \anathema\drives.log on the boot volume before it is
+    // touched. `anxtwin=0` skips all of this.
+    fn connect_drives(fs: &mut FileSystem) -> String {
+        let mut log = String::new();
+        let mut list = Vec::new();
+        for h in boot::find_handles::<PciIoLocation>().unwrap_or_default() {
+            let Some(mut pio) = protocol::<PciIoLocation>(h) else { continue };
+            let me: *mut PciIoLocation = &mut *pio;
+            let mut class = 0u32;
+            // one dword (width 2) at offset 8: class, subclass, interface, revision
+            if unsafe { ((*me).pci_read)(me, 2, 8, 1, &mut class) }.is_error() {
+                continue;
+            }
+            if let (Some((order, name)), Some(at)) = (twin::drive_controller(class >> 8), pci_location(&mut pio)) {
+                list.push((order, at, class >> 8, name, h));
+            }
+        }
+        list.sort_by_key(|c| (c.0, c.1));
+        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
+        let t0 = tsc();
+        boot::stall(core::time::Duration::from_millis(10));
+        let per_ms = ((tsc() - t0) / 10).max(1);
+        let before = drive_count();
+        let start = tsc();
+        // saved first: a line that can be seen is already on the drive (the write flushes)
+        let mut say = |log: &mut String, line: &str| {
+            log.push_str(line);
+            log.push('\n');
+            let _ = fs.write(cstr16!("\\anathema\\drives.log"), log.as_bytes());
+            println!("{}", line);
+            com1(line);
+            com1("\n");
+        };
+        for (_, (b, d, f), class, name, h) in list {
+            let who = alloc::format!("copies: {name} controller {b:02x}:{d:02x}.{f}, class {class:06x}");
+            say(&mut log, &alloc::format!("{who}: connecting"));
+            let t = tsc();
+            let result = boot::connect_controller(h, &[], None, true);
+            let ms = (tsc() - t) / per_ms;
+            let how = match result {
+                Ok(()) => String::from("connected"),
+                // also the answer when the firmware's drivers had it already
+                Err(e) if e.status() == Status::NOT_FOUND => String::from("nothing new"),
+                Err(e) => alloc::format!("NOT connected, {}", e.status()),
+            };
+            say(&mut log, &alloc::format!("{who}: {how}, {ms} ms"));
+        }
+        let ms = (tsc() - start) / per_ms;
+        say(&mut log, &alloc::format!("copies: {before} drives before connecting, {} after, {ms} ms", drive_count()));
+        log
+    }
+
+    // drives the kernel could take for each other, see anathema_xboot::twin. Asks and waits if there are any. Returns
+    // lines for the log.
+    fn check_copies(fs: &mut FileSystem, choice: twin::Choice, tsc_per_us: u64, update: anathema_xboot::update::Outcome) -> String {
+        use uefi::proto::device_path::DevicePath;
+        use uefi::proto::media::block::BlockIO;
+        let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+        let mut note = String::new();
+        let mut handles = Vec::new();
+        let mut found: Vec<(Vec<u8>, Option<twin::Container>)> = Vec::new();
+        for h in boot::find_handles::<BlockIO>().unwrap_or_default() {
+            let Some(io) = protocol::<BlockIO>(h) else { continue };
+            if !io.media().is_media_present() {
+                continue;
+            }
+            let path = path_bytes(h);
+            let (drive, number) = twin::drive_path(&path);
+            let name = alloc::format!("{}, partition {}", twin::port(drive, None), number.unwrap_or(0));
+            let container = twin::identify(&name, &mut Partition(io), &mut note);
+            handles.push(h);
+            found.push((path, container));
+        }
+        let ticks = unsafe { core::arch::x86_64::_rdtsc() } - t0;
+        let containers = found.iter().filter(|f| f.1.is_some()).count();
+        let _ = writeln!(note, "copies: {} drives and partitions, {} APFS containers, read in {} us", found.len(), containers, ticks / tsc_per_us.max(1));
+        let groups = twin::copies(&found);
+        if groups.is_empty() {
+            return note;
+        }
+        let own = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle())
+            .and_then(|i| i.device())
+            .map(path_bytes)
+            .unwrap_or_default();
+        let own = twin::drive_path(&own).0;
+        let places: Vec<Vec<twin::Place>> = groups
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .map(|&i| {
+                        let (path, partition) = twin::drive_path(&found[i].0);
+                        let drive = handles[found.iter().position(|f| f.0 == path).unwrap_or(i)];
+                        let pci = protocol::<DevicePath>(drive).and_then(|dp| pci_address(&dp));
+                        let bytes = protocol::<BlockIO>(drive)
+                            .map_or(0, |io| (io.media().last_block() + 1) * io.media().block_size() as u64);
+                        let started_from = !own.is_empty() && path == own;
+                        twin::Place { names: drive_names(drive).unwrap_or_default(), bytes, port: twin::port(path, pci), partition, started_from }
+                    })
+                    .collect()
+            })
+            .collect();
+        for p in places.iter().flatten() {
+            let _ = writeln!(note, "copies: {}{}", p.line(), if p.started_from { " (started from here)" } else { "" });
+        }
+        if choice == twin::Choice::GoOn {
+            let _ = writeln!(note, "copies: going on, anxtwin=1 is set");
+            return note;
+        }
+        let mut blog = fs.read(cstr16!("\\anathema\\boot.log")).unwrap_or_default();
+        blog.extend_from_slice(note.as_bytes());
+        blog.extend_from_slice(b"copies: stopped before macOS\n");
+        let _ = fs.write(cstr16!("\\anathema\\boot.log"), &blog);
+        // an update waiting to be confirmed counts this start only if it goes on
+        let recount = |fs: &mut FileSystem, less: u32| {
+            let anathema_xboot::update::Outcome::Counted(n) = update else { return };
+            let path = cstr16!("\\anathema\\update-pending");
+            let new = fs.read(path).ok().and_then(|raw| anathema_xboot::update::recount(&raw, n.saturating_sub(less)));
+            if let Some(new) = new {
+                let _ = fs.write(path, new.as_bytes());
+            }
+        };
+        recount(fs, 1);
+        let text = twin::screen(&places);
+        let _ = uefi::system::with_stdout(|o| o.clear());
+        print!("\n{}", text);
+        com1(&text);
+        // keys pressed before this screen do not count
+        let _ = uefi::system::with_stdin(|i| i.reset(false));
+        loop {
+            use uefi::proto::console::text::Key;
+            if let Ok(Some(Key::Printable(c))) = uefi::system::with_stdin(|i| i.read_key()) {
+                if matches!(char::from(c), 'c' | 'C') {
+                    break;
+                }
+            }
+            boot::stall(core::time::Duration::from_millis(50));
+        }
+        recount(fs, 0);
+        let _ = writeln!(note, "copies: going on, C was pressed");
+        note
+    }
+
+    // config space dword through ports 0xcf8/0xcfc, for machines without an MCFG (QEMU's pc machine)
+    unsafe fn cf8_read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
+        let addr = 0x8000_0000u32 | (bus as u32) << 16 | (dev as u32) << 11 | (func as u32) << 8 | (off as u32 & 0xfc);
+        let v: u32;
+        asm!("out dx, eax", in("dx") 0xcf8u16, in("eax") addr, options(nomem, nostack));
+        asm!("in eax, dx", out("eax") v, in("dx") 0xcfcu16, options(nomem, nostack));
+        v
+    }
+
+    // \anathema\hwdump.txt (when \anathema\xhwdump exists): what hardware this pc has, for the driver coverage check
+    // (docs/driver-coverage.md). Only reads: config space, usb controllers' capability registers, the firmware's
+    // usb io handles, smbios and acpi headers. Returns a line for the log.
+    fn hw_dump(fs: &mut FileSystem) -> String {
+        use anathema_xboot::hwdump::{self, Dump, PciFunction, UsbController, UsbDevice, UsbInterface};
+        use uefi::proto::device_path::DevicePath;
+        use uefi::proto::usb::io::UsbIo;
+        let mut d = Dump { source: "xboot", cpu: Some(cpu_brand()), ..Default::default() };
+        match smbios_table() {
+            Some(t) => d.system = hwdump::smbios_system(t),
+            None => d.notes.push(String::from("no SMBIOS table")),
+        }
+        // pci: every function of segment 0
+        let mcfg = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0);
+        // config space in dwords only (ECAM takes no wider access), and only the id dword where nothing answers
+        let read32 = |b: u8, dv: u8, f: u8, off: u8| -> u32 {
+            match mcfg {
+                Some((ecam, first, last)) if b >= first && b <= last => unsafe {
+                    core::ptr::read_volatile((xhci::cfg_addr(ecam, first, b, dv, f) + off as u64) as *const u32)
+                },
+                Some(_) => u32::MAX,
+                None => unsafe { cf8_read32(b, dv, f, off) },
+            }
+        };
+        let read_cfg = |b: u8, dv: u8, f: u8| -> Vec<u8> {
+            if read32(b, dv, f, 0) & 0xffff == 0xffff {
+                return alloc::vec![0xff; 0x100];
+            }
+            (0..64u8).flat_map(|i| read32(b, dv, f, i * 4).to_le_bytes()).collect()
+        };
+        let (first, last) = mcfg.map(|m| (m.1, m.2)).unwrap_or((0, 255));
+        if mcfg.is_none() {
+            d.notes.push(String::from("no MCFG table: config space read through ports 0xcf8/0xcfc"));
+        }
+        for b in first..=last {
+            for dv in 0..32u8 {
+                for f in 0..8u8 {
+                    let cfg = read_cfg(b, dv, f);
+                    let Some(p) = PciFunction::from_config(b, dv, f, &cfg) else {
+                        if f == 0 {
+                            break;
+                        }
+                        continue;
+                    };
+                    d.pci.push(p);
+                    if f == 0 && p.header_type & 0x80 == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        // usb controllers: port counts from their capability registers (memory bars only, decoding on)
+        for p in d.pci.iter().filter(|p| p.class >> 8 == 0x0c03) {
+            let cfg = read_cfg(p.bus, p.dev, p.func);
+            let r32 = |o: usize| u32::from_le_bytes(cfg[o..o + 4].try_into().unwrap());
+            let kind = hwdump::usb_kind(p.class as u8);
+            let (cmd, bar0) = (r32(4) as u16, r32(0x10));
+            let base = if bar0 & 6 == 4 { (bar0 as u64 & !0xf) | (r32(0x14) as u64) << 32 } else { bar0 as u64 & !0xf };
+            let mut c = UsbController { pci: (p.bus, p.dev, p.func), kind, ports: None, protocols: Vec::new() };
+            if bar0 & 1 == 0 && base != 0 && cmd & 2 != 0 {
+                let rd = |o: u32| unsafe { core::ptr::read_volatile((base + o as u64) as *const u32) };
+                match kind {
+                    "xhci" => {
+                        c.ports = Some(rd(4) >> 24);
+                        c.protocols = usbmap::xhci_protocols(rd(0x10) >> 16, &mut |o| rd(o));
+                    }
+                    "ehci" => c.ports = Some(rd(4) & 0xf),
+                    "ohci" => c.ports = Some(rd(0x48) & 0xff),
+                    _ => {}
+                }
+            }
+            d.usb_controllers.push(c);
+        }
+        // usb devices the firmware enumerated: one usb io handle per interface
+        let handles = boot::find_handles::<UsbIo>().unwrap_or_default();
+        d.notes.push(alloc::format!(
+            "usb: {} interfaces the firmware enumerated; firmware may skip devices it has no driver for, so a missing device is not proof",
+            handles.len()
+        ));
+        for h in handles {
+            let params = boot::OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
+            let Ok(mut io) = (unsafe { boot::open_protocol::<UsbIo>(params, boot::OpenProtocolAttributes::GetProtocol) }) else {
+                continue;
+            };
+            let Ok(dp) = (unsafe { boot::open_protocol::<DevicePath>(params, boot::OpenProtocolAttributes::GetProtocol) }) else {
+                continue;
+            };
+            let raw: Vec<u8> = dp.node_iter().flat_map(|n| {
+                let p = n as *const _ as *const u8;
+                let len = n.length() as usize;
+                unsafe { core::slice::from_raw_parts(p, len) }.to_vec()
+            }).collect();
+            let Some((ports, _)) = hwdump::usb_ports_from_device_path(&raw) else { continue };
+            let Some(controller) = pci_address(&dp) else { continue };
+            let (Ok(dd), Ok(id)) = (io.device_descriptor(), io.interface_descriptor()) else { continue };
+            let iface = UsbInterface {
+                number: id.interface_number,
+                class: id.interface_class,
+                subclass: id.interface_subclass,
+                protocol: id.interface_protocol,
+            };
+            let known = d.usb.iter().any(|u| u.controller == controller && u.ports == ports);
+            let mut dev = UsbDevice {
+                controller,
+                ports,
+                vendor: dd.id_vendor,
+                product: dd.id_product,
+                bcd_device: dd.bcd_device,
+                bcd_usb: dd.bcd_usb,
+                class: dd.device_class,
+                subclass: dd.device_subclass,
+                protocol: dd.device_protocol,
+                ..Default::default()
+            };
+            // names only, never str_serial_number
+            if !known {
+                let lang = io.supported_languages().ok().and_then(|l| l.first().copied()).unwrap_or(0x0409);
+                let mut text = |i: u8| {
+                    (i != 0).then(|| io.string_descriptor(lang, i).ok().map(|s| alloc::format!("{}", &*s))).flatten()
+                };
+                dev.manufacturer = text(dd.str_manufacturer);
+                dev.product_name = text(dd.str_product);
+            }
+            hwdump::add_usb_interface(&mut d.usb, dev, iface);
+        }
+        d.usb.sort_by(|a, b| (a.controller, &a.ports).cmp(&(b.controller, &b.ports)));
+        // acpi: the xsdt's tables and the dsdt behind the fadt, headers only
+        let mut tables = acpi_xsdt_tables();
+        if let Some(dsdt) = acpi_aml_tables().into_iter().find(|t| t.0 == "DSDT.aml") {
+            tables.push(dsdt.1);
+        }
+        d.acpi = hwdump::acpi_headers(&tables);
+        let text = hwdump::render(&d);
+        match fs.write(cstr16!("\\anathema\\hwdump.txt"), text.as_bytes()) {
+            Ok(()) => alloc::format!(
+                "hwdump: {} pci functions, {} usb controllers, {} usb devices, {} acpi tables in \\anathema\\hwdump.txt",
+                d.pci.len(),
+                d.usb_controllers.len(),
+                d.usb.len(),
+                d.acpi.len()
+            ),
+            Err(e) => alloc::format!("hwdump: not saved: {}", e),
+        }
     }
 
     // every \anathema\acpi\*.aml on the boot volume joins the firmware's tables, in name order: machine-specific
@@ -886,9 +1290,9 @@ mod uefi_app {
             CPUID_MODEL_PA,
             CPUID_STEPPING_PA,
         ) {
-            com1("anathema-xboot: amd cpuid spoofed to haswell\n");
+            com1("anathema-xboot: cpuid spoofed to haswell\n");
         } else {
-            com1("anathema-xboot: amd cpuid site bytes differ, not patched\n");
+            com1("anathema-xboot: cpuid spoof site bytes differ, not patched\n");
         }
     }
 
@@ -910,6 +1314,31 @@ mod uefi_app {
             }
         }
         alloc::vec![0u8; 0x2000]
+    }
+
+    /// QEMU fw_cfg's selector and data ports; only used after fwcfg::qemu_signs said yes
+    struct FwCfgPorts;
+    impl fwcfg::Ports for FwCfgPorts {
+        fn select(&mut self, key: u16) {
+            unsafe { asm!("out dx, ax", in("dx") fwcfg::SELECTOR_PORT, in("ax") key, options(nomem, nostack)) };
+        }
+        fn read_byte(&mut self) -> u8 {
+            let v: u8;
+            unsafe { asm!("in al, dx", out("al") v, in("dx") fwcfg::DATA_PORT, options(nomem, nostack)) };
+            v
+        }
+    }
+
+    /// CPUID vendor signatures at 0x40000000 and 0x40000100 (KVM moves its own there when it also offers Hyper-V's)
+    fn hv_vendors() -> [[u8; 12]; 2] {
+        [0x4000_0000u32, 0x4000_0100].map(|leaf| {
+            let r = core::arch::x86_64::__cpuid(leaf);
+            let mut v = [0u8; 12];
+            v[..4].copy_from_slice(&r.ebx.to_le_bytes());
+            v[4..8].copy_from_slice(&r.ecx.to_le_bytes());
+            v[8..].copy_from_slice(&r.edx.to_le_bytes());
+            v
+        })
     }
 
     /// PCI config through ports 0xcf8/0xcfc for the LPC bridge at 0:31:0, plus port and mmio access for the iTCO
@@ -1074,7 +1503,7 @@ mod uefi_app {
         }
     }
 
-    fn cpu_summary() -> String {
+    fn cpu_brand() -> String {
         // unsafe before rust 1.86, safe after: the wrapper builds on both
         #[allow(unused_unsafe)]
         let __cpuid = |leaf: u32| unsafe { core::arch::x86_64::__cpuid(leaf) };
@@ -1085,7 +1514,13 @@ mod uefi_app {
                 brand.extend_from_slice(&v.to_le_bytes());
             }
         }
-        let brand: String = String::from_utf8_lossy(&brand).trim_matches(char::from(0)).trim().into();
+        String::from_utf8_lossy(&brand).trim_matches(char::from(0)).trim().into()
+    }
+
+    fn cpu_summary() -> String {
+        #[allow(unused_unsafe)]
+        let __cpuid = |leaf: u32| unsafe { core::arch::x86_64::__cpuid(leaf) };
+        let brand = cpu_brand();
         let r1 = __cpuid(1);
         let base = (r1.eax >> 8) & 0xf;
         let family = base + if base == 0xf { (r1.eax >> 20) & 0xff } else { 0 };
@@ -1428,6 +1863,34 @@ mod uefi_app {
         if !poweroff_note.is_empty() {
             println!("{}", poweroff_note.trim_end());
         }
+        // before the kernel is read, so the dump is there even when this pc cannot boot any further
+        if fs.try_exists(cstr16!("\\anathema\\xhwdump")).unwrap_or(false) {
+            let line = hw_dump(&mut fs);
+            println!("{}", line);
+            com1(&line);
+            com1("\n");
+            checkpoint!("{}", line);
+        }
+        // after the power-off above, as early as possible: drives behind a usb hub take a moment to show up, and the
+        // check comes later, see check_copies below. The arguments of a test boot count too; take_try still has them.
+        let twin_args = fs.read(cstr16!("\\anathema\\xargs-try.txt")).or_else(|_| fs.read(cstr16!("\\anathema\\xargs.txt")));
+        let twin_choice = twin::choice(&String::from_utf8_lossy(&twin_args.unwrap_or_default()));
+        let mut copies_note = String::from("copies: not checked, anxtwin=0 is set\n");
+        if twin_choice != twin::Choice::Off {
+            checkpoint!("connecting the controllers that can have drives");
+            let own = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle()).and_then(|i| i.device());
+            let own = own.map(path_bytes).unwrap_or_default();
+            copies_note = connect_drives(&mut fs);
+            // the firmware may have replaced the boot volume's handle: open it again, by its path if need be
+            drop(fs);
+            let again = boot::get_image_file_system(boot::image_handle()).ok().or_else(|| {
+                let same = |h: &uefi::Handle| !own.is_empty() && path_bytes(*h) == own;
+                let h = boot::find_handles::<uefi::proto::media::fs::SimpleFileSystem>().ok()?.into_iter().find(same)?;
+                boot::open_protocol_exclusive(h).ok()
+            });
+            let Some(again) = again else { return fail("the boot file system is gone after connecting the drives") };
+            fs = FileSystem::new(again);
+        }
         if let Ok(d) = fs.read(cstr16!("\\anathema\\xcpu.txt")) {
             let needed = String::from_utf8_lossy(&d);
             let ecx = core::arch::x86_64::__cpuid(1).ecx;
@@ -1473,6 +1936,17 @@ mod uefi_app {
         if hypervisor {
             println!("hypervisor: kernel lock and tlb shootdown timeouts at the kernel's own vm value (slto_us)");
         }
+        // Anthem's -fw_cfg opt/anthem/scanout=1: its display can show direct-scanout blobs, tell the framebuffer kext.
+        // The cpuid vendor leaves are only meaningful with the hypervisor bit, so they are read only then.
+        let fwcfg_probe = if hypervisor
+            && fwcfg::qemu_signs(true, &hv_vendors(), acpi_find(b"FACP").and_then(|t| t.get(10..16)))
+        {
+            fwcfg::probe_file(&mut FwCfgPorts, fwcfg::SCANOUT_FILE, fwcfg::SCANOUT_MAX)
+        } else {
+            fwcfg::Probe::NotQemu
+        };
+        let (args, fwcfg_note) = fwcfg::with_scanout_arg(&args, &fwcfg_probe);
+        println!("{}", fwcfg_note);
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
@@ -1491,9 +1965,15 @@ mod uefi_app {
             let r = core::arch::x86_64::__cpuid(0);
             r.ebx == 0x6874_7541 && r.edx == 0x6974_6e65 && r.ecx == 0x444d_4163
         };
+        let leaf1_eax = core::arch::x86_64::__cpuid(1).eax;
+        // an intel cpu the kernel's cpuid_set_cpufamily does not map (alder lake and newer). The install writes
+        // \anathema\xpatch-amd on every stick, but the amd set on an intel cpu breaks the kernel's cache topology
+        // (LLCDepth -1, cpu_topology_start faults), so here only the haswell spoof is used and those files are ignored.
+        let intel_unknown = !is_amd && intel_needs_cpuid_spoof(leaf1_eax);
         let want_amd_patch = is_amd
-            || fs.read(cstr16!("\\anathema\\xpatch-amd")).is_ok()
-            || fs.read(cstr16!("\\anathema\\xpatch-spoof")).is_ok();
+            || (!intel_unknown
+                && (fs.read(cstr16!("\\anathema\\xpatch-amd")).is_ok()
+                    || fs.read(cstr16!("\\anathema\\xpatch-spoof")).is_ok()));
         // core, thread and cache counts for the kernel; \\anathema\\xamdflat reports every thread as its own package
         let topo = if !is_amd {
             None
@@ -1509,6 +1989,15 @@ mod uefi_app {
             println!(
                 "amd cpu detected: {} cores, {} threads, {} threads per last level cache",
                 t.cores, t.threads, t.llc_threads
+            );
+        }
+        let want_intel_spoof = intel_unknown;
+        {
+            let (family, model) = cpuid_family_model(leaf1_eax);
+            println!(
+                "cpu: family {:#x} model {:#x} (leaf1 eax {:#x}), amd={}, amd patches={}{}",
+                family, model, leaf1_eax, is_amd, want_amd_patch,
+                if want_intel_spoof { ", unknown to the kernel: spoofing haswell" } else { "" }
             );
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
@@ -1841,11 +2330,24 @@ mod uefi_app {
                 let in_use: Vec<u8> =
                     (1..=max_ports.min(255)).filter(|&n| rd(op + 0x400 + 0x10 * (n as u64 - 1)) & 1 != 0).map(|n| n as u8).collect();
                 say(&alloc::format!("ports in use: {}", if in_use.is_empty() { String::from("none") } else { usbmap::fmt_ports(&in_use) }));
+                let (vendor, device) = (u16::from_le_bytes([cfg[0], cfg[1]]), u16::from_le_bytes([cfg[2], cfg[3]]));
+                // the handoff routes these ports to xhci only later: what is on a port the firmware still gives to ehci
+                // is not seen as in use here
+                if xhci::is_intel_pch_xhci(vendor, device) {
+                    let r = |o: usize| u32::from_le_bytes(cfg[o..o + 4].try_into().unwrap());
+                    say(&alloc::format!(
+                        "{:04x}:{:04x} routing now: XUSB2PR {:#x} of {:#x}, USB3_PSSEN {:#x} of {:#x}",
+                        vendor, device, r(0xd0), r(0xd4), r(0xd8), r(0xdc)
+                    ));
+                }
                 let acpi = if b == first { usbmap::acpi_ports(&tables, (d as u32) << 16 | f as u32) } else { Vec::new() };
                 say(&alloc::format!("{} ACPI port node(s)", acpi.len()));
-                let keep = keep_text.as_deref().and_then(|t| usbmap::parse_keep_list(t, b, d, f));
+                let keep = keep_text.as_deref().and_then(|t| usbmap::parse_keep_list(t, b, d, f, vendor, device));
                 if let Some(k) = keep.as_ref() {
-                    say(&alloc::format!("override from usbmap.txt: {}", usbmap::fmt_ports(k)));
+                    let nums: Vec<u8> = k.iter().map(|p| p.port).collect();
+                    let typed: Vec<String> =
+                        k.iter().filter_map(|p| p.connector.map(|c| alloc::format!("{}={}", p.port, c))).collect();
+                    say(&alloc::format!("override from usbmap.txt: {} {}", usbmap::fmt_ports(&nums), typed.join(",")));
                 }
                 match usbmap::select_ports(&protos, &acpi, keep.as_deref(), &in_use, &mut say) {
                     Some(ports) => usb_maps.push(((b as u32) << 16 | (d as u32) << 8 | f as u32, ports)),
@@ -2265,6 +2767,15 @@ mod uefi_app {
                 Err(e) => println!("could not save \\anathema\\report.txt: {:?}", e),
             }
         }
+        // the last moment with the firmware's usb drivers: they lose the controllers in the handoff below
+        if twin_choice != twin::Choice::Off {
+            checkpoint!("looking for copies of the drive");
+            let checked = check_copies(&mut fs, twin_choice, (t_tsc1 - t_tsc0) / 100_000, update);
+            print!("{}", checked);
+            com1(&checked);
+            copies_note.push_str(&checked);
+        }
+        hw.push_str(&copies_note);
         // take the usb controllers from the firmware's smm legacy support, like OpenCore's ReleaseUsbOwnership
         if fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
             println!("usb handoff: skipped, \\anathema\\no-usb-handoff exists");
@@ -2307,6 +2818,8 @@ mod uefi_app {
             Err(_) => {}
         }
         hw.push_str(&acpi_note);
+        hw.push_str(&fwcfg_note);
+        hw.push('\n');
         hw.push_str(&nosmt_note);
         hw.push_str(&gop_note);
         if want_pat_wc {
@@ -2397,7 +2910,7 @@ mod uefi_app {
                 install_kc(&kext_blob);
             }
             paint_band(40, 0x00ff_ff00); // yellow: kext block installed
-            if want_amd_patch && is_amd {
+            if (want_amd_patch && is_amd) || want_intel_spoof {
                 install_amd_cpuid_spoof();
             }
             if tsc_ratio != 0 {

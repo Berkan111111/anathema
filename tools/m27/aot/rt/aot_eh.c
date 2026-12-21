@@ -449,6 +449,19 @@ static void areg_load(areg *r, const cpu_t *c) {
     r->pc = c->x[30];
 }
 
+int aot_go_after(cpu_t *c, u64 key, u64 ret) {
+    if (CEXC(c) == AOT_JUMP) {
+        if (CJMP(c) != ret) return 0;
+        CEXC(c) = 0;
+        return 2;
+    }
+    if (CEXC(c)) return aot_eh_unwind(c, key);
+    /* the callee returned to another pc than this return site */
+    CJMP(c) = c->x[30];
+    CEXC(c) = AOT_JUMP;
+    return 0;
+}
+
 int aot_eh_unwind(cpu_t *c, u64 key) {
     u64 off = key & ~1ull, start, lsda;
     u32 enc;
@@ -608,6 +621,17 @@ static void eh_register(const u8 *prog, int nprog, void *pers, char *lo, char *h
     close_rec(e, fde);
     put32(e, 0);
     __register_frame(e->b + fde);
+}
+
+/* For rt/aot_cxx.cpp: ordinary rbp frames over [lo, hi) (CFA rbp + 16, rbp at CFA-16), saved: more DW_CFA_offset
+ * rules, pers: a personality or NULL. */
+void aot_eh_rbp_frames(const u8 *saved, int nsaved, void *pers, char *lo, char *hi) {
+    eh_buf n = {{0}, 0};
+    put8(&n, 0x0c); put8(&n, 6); put8(&n, 16);
+    put_off(&n, 16, 1);
+    put_off(&n, 6, 2);
+    for (int k = 0; k < nsaved && k < 16; k++) put8(&n, saved[k]);
+    eh_register(n.b, n.n, pers, lo, hi);
 }
 
 void aot_eh_init(void) {

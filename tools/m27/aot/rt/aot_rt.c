@@ -2,6 +2,7 @@
  * Linked into every recompiled binary. Nothing here translates code: the lifted
  * functions are already native x86_64; this only moves arguments between the two ABIs. */
 #include "aot.h"
+#include "aot_pop.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,23 +39,48 @@ extern const char aot_name[] __attribute__((visibility("hidden")));
 
 void aot_enter_c(eframe *f);
 u64 aot_svc_raw(u64 nr, u64 *args, u64 *carry);
+int aot_go_enter(cpu_t *c, u64 *lo, u64 *hi);
 u64 aot_gs_read(u64 slot);
 
 #define ARM_STACK (8ull << 20)
 
+static aot_site aot_sites[AOT_SITES]; /* aot_pop.h */
 static pthread_key_t aot_key;
 static pthread_once_t aot_once = PTHREAD_ONCE_INIT;
 
+/* setjmp records (see aot_setjmp_c) */
+typedef struct sjrec {
+    u64 env;
+    u64 regs[8]; /* aot_setjmp's: rbx rbp r12 r13 r14 r15 rsp rip */
+    u8 *frame;
+    u64 fsize, fcap;
+} sjrec;
+typedef struct sjtab {
+    sjrec *r;
+    u32 n, cap;
+} sjtab;
+
 static void aot_free_cpu(void *p) {
     cpu_t *c = p;
-    if (c->stack_lo)
-        munmap((void *)c->stack_lo, c->stack_hi - c->stack_lo);
+    if (c->sjtab) {
+        for (u32 i = 0; i < c->sjtab->n; i++) free(c->sjtab->r[i].frame);
+        free(c->sjtab->r);
+        free(c->sjtab);
+    }
+    /* The main thread can end while the program goes on: dispatch_main does that. Its frames stay readable then, as
+     * libpthread frees only what is below the stack pointer, and programs rely on it: a block keeps a pointer to the
+     * options in main's frame (`log stream` crashed in it at the first line). */
+    u64 end = pthread_main_np() ? c->sp & ~4095ull : c->stack_hi;
+    if (c->stack_lo && end > c->stack_lo && end <= c->stack_hi)
+        munmap((void *)c->stack_lo, end - c->stack_lo);
     free((u8 *)c - CPU_PRE);
 }
 
+static int aot_key_ready;
 static void aot_key_init(void) {
     pthread_key_create(&aot_key, aot_free_cpu);
     aot_eh_init();
+    __atomic_store_n(&aot_key_ready, 1, __ATOMIC_RELEASE);
 }
 
 /* The serial console is the one place a crash report is always seen: launchd jobs have no stderr, and
@@ -601,6 +627,8 @@ static void aot_sigill(int sig, siginfo_t *si, void *uc_) {
     aot_crash(sig, si, uc_);
 }
 
+static u64 aot_sigtramp; /* libsystem's _sigtramp, which calls every signal handler (aot_enter_c) */
+
 __attribute__((constructor)) static void aot_install_crash(void) {
     struct sigaction sa;
     aot_crash_detail_init();
@@ -610,6 +638,7 @@ __attribute__((constructor)) static void aot_install_crash(void) {
         const void *lo = range ? range(&len) : NULL;
         if (lo) aot_dsc_lo = (u64)lo, aot_dsc_hi = (u64)lo + len;
     }
+    aot_sigtramp = (u64)dlsym(RTLD_DEFAULT, "_sigtramp");
     aot_cons_fd = aot_cons_open();
     aot_altstack_on();
     aot_prev_hook = pthread_introspection_hook_install(aot_thread_hook);
@@ -662,6 +691,17 @@ cpu_t *aot_cpu(void) {
     return c;
 }
 
+/* aot_cpu on the way into lifted code, which every callback from x86 code takes: the thread's cpu_t straight from its
+ * TSD slot (what pthread_getspecific reads, %gs:key*8 on x86_64) once the key exists, without pthread_once's call */
+static inline cpu_t *aot_cpu_fast(void) {
+    if (__builtin_expect(__atomic_load_n(&aot_key_ready, __ATOMIC_ACQUIRE), 1)) {
+        cpu_t *c;
+        __asm__("movq %%gs:(,%1,8), %0" : "=r"(c) : "r"((u64)aot_key));
+        if (__builtin_expect(c != NULL, 1)) return c;
+    }
+    return aot_cpu();
+}
+
 /* Stack argument words carried across a call between two translated images, which goes through the
  * x86_64 convention: arm regs -> x86 regs and stack (xstack_words) -> arm regs and stack (aot_enter_c).
  * Neither side knows how many words the callee takes, so both copy a generous window. Words past
@@ -677,9 +717,22 @@ static u64 readable_words(u64 p, u64 lo, u64 hi) {
     return n < XSTACK_MIN ? XSTACK_MIN : n > XSTACK_MAX ? XSTACK_MAX : n;
 }
 
-/* x86 -> arm. Called from aot_enter with the caller's registers in f. */
-void aot_enter_c(eframe *f) {
-    cpu_t *c = aot_cpu();
+/* pthread_get_stackaddr_np / pthread_get_stacksize_np asked by translated code about its own thread: the stack that
+ * code runs on is this thread's arm stack (aot_cpu), not the pthread stack. Go's cgo runtime checks that its g0 stack
+ * lies inside these bounds (irbis-zen: "runtime/cgo: bad stack bounds"), and Rust derives its guard page from them.
+ * The arm stack's lowest page is its guard, which pthread does not count either. Another thread is answered by
+ * pthread: its arm stack, if it has one, belongs to code this call does not run on. how: 0 stackaddr (the top),
+ * 1 stacksize. */
+void aot_pthread_stack(cpu_t *c, u64 target, u32 how) {
+    if (!aot_is_entry(target) && c->x[0] == (u64)pthread_self()) {
+        c->x[0] = how ? c->stack_hi - c->stack_lo - 4096 : c->stack_hi;
+        return;
+    }
+    aot_call_generic(c, target);
+}
+
+/* x86 -> arm, with the caller's registers in f. */
+static void enter_arm(cpu_t *c, eframe *f) {
     u64 save[12];
     for (int i = 0; i < 12; i++)
         save[i] = c->x[19 + i];
@@ -698,11 +751,13 @@ void aot_enter_c(eframe *f) {
     c->x[22] = f->r14;
     for (int i = 0; i < 8; i++)
         c->v[i] = f->xmm[i];
+    u64 glo = 0, ghi = 0, go = aot_is_go();
+    if (go && aot_go_enter(c, &glo, &ghi)) goto done; /* a fault handled by the runtime */
     u64 top = (u64)pthread_get_stackaddr_np(pthread_self());
     u64 nw = readable_words((u64)&f->rsp[3], top - pthread_get_stacksize_np(pthread_self()), top);
-    u64 sp = (save_sp - 128) & ~15ull;
+    u64 sp = (c->sp - 128) & ~15ull;
     sp = (sp - nw * 8) & ~15ull;
-    if (sp < c->stack_lo + 65536) {
+    if (sp < c->stack_lo + (glo ? 1024 : 65536)) {
         aot_err("m27aot: arm stack overflow in %s\n", aot_name);
         aot_die();
     }
@@ -713,8 +768,14 @@ void aot_enter_c(eframe *f) {
     erec er = {c->erec, (u64)f->rsp - 8, save, save_v, save_sp};
     c->erec = &er;
     f->fn(c, (u32)f->entry);
+    if (go) aot_go_leave(c);
     c->erec = er.prev;
     c->depth--;
+    if (glo) {
+        c->stack_lo = glo;
+        c->stack_hi = ghi;
+    }
+done:
     /* an exception that no lifted frame took goes on in the x86 caller: aot_enter resumes it */
     f->exc = CEXC(c);
     CEXC(c) = 0;
@@ -727,11 +788,162 @@ void aot_enter_c(eframe *f) {
     f->or14 = c->x[22];
     for (int i = 0; i < 4; i++)
         f->oxmm[i] = c->v[i];
-    for (int i = 0; i < 12; i++)
-        c->x[19 + i] = save[i];
-    for (int i = 0; i < 8; i++)
-        c->v[8 + i].d[0] = save_v[i];
+    /* The arm callee keeps x19, x23..x29 and d8..d15 itself (AAPCS64, Swift's conventions too) when it returns normally.
+     * x20..x22 are Swift's self, error and async-context registers, which a callee may change, and an exception that
+     * unwound to here left the callee's registers as they were: those are put back, as is lr (scratch for the callee). */
+    c->x[20] = save[1];
+    c->x[21] = save[2];
+    c->x[22] = save[3];
+    c->x[30] = save[11];
+    if (__builtin_expect(f->exc != 0, 0)) {
+        for (int i = 0; i < 12; i++)
+            c->x[19 + i] = save[i];
+        for (int i = 0; i < 8; i++)
+            c->v[8 + i].d[0] = save_v[i];
+    }
     c->sp = save_sp;
+    /* An async function's caller re-reserves what the callee popped with `sub rsp, 8` (48 83 ec 08) right after the call.
+     * An entry whose arm code returns with `ret` (bit 32 of the entry word, set by m27aot) is no async function and
+     * always returns plainly: an ordinary call can be followed by the same bytes (padding before the next call's stack
+     * arguments; SwiftUI's confirmationDialog calls its message closure so). */
+    f->pop = 0;
+    if (aot_async_ret(f->entry, f->rsp)) {
+        u64 slot = (u64)f->rsp;
+        f->pop = aot_async_pop(aot_sites, f->rsp[0], M64(slot - 8), slot, (f->entry >> 40 & 0xff) * 8);
+        if (__builtin_expect(!f->pop, 0)) {
+            aot_err("m27aot[%s]: async return to 0x%llx: cannot tell how many bytes to pop (frame %llu, at least %llu)\n",
+                    aot_name, (unsigned long long)f->rsp[0], (unsigned long long)(M64(slot - 8) - slot - 8),
+                    (unsigned long long)(f->entry >> 40 & 0xff) * 8);
+            aot_die();
+        }
+    }
+}
+
+/* A signal handler of arm code. The signal may have interrupted lifted code anywhere, with live values in every register
+ * of the cpu_t, not just those a call preserves: the handler's signal number landed in an x0 that was about to be
+ * passed on (sshd-session: explicit_bzero(20 = SIGCHLD, ..) as the command of a session ended). So all of it is put
+ * back, like the kernel does with the real registers. The exclusive monitor is cleared, as a return from an exception
+ * does on arm64. Compiled code may also have written to a frame before it stored the new sp: stay clear of that. */
+#define SIGNAL_GAP 16384
+static __attribute__((noinline)) void enter_signal(cpu_t *c, eframe *f) {
+    u8 regs[offsetof(cpu_t, stack_lo)];
+    u64 nzcv = c->nzcv, exc = CEXC(c), jmp = CJMP(c);
+    memcpy(regs, c, sizeof regs);
+    CEXC(c) = 0;
+    if (c->sp > c->stack_lo + 65536 + 2 * SIGNAL_GAP) c->sp -= SIGNAL_GAP;
+    enter_arm(c, f);
+    memcpy(c, regs, sizeof regs);
+    c->nzcv = nzcv;
+    c->excl_addr = ~0ull;
+    CEXC(c) = exc;
+    CJMP(c) = jmp;
+}
+
+/* Called from aot_enter. */
+void aot_enter_c(eframe *f) {
+    cpu_t *c = aot_cpu_fast();
+    if (__builtin_expect(f->rsp[0] - aot_sigtramp < 128, 0)) enter_signal(c, f);
+    else enter_arm(c, f);
+}
+
+/* ---- setjmp / longjmp for lifted code ----
+ * aot_setjmp (aot_x86.s) captures the lifted function that called setjmp: its callee-saved registers, rsp, the
+ * return address, and here a copy of its x86 frame, whose spill slots hold what that function keeps across the call
+ * (the compiler that made it did not know the call returns twice). The arm side goes into the arm jmp_buf, 192
+ * bytes, 24 words, which is exactly what it needs: the magic, the signal mask, x19..x29, sp, d8..d15, and the
+ * exception-entry chain and depth, which a longjmp out of a callback (through an x86 qsort, a signal handler)
+ * must take back. The x86 part is in a per-thread table keyed by the jmp_buf's address. longjmp puts both back
+ * and returns from the setjmp call again. A jmp_buf filled by another image's setjmp is not found: fatal. */
+#define SJ_MAGIC 0x31706d6a73373233ull
+enum { SJ_MASK, SJ_PLAIN, SJ_SIG }; /* setjmp/longjmp, _setjmp/_longjmp, sigsetjmp/siglongjmp */
+void aot_sjmp_resume(const u64 *regs) __attribute__((noreturn));
+
+static sjrec *sj_find(sjtab *t, u64 env) {
+    for (u32 i = t->n; i-- > 0;)
+        if (t->r[i].env == env) return &t->r[i];
+    return NULL;
+}
+
+void aot_setjmp_c(cpu_t *c, u32 how, const u64 *regs) {
+    u64 *jb = (u64 *)c->x[0], rsp = regs[6], rbp = regs[1];
+    sjtab *t = c->sjtab;
+    if (!t && !(t = c->sjtab = calloc(1, sizeof *t))) aot_die();
+    sjrec *r = sj_find(t, (u64)jb);
+    if (!r) {
+        /* a record whose frame was deeper on this stack than this one belongs to a function that has returned */
+        u64 top = (u64)pthread_get_stackaddr_np(pthread_self()), bot = top - pthread_get_stacksize_np(pthread_self());
+        u32 k = 0;
+        for (u32 i = 0; i < t->n; i++) {
+            u64 s = t->r[i].regs[6];
+            if (s < rsp && s >= bot && s < top) free(t->r[i].frame);
+            else t->r[k++] = t->r[i];
+        }
+        t->n = k;
+        if (t->n == t->cap) {
+            u32 cap = t->cap ? t->cap * 2 : 16;
+            sjrec *nr = realloc(t->r, cap * sizeof *nr);
+            if (!nr) aot_die();
+            t->r = nr;
+            t->cap = cap;
+        }
+        r = &t->r[t->n++];
+        *r = (sjrec){.env = (u64)jb};
+    }
+    memcpy(r->regs, regs, sizeof r->regs);
+    /* the lifted frame is [rsp, rbp): it keeps a frame pointer */
+    u64 fs = rbp > rsp && rbp - rsp <= (1u << 20) ? rbp - rsp : 0;
+    if (fs > r->fcap) {
+        u8 *f = realloc(r->frame, fs);
+        if (!f) aot_die();
+        r->frame = f;
+        r->fcap = fs;
+    }
+    memcpy(r->frame, (void *)rsp, fs);
+    r->fsize = fs;
+
+    u64 fl = 0;
+    if (how == SJ_MASK || (how == SJ_SIG && (int)c->x[1])) {
+        sigset_t m;
+        pthread_sigmask(SIG_BLOCK, NULL, &m);
+        fl = 1 | (u64)m << 32;
+    }
+    jb[0] = SJ_MAGIC;
+    jb[1] = fl;
+    for (int i = 0; i < 11; i++) jb[2 + i] = c->x[19 + i];
+    jb[13] = c->sp;
+    for (int i = 0; i < 8; i++) jb[14 + i] = c->v[8 + i].d[0];
+    jb[22] = (u64)c->erec;
+    jb[23] = c->depth;
+    c->x[0] = 0;
+}
+
+void aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));
+void aot_longjmp(cpu_t *c, u32 how) {
+    u64 *jb = (u64 *)c->x[0];
+    u32 val = (u32)c->x[1];
+    sjrec *r = c->sjtab ? sj_find(c->sjtab, (u64)jb) : NULL;
+    u64 here = (u64)__builtin_frame_address(0);
+    if (!r || jb[0] != SJ_MAGIC || r->regs[6] <= here + 16) {
+        aot_err("m27aot[%s]: longjmp to %p, which no setjmp of this image filled (or its function returned)\n", aot_name,
+                (void *)jb);
+        aot_die();
+    }
+    for (int i = 0; i < 11; i++) c->x[19 + i] = jb[2 + i];
+    c->sp = jb[13];
+    for (int i = 0; i < 8; i++) {
+        c->v[8 + i].d[0] = jb[14 + i];
+        c->v[8 + i].d[1] = 0;
+    }
+    c->erec = (erec *)jb[22];
+    c->depth = jb[23];
+    if (how != SJ_PLAIN && (jb[1] & 1)) {
+        sigset_t m = (sigset_t)(jb[1] >> 32);
+        pthread_sigmask(SIG_SETMASK, &m, NULL);
+    }
+    c->x[0] = val ? val : 1;
+    CEXC(c) = 0;
+    memcpy((void *)r->regs[6], r->frame, r->fsize);
+    aot_sjmp_resume(r->regs);
 }
 
 /* arm -> x86 with no signature knowledge: integer/pointer args in x0..x7 and the arm
@@ -888,9 +1100,17 @@ void aot_chkstk(cpu_t *c) {
 static const aot_fent *aot_lookup(u64 off);
 static void xcall_words(cpu_t *c, u64 target, u64 *st, u64 n);
 
-/* Native x86_64 callees get the 16 words they always did; another translated image gets the window. */
+_Static_assert(offsetof(cpu_t, xwords) == 816 && offsetof(cpu_t, nzcv) == 848, "the OFF_ constants of clif.rs");
+
+/* Native x86_64 callees get XSTACK_MIN words, or as many as the call site was seen to store (callsites.rs, wide_calls:
+ * DateComponents.init takes 22); another translated image gets the window. */
 static u64 xstack_words(cpu_t *c, u64 target) {
-    return target && aot_is_entry(target) ? readable_words(c->sp, c->stack_lo, c->stack_hi) : XSTACK_MIN;
+    u64 w = c->xwords;
+    if (__builtin_expect(w != 0, 0)) c->xwords = 0;
+    if (target && aot_is_entry(target)) return readable_words(c->sp, c->stack_lo, c->stack_hi);
+    if (__builtin_expect(w <= XSTACK_MIN, 1)) return XSTACK_MIN;
+    u64 n = readable_words(c->sp, c->stack_lo, c->stack_hi);
+    return w < n ? w : n;
 }
 
 /* aot_call_generic with the call trace on: the same call, logged before and after (kept out of the normal path) */
@@ -1057,6 +1277,67 @@ int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry) {
     return 1;
 }
 
+/* Callbacks that return a struct in memory. SpotlightIndex calls the path filter that mds hands SIPathFilterCreate for a
+ * 32-byte result (seen filled with {flags, 0x1d, 1, 0}): x86 callers pass the result's address as a hidden first
+ * argument (rdi) and take it back in rax, arm64 callers pass it in x8 and the real arguments from x0. Entered
+ * the generic way (rdi -> x0), the filter took the caller's result buffer for its _MDSPathFilter object and mds died in
+ * objc_msgSend (addr 0x18) on every user query (Finder Recents, Finder and Spotlight searches). aot_sret_callbacks
+ * gives the x86 function a native adapter instead of every argument that is a function of this image: rdi goes to
+ * x8, rsi.. to x0.., and rax returns the result address. */
+#define SRET_CB_SLOTS 16
+static struct { u64 addr; void (*fn)(cpu_t *, u32); u32 entry; } sret_cb[SRET_CB_SLOTS];
+static int sret_cb_n;
+static pthread_mutex_t sret_cb_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *sret_cb_call(int k, void *ret, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 a7, u64 a8) {
+    /* aot_enter_c's frame: x0..x5 from gpr, x6 x7 from rsp[1..2], the arm stack's arguments from rsp[3..], x8 from rax */
+    u64 stk[3 + 16] = {0}; /* stk[0], the return address, stays 0: nothing for aot_async_ret to pop */
+    stk[1] = a7;
+    stk[2] = a8;
+    eframe f;
+    memset(&f, 0, sizeof f);
+    f.gpr[0] = a1, f.gpr[1] = a2, f.gpr[2] = a3, f.gpr[3] = a4, f.gpr[4] = a5, f.gpr[5] = a6;
+    f.rax = (u64)ret;
+    f.fn = sret_cb[k].fn;
+    f.entry = sret_cb[k].entry;
+    f.rsp = stk;
+    aot_enter_c(&f);
+    if (f.exc) {
+        aot_err("m27aot: an exception left a struct-returning callback of %s\n", aot_name);
+        aot_die();
+    }
+    return ret;
+}
+#define SRET_CB(k) \
+    static void *sret_cb##k(void *r, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 a7, u64 a8) { \
+        return sret_cb_call(k, r, a1, a2, a3, a4, a5, a6, a7, a8); \
+    }
+SRET_CB(0) SRET_CB(1) SRET_CB(2) SRET_CB(3) SRET_CB(4) SRET_CB(5) SRET_CB(6) SRET_CB(7)
+SRET_CB(8) SRET_CB(9) SRET_CB(10) SRET_CB(11) SRET_CB(12) SRET_CB(13) SRET_CB(14) SRET_CB(15)
+static void *const sret_cb_fns[SRET_CB_SLOTS] = {
+    (void *)sret_cb0, (void *)sret_cb1, (void *)sret_cb2, (void *)sret_cb3, (void *)sret_cb4, (void *)sret_cb5,
+    (void *)sret_cb6, (void *)sret_cb7, (void *)sret_cb8, (void *)sret_cb9, (void *)sret_cb10, (void *)sret_cb11,
+    (void *)sret_cb12, (void *)sret_cb13, (void *)sret_cb14, (void *)sret_cb15};
+
+/* Before a call to an import that registers such callbacks (bridge.rs SRET_CALLBACKS): x0..x7 that are functions of this
+ * image become their adapters. One adapter per function, kept for the process (the callback outlives the call). */
+void aot_sret_callbacks(cpu_t *c) {
+    for (int i = 0; i < 8; i++) {
+        void (*fn)(cpu_t *, u32);
+        u32 entry;
+        if (!c->x[i] || !aot_find_fn(c->x[i], &fn, &entry)) continue;
+        int k;
+        pthread_mutex_lock(&sret_cb_mu);
+        for (k = 0; k < sret_cb_n && sret_cb[k].addr != c->x[i]; k++) {}
+        if (k == sret_cb_n && k < SRET_CB_SLOTS) {
+            sret_cb[k].addr = c->x[i], sret_cb[k].fn = fn, sret_cb[k].entry = entry;
+            sret_cb_n++;
+        }
+        pthread_mutex_unlock(&sret_cb_mu);
+        if (k < SRET_CB_SLOTS) c->x[i] = (u64)sret_cb_fns[k];
+        else aot_err("m27aot: %s: more than %d struct-returning callbacks; x%d left as it is\n", aot_name, SRET_CB_SLOTS, i);
+    }
+}
+
 /* Typed C signatures for calls through function pointers (dlsym results): the bridge file emits
  * aot_icsig_names (sorted, strcmp order) with a parallel csig_cache array for every C function whose
  * signature is known (see bridge.rs csig()). A callee is found by the symbol dladdr names at exactly
@@ -1108,12 +1389,60 @@ static csig_cache *icsig_for(u64 target, int *swift) {
     return k ? &aot_icsig_cc[k - 1] : NULL;
 }
 
+/* {offset from the image base, end} of this image's thread-local variable descriptors (__thread_vars) */
+extern const u64 aot_tlv_sect[2] __attribute__((visibility("hidden")));
+
+/* A call to a thread-local variable's getter: x0 is one of this image's descriptors and the target is the thunk dyld
+ * put in it (x86 tlv_get_addr). Darwin's convention for it keeps every register but x0, and callers rely on that:
+ * LLVM's machine outliner turns `ldr x9, [x0]; blr x9` into `bl fragment` with the fragment `ldr x9, [x0]; br x9`,
+ * which the lifter cannot tell from any other call through a pointer, and the caller reads x1 after it (KeyEcho).
+ * The generic x86 call would write rdx, rcx, r8 and r12 back into x1, x2, x3 and x21. Checked here, at run time, so
+ * every shape gets it: whichever register the outliner picks, a fragment shared by many callers, a tail call or a
+ * call. The inline `ldr x8, [desc]; blr x8` bound to __tlv_bootstrap goes to aot_tlv through its bridge. */
+static inline int tlv_call(cpu_t *c, u64 target) {
+    u64 d = c->x[0] - IMG(0);
+    return d >= aot_tlv_sect[0] && d < aot_tlv_sect[1] && target == *(const u64 *)c->x[0];
+}
+
+/* A message send through a pointer to objc_msgSend, objc_msgSendSuper2 or objc_msgSendSuper (the Rust `objc` crate's
+ * objc_exception::try calls the function it was handed: `ldr x8, [x8]; ...; blr x8`). Taken as a plain C call, a method
+ * returning a struct in memory on x86_64 (an NSRect) got self in rdi where x86 objc_msgSend_stret wants the result
+ * pointer (GitLight: SIGSEGV at 0 in NSViewGetVisibleRect). aot_msgsend types it by the method as a direct call is. */
+void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup);
+static int msgsend_call(cpu_t *c, u64 target) {
+    static struct { const char *name, *stret; int sup; u64 fn, st; } s[] = {
+        { "objc_msgSend", "objc_msgSend_stret", 0, 0, 0 },
+        { "objc_msgSendSuper2", "objc_msgSendSuper2_stret", 1, 0, 0 },
+        { "objc_msgSendSuper", "objc_msgSendSuper_stret", 2, 0, 0 },
+    };
+    static int ready;
+    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
+        /* racing threads find the same addresses */
+        for (unsigned i = 0; i < sizeof s / sizeof s[0]; i++) {
+            s[i].fn = (u64)dlsym(RTLD_DEFAULT, s[i].name);
+            s[i].st = (u64)dlsym(RTLD_DEFAULT, s[i].stret);
+        }
+        __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
+    }
+    for (unsigned i = 0; i < sizeof s / sizeof s[0]; i++)
+        if (target == s[i].fn && target) {
+            aot_msgsend(c, target, s[i].st, s[i].sup);
+            return 1;
+        }
+    return 0;
+}
+
 void aot_icall(cpu_t *c, u64 target) {
     u64 off = target - IMG(0);
     if (off >= aot_code_lo && off < aot_code_hi) {
         const aot_fent *e = aot_lookup(off);
         if (e) {
             e->fn(c, (u32)e->entry);
+            return;
+        }
+        if (aot_is_go()) { /* a saved return site (gobuf.pc): resumed by a frame above, or dispatched by the entry */
+            CJMP(c) = target;
+            CEXC(c) = AOT_JUMP;
             return;
         }
         aot_err("m27aot[%s]: indirect branch to 0x%llx (arm 0x%llx) is not a known function start\n", aot_name,
@@ -1124,12 +1453,17 @@ void aot_icall(cpu_t *c, u64 target) {
         aot_err("m27aot[%s]: call through NULL, lr=arm+0x%llx\n", aot_name, (unsigned long long)(c->x[30] - IMG(0)));
         aot_die();
     }
+    if (tlv_call(c, target)) {
+        aot_tlv(c);
+        return;
+    }
     void (*fn)(cpu_t *, u32);
     u32 entry;
     if (aot_stub_fn(target, &fn, &entry)) { /* a function of this image that has no room for a jump */
         fn(c, entry);
         return;
     }
+    if (msgsend_call(c, target)) return;
     if (aot_regarg_call(c, target)) return;
     int sw;
     csig_cache *cc = icsig_for(target, &sw);
@@ -1141,16 +1475,18 @@ void aot_icall(cpu_t *c, u64 target) {
 }
 
 /* aot_icall for a call site that set x8 to a stack buffer just before (see Lifter::sret_indirect).
- * Arm callees of this image read x8 themselves. An x86 C/C++ callee returning a struct in memory
+ * Arm callees, of this image or of another translated one (KeePassXC: QtGui calling a QtWidgets virtual that returns a
+ * QStringList), read x8 themselves. An x86 C/C++ callee returning a struct in memory
  * takes the buffer as a hidden first argument instead, so shift x0..x6 up and put x8 in x0. Swift
  * callees keep the indirect result in rax (x8 -> rax in the bridge), so they are left alone. A callee
  * with a known C signature is marshalled by it instead (aot_call_csig does its own x8 handling). */
 void aot_icall_sret(cpu_t *c, u64 target) {
     u64 off = target - IMG(0);
-    if ((off >= aot_code_lo && off < aot_code_hi) || target == 0) {
+    if ((off >= aot_code_lo && off < aot_code_hi) || target == 0 || tlv_call(c, target)) {
         aot_icall(c, target);
         return;
     }
+    if (msgsend_call(c, target)) return;
     void (*fn)(cpu_t *, u32);
     u32 entry;
     if (aot_stub_fn(target, &fn, &entry)) { /* a function of this image that has no room for a jump */
@@ -1164,7 +1500,8 @@ void aot_icall_sret(cpu_t *c, u64 target) {
         aot_call_csig(c, target, cc);
         return;
     }
-    if (!sw) {
+    /* a function of another translated image is arm code too: it reads x8 itself, through aot_enter (rax) */
+    if (!sw && !aot_is_entry(target)) {
         for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1];
         c->x[0] = c->x[8];
     }
@@ -1184,6 +1521,174 @@ void aot_unsup(cpu_t *c, u64 pc, u32 word, const char *what) {
     aot_err("m27aot[%s]: unsupported instruction %08x (%s) at arm 0x%llx\n", aot_name, word, what, (unsigned long long)pc);
     aot_dump(c);
     aot_die();
+}
+
+/* ---------- Go programs (aot.h: AOT_JUMP, CJMP, AOT_RESUME) ---------- */
+
+/* An image with Go's build info section (as Program::go decides it when translating). */
+int aot_is_go(void) {
+    static int go = -1;
+    int g = __atomic_load_n(&go, __ATOMIC_RELAXED);
+    if (g >= 0) return g;
+    g = 0;
+    const u8 *h = (const u8 *)IMG(0), *lc = h + 32;
+    u32 ncmds = *(const u32 *)(h + 16);
+    for (u32 i = 0; i < ncmds; i++) {
+        u32 cmd = *(const u32 *)lc, size = *(const u32 *)(lc + 4);
+        if (cmd == 0x19) { /* LC_SEGMENT_64: sections of 80 bytes after 72 */
+            u32 nsects = *(const u32 *)(lc + 64);
+            for (u32 k = 0; k < nsects; k++)
+                if (!strncmp((const char *)lc + 72 + 80 * k, "__go_buildinfo", 16)) g = 1;
+        }
+        lc += size;
+    }
+    __atomic_store_n(&go, g, __ATOMIC_RELAXED);
+    return g;
+}
+
+void aot_bad_resume(cpu_t *c) {
+    aot_err("m27aot[%s]: branch to arm 0x%llx: not a function start or the return site of a call\n", aot_name,
+            (unsigned long long)(CJMP(c) - IMG(0)));
+    aot_die();
+}
+
+/* Run what a pending jump or a `ret` to a pc with no native frame left asks for: the function at the pc, or its unit
+ * entered at AOT_RESUME (which continues at the return site in CJMP). */
+static void go_dispatch(cpu_t *c, u64 t) {
+    u64 off = t - IMG(0);
+    if (off < aot_code_lo || off >= aot_code_hi) { /* outside the image: an import, an x86 address */
+        aot_icall(c, t);
+        return;
+    }
+    u64 lo = 0, hi = aot_nftab; /* the last function start at or before the pc: its unit holds the pc */
+    while (lo < hi) {
+        u64 mid = (lo + hi) / 2;
+        if (aot_ftab[mid].off <= off) lo = mid + 1;
+        else hi = mid;
+    }
+    if (!lo) {
+        CJMP(c) = t;
+        aot_bad_resume(c);
+    }
+    const aot_fent *e = &aot_ftab[lo - 1];
+    if (e->off == off) {
+        e->fn(c, (u32)e->entry);
+        return;
+    }
+    CJMP(c) = t;
+    e->fn(c, AOT_RESUME);
+}
+
+/* What an x86 -> arm entry does after its function returned, in a Go program: the pending jumps that no frame took,
+ * and `ret`s to pcs whose frames are gone (x30 is not the 0 the entry set), until one returns to the entry. */
+static void go_trampoline(cpu_t *c) {
+    for (;;) {
+        u64 t;
+        if (CEXC(c) == AOT_JUMP) {
+            t = CJMP(c);
+            CEXC(c) = 0;
+        } else if (!CEXC(c) && c->x[30]) {
+            t = c->x[30];
+        } else {
+            return;
+        }
+        go_dispatch(c, t);
+    }
+}
+
+extern char ***_NSGetArgv(void);
+extern int *_NSGetArgc(void);
+extern char ***_NSGetEnviron(void);
+
+/* GODEBUG=asyncpreemptoff=1 unless the user set asyncpreemptoff. Go's SIGURG handler (translated) reads the x86
+ * signal context as an arm one: it cannot redirect a goroutine to asyncPreempt, so Go falls back to cooperative
+ * preemption, and turning it off says so up front. Go reads its environment after argv (argv[argc + 1]...), and the
+ * executable path from the apple strings after that, so main gets a copy of the block with GODEBUG set. */
+static void go_env(cpu_t *c) {
+    static int done;
+    if (__atomic_exchange_n(&done, 1, __ATOMIC_RELAXED)) return;
+    char **argv = (char **)c->x[1];
+    int argc = (int)c->x[0];
+    if (!argv || argv != *_NSGetArgv() || argc != *_NSGetArgc()) {
+        done = 0; /* not main: a constructor or a thread came first */
+        return;
+    }
+    char **envp = argv + argc + 1, **apple = envp;
+    while (*apple) apple++;
+    apple++;
+    int nenv = (int)(apple - 1 - envp), napple = 0;
+    while (apple[napple]) napple++;
+    int gd = -1;
+    for (int i = 0; i < nenv; i++)
+        if (!strncmp(envp[i], "GODEBUG=", 8)) gd = i;
+    if (gd >= 0 && strstr(envp[gd], "asyncpreemptoff=")) return; /* the user's choice */
+    char **nb = malloc(sizeof(char *) * (argc + 1 + nenv + 2 + napple + 1));
+    if (!nb) return;
+    memcpy(nb, argv, sizeof(char *) * (argc + 1));
+    char **ne = nb + argc + 1;
+    memcpy(ne, envp, sizeof(char *) * nenv);
+    const char *add = "asyncpreemptoff=1";
+    if (gd >= 0) {
+        size_t n = strlen(envp[gd]);
+        char *v = malloc(n + 2 + strlen(add));
+        if (!v) return;
+        memcpy(v, envp[gd], n);
+        v[n] = envp[gd][n - 1] == '=' ? 0 : ',';
+        v[n + 1] = 0;
+        strcat(v, add);
+        ne[gd] = v;
+        ne[nenv] = NULL;
+    } else {
+        ne[nenv] = (char *)"GODEBUG=asyncpreemptoff=1";
+        ne[++nenv] = NULL;
+    }
+    memcpy(ne + nenv + 1, apple, sizeof(char *) * (napple + 1));
+    c->x[1] = (u64)nb;
+    c->x[2] = (u64)ne;
+}
+
+#ifndef SS_ONSTACK
+#define SS_ONSTACK 0x0001
+#endif
+/* Before a Go program's x86 -> arm entry: a signal delivered on the thread's signal stack (Go's gsignal stack, set
+ * with sigaltstack and SA_ONSTACK) runs its arm handler there too. Go's sigtrampgo checks that its sp is on that
+ * stack and throws "non-Go code set up signal handler without SA_ONSTACK flag" otherwise. The arm frames take the lower
+ * half of it (x86 frames grow down from where the kernel put them, near the top), and the stack bounds follow for the
+ * time of the call. *lo, *hi: the bounds to restore after (0 when unchanged). Also GODEBUG for main.
+ * A fault of translated code (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP not sent by kill) is not given to Go's handler:
+ * it would read the x86 signal context as an arm one, find no pc of its own and hang in a traceback of garbage (Zen:
+ * "SIGSEGV ... PC=0x0", then 99% CPU). The runtime's crash report names the arm caller and the process ends; a Go
+ * panic for a nil dereference cannot be made from a translated context anyway. Returns 1 when the entry is done. */
+int aot_go_enter(cpu_t *c, u64 *lo, u64 *hi) {
+    *lo = *hi = 0;
+    go_env(c);
+    stack_t ss;
+    u64 here = (u64)__builtin_frame_address(0);
+    if (sigaltstack(NULL, &ss) || !(ss.ss_flags & SS_ONSTACK)) return 0;
+    u64 b = (u64)ss.ss_sp, e = b + ss.ss_size;
+    if (here < b || here >= e) return 0; /* not a signal handler's entry */
+    int sig = (int)c->x[0];
+    siginfo_t *si = (siginfo_t *)c->x[1];
+    if ((sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == 8 /* SIGFPE */ || sig == SIGTRAP) && si && c->x[2] &&
+        si->si_code != 0x10001 /* SI_USER */) {
+        if (sig == SIGILL) aot_sigill(sig, si, (void *)c->x[2]); /* an entry without room goes on; else a crash */
+        else {
+            signal(sig, SIG_DFL);
+            aot_crash(sig, si, (void *)c->x[2]);
+        }
+        return 1;
+    }
+    if (c->sp >= b && c->sp < e) return 0; /* the arm frames already are on it */
+    *lo = c->stack_lo;
+    *hi = c->stack_hi;
+    c->stack_lo = b;
+    c->stack_hi = b + ss.ss_size / 2;
+    c->sp = (c->stack_hi - 64) & ~15ull;
+    return 0;
+}
+
+void aot_go_leave(cpu_t *c) {
+    go_trampoline(c);
 }
 
 void aot_bad_branch(cpu_t *c, u64 pc, u64 target) {
@@ -1206,10 +1711,12 @@ void aot_brk(cpu_t *c, u64 pc, u32 imm) {
 }
 
 /* arm64 Darwin svc #0x80: x16 = number (negative = mach trap), carry set on error. */
+int aot_jit_svc(cpu_t *c, i64 n, u64 *carry);
 u32 aot_svc(cpu_t *c) {
     i64 n = (i64)c->x[16];
     u64 nr = n < 0 ? (0x1000000ull | (u64)(-n)) : (0x2000000ull | (u64)n);
     u64 carry = 0;
+    if (aot_jit_svc(c, n, &carry)) return (u32)carry;
     u64 r = aot_svc_raw(nr, &c->x[0], &carry);
     c->x[0] = r;
     return (u32)carry;
@@ -1270,6 +1777,12 @@ u64 aot_pacga(u64 a, u64 b) {
  * copy up to and including the first zero word (never past the arm stack, at most VAINT_MAXW words). */
 #define VAINT_MAXW 1024
 void aot_call_vaint(cpu_t *c, u64 target, u32 nfixed) {
+    /* a callee that was translated too (a library the app brings, translated beside it) is arm code: it reads the
+     * variadic part from the arm stack, where the caller left it */
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
     u64 sp = c->sp;
     for (u32 i = nfixed; i < 8; i++)
         c->x[i] = M64(sp + 8 * (i - nfixed));

@@ -57,11 +57,15 @@ pub struct In<'a> {
     pub code_hi: u64,
     pub name: &'a str,
     pub eh_sect: [u64; 4],
+    /// the thread-local variable descriptors: {offset from the image base, end}
+    pub tlv_sect: [u64; 2],
     pub variadic_sel: Vec<(&'static str, u8, u8, u8)>,
     /// imports the bridges reach: (index, x86 symbol name with its underscore)
     pub targets: Vec<(usize, String)>,
     /// generic bridges: an asm stub each
     pub generic: Vec<(usize, String)>,
+    /// setjmp bridges: (index, which: bridge::Kind::SetJmp)
+    pub setjmp: Vec<(usize, u8)>,
     /// stret partners of msgSend bridges: (index, symbol)
     pub stret: Vec<(usize, String)>,
     /// fatal bridges: (index, name as given to aot_fatal_call)
@@ -248,6 +252,17 @@ pub fn emit(g: &In) -> Result<Vec<u8>, String> {
         t.extend_from_slice(&[0; 4]);
     }
 
+    // setjmp bridges: mov esi, which; jmp _aot_setjmp (it saves the state of the lifted code that called the bridge)
+    for &(i, how) in &g.setjmp {
+        align(&mut t, 16, 0x90);
+        tsyms.push((format!("_B_{i}"), t.len() as u64));
+        t.push(0xbe);
+        t.extend_from_slice(&(how as u32).to_le_bytes());
+        t.push(0xe9);
+        trel.push((t.len() as u64, "_aot_setjmp".into(), R_BRANCH));
+        t.extend_from_slice(&[0; 4]);
+    }
+
     // ---- __TEXT,__const: the entries without room (image offset, stub - aot_stubs_lo), aot_name
     let mut c: Vec<u8> = vec![];
     let mut csyms: Vec<(String, u64)> = vec![];
@@ -276,6 +291,7 @@ pub fn emit(g: &In) -> Result<Vec<u8>, String> {
     put_u64(&mut c, &mut csyms, "_aot_code_lo", &[g.code_lo]);
     put_u64(&mut c, &mut csyms, "_aot_code_hi", &[g.code_hi]);
     put_u64(&mut c, &mut csyms, "_aot_eh_sect", &g.eh_sect);
+    put_u64(&mut c, &mut csyms, "_aot_tlv_sect", &g.tlv_sect);
     put_u64(&mut c, &mut csyms, "_aot_nvariadic_sel", &[g.variadic_sel.len() as u64]);
     csyms.push(("_aot_name".into(), c.len() as u64));
     c.extend_from_slice(g.name.as_bytes());
