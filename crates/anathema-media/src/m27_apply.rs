@@ -735,6 +735,9 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
     t.say("== CMFSyncAgent off: Control Center waits for it");
     t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
+    // it needs Apple's repair frameworks, which no x86 cache has, and called a NULL import at every login
+    t.say("== mobilerepaird off for every account");
+    t.off(&format!("{LA}/com.apple.mobilerepaird.plist"))?;
     // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
     // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
     t.say("== fix273du: no 'disk not readable' alert");
@@ -1299,8 +1302,11 @@ mod tests {
         t.put(&cmf, b"x", 0o644).unwrap();
         let siri = format!("{LA}/com.apple.siriactionsd.plist");
         t.put(&siri, b"x", 0o644).unwrap();
+        let repair = format!("{LA}/com.apple.mobilerepaird.plist");
+        t.put(&repair, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
         assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
+        assert!(!t.exists(&repair) && t.exists(&format!("{repair}.off")));
         let (ff, bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap();
         assert!(!bin);
         for k in ["MenuBarQFA", "LiveActivitiesQFA"] {
