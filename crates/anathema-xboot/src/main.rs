@@ -24,6 +24,7 @@ mod uefi_app {
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
+        write_amfi_validation_category, platform_mark, CSBLOB_GET_PLATFORM_BINARY,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS,
         DEFAULT_ARGS,
     };
@@ -1058,7 +1059,7 @@ mod uefi_app {
     static mut FB_STRIDE: u64 = 0;
     static mut SBX_VA: u64 = 0;
 
-    unsafe fn install_kc(blob: &[u8]) {
+    unsafe fn install_kc(blob: &[u8], valcat_platform_only: bool) {
         let base_va = rd64(blob, 8);
         let total = rd64(blob, 16);
         let blen = rd64(blob, 56) as usize;
@@ -1084,6 +1085,13 @@ mod uefi_app {
             amfi_va,
             Some(&AMFI_SYMS),
         );
+        if valcat_platform_only {
+            write_amfi_validation_category(
+                core::slice::from_raw_parts_mut((amfi_va - KBASE) as *mut u8, 0x1000),
+                amfi_va,
+                CSBLOB_GET_PLATFORM_BINARY,
+            );
+        }
         core::ptr::copy_nonoverlapping(amfi_va.to_le_bytes().as_ptr(), AMFI_GLOBAL_PA as *mut u8, 8);
         com1("anathema-xboot: kext block installed\n");
     }
@@ -2064,6 +2072,21 @@ mod uefi_app {
         let cp2_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp2.bin")).unwrap_or_default();
         let cp3_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp3.bin")).unwrap_or_default();
         let mark_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xmark.bin")).unwrap_or_default();
+        // the AMFI stand-in's validation category: PLATFORM only for trust cache (platform) code while the platform
+        // mark is on; without the mark nothing is platform, so every signature keeps PLATFORM as before. TIGHTENS.
+        let tc_mark = platform_mark(&args, &kext_blob);
+        let valcat_platform_only = tc_mark.on();
+        let valcat_why = if valcat_platform_only {
+            "PLATFORM for platform code only, NONE for every other signature"
+        } else {
+            "PLATFORM for every signature (unchanged)"
+        };
+        println!("amfi validation category: {}: {}", valcat_why, tc_mark.why());
+        com1("anathema-xboot: amfi validation category: ");
+        com1(valcat_why);
+        com1(": ");
+        com1(tc_mark.why());
+        com1("\n");
         let kern = match parse_kernel(&kernel_file) {
             Ok(k) => k,
             Err(e) => return fail(e),
@@ -2907,7 +2930,7 @@ mod uefi_app {
             paint_band(28, 0x0000_ff00); // green: kernel segments copied
             probe(2);
             if have_kext {
-                install_kc(&kext_blob);
+                install_kc(&kext_blob, valcat_platform_only);
             }
             paint_band(40, 0x00ff_ff00); // yellow: kext block installed
             if (want_amd_patch && is_amd) || want_intel_spoof {

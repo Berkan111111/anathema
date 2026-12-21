@@ -1,6 +1,7 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
     prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin, AmfiSyms,
+    write_amfi_validation_category, platform_mark, PlatformMark, CS_VALIDATION_CATEGORY_NONE, CS_VALIDATION_CATEGORY_PLATFORM,
     write_identity_tables_and_gdt, write_runtime_stub,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
@@ -437,4 +438,103 @@ mod entitlements {
         assert_eq!((set(0, blob.as_mut_ptr()), rd32(&blob, 0xe0)), (0, 1));
         assert_eq!(slot(0x1f0), va + 0x800);
     }
+
+    /// the test marks a platform blob with byte 0x20 of its cs_blob, as CS_PLATFORM_BINARY would be
+    extern "sysv64" fn blob_platform(b: *const u8) -> i32 {
+        unsafe { (*b.add(0x20) != 0) as i32 }
+    }
+
+    /// The validation category the stand-in stamps on a blob at `_ubc_cs_blob_add` (slot 0x1a8), which csops
+    /// CS_OPS_VALIDATION_CATEGORY reports: with the platform mark on only platform code gets PLATFORM, ad-hoc code
+    /// gets NONE; with the mark off the loader keeps the old setter and every blob gets PLATFORM.
+    #[test]
+    fn validation_category_is_platform_only_for_platform_code() {
+        extern "C" {
+            fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
+        }
+        let syms = AmfiSyms {
+            kalloc_data: kalloc as *const () as u64,
+            kfree_data: kfree as *const () as u64,
+            ubc_cs_blob_get: cs_blob_get as *const () as u64,
+            os_unserialize_xml: unserialize as *const () as u64,
+            safe_meta_cast: cast as *const () as u64,
+            osdict_metaclass: &METACLASS as *const u8 as u64,
+            osdict_get_object: get_object as *const () as u64,
+            csproc_get_platform_binary: platform as *const () as u64,
+        };
+        let page = unsafe {
+            let m = mmap(std::ptr::null_mut(), 0x1000, 7, 0x22, -1, 0); // rwx, private, anonymous
+            assert!(m as isize != -1);
+            std::slice::from_raw_parts_mut(m as *mut u8, 0x1000)
+        };
+        let va = page.as_ptr() as u64;
+        // stamps one fresh (INVALID) blob, returns (rc, category)
+        let stamp = |page: &[u8], platform: bool| {
+            let set: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1a8)) };
+            let mut blob = [0u8; 0x100];
+            blob[0x20] = platform as u8;
+            let rc = set(0, blob.as_mut_ptr());
+            assert_eq!(blob.iter().enumerate().filter(|&(i, &b)| b != 0 && !(0xe0..0xe4).contains(&i) && i != 0x20).count(), 0);
+            (rc, rd32(&blob, 0xe0))
+        };
+
+        // mark off: what the loader writes is unchanged, PLATFORM for everyone
+        write_amfi_standin(page, va, Some(&syms));
+        assert_eq!(stamp(page, true), (0, 1));
+        assert_eq!(stamp(page, false), (0, 1));
+
+        // mark on: platform code PLATFORM, ad-hoc code NONE
+        write_amfi_validation_category(page, va, blob_platform as *const () as u64);
+        assert_eq!(stamp(page, true), (0, CS_VALIDATION_CATEGORY_PLATFORM));
+        assert_eq!(stamp(page, false), (0, CS_VALIDATION_CATEGORY_NONE));
+        let set: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1a8)) };
+        assert_eq!(set(0, std::ptr::null_mut()), 0);
+        // the entitlement queries after it are untouched, and no other slot moved
+        assert_eq!(rd64(page, 0x1a8), va + 0x810);
+        assert_eq!(&page[0x800..0x803], &[0x31, 0xc0, 0xc3]);
+        let filled: Vec<usize> = (0..256).filter(|&i| rd64(page, i * 8) != va + 0x800).map(|i| i * 8).collect();
+        assert_eq!(filled, [0x1a8, 0x1c8, 0x1d8, 0x1e8]);
+        let held: extern "sysv64" fn(*const Proc, *const c_char) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1c8)) };
+        let (p, _keep) = process(Some(XML));
+        assert_eq!(held(&*p, CString::new("yes").unwrap().as_ptr()), 0);
+    }
+}
+
+/// A kext collection with AnathemaAMFI's default-on marking text and a trust cache slot holding `count` entries.
+fn kc_with_mark(text: bool, count: u32) -> Vec<u8> {
+    let mut kc = vec![0u8; 64];
+    if text {
+        kc.extend(b"... marked platform binaries (anx_tc_platform=0 turns it off)\0");
+    }
+    kc.extend(b"AnathemaTCSlot1\0");
+    kc.extend(16384u32.to_le_bytes());
+    let len = if count == 0 { 0 } else { 64 + 22 * count };
+    kc.extend(len.to_le_bytes());
+    if count > 0 {
+        let mut list = vec![0u8; len as usize];
+        list[..4].copy_from_slice(b"ANTC");
+        list[4..8].copy_from_slice(&1u32.to_le_bytes());
+        list[24..28].copy_from_slice(&count.to_le_bytes());
+        kc.extend(list);
+    }
+    kc.extend([0u8; 256]);
+    kc
+}
+
+#[test]
+fn validation_category_follows_the_trust_cache_platform_mark() {
+    let args = "-v serial=3 debug=0x14e";
+    assert_eq!(platform_mark(args, &kc_with_mark(true, 3)), PlatformMark::On);
+    assert_eq!(platform_mark("-v anx_tc_platform=1", &kc_with_mark(true, 3)), PlatformMark::On);
+    for off in ["anx_tc_platform=0", "anx_tc_platform=0x0", "anx_tc_platform=", "anx_tc_platform=no"] {
+        assert_eq!(platform_mark(&format!("{args} {off}"), &kc_with_mark(true, 3)), PlatformMark::OffByArg, "{off}");
+    }
+    // main without the trust cache: no marking code, or a kext with an empty slot
+    assert_eq!(platform_mark(args, &kc_with_mark(false, 3)), PlatformMark::OffNoMarkCode);
+    assert_eq!(platform_mark(args, &[]), PlatformMark::OffNoMarkCode);
+    assert_eq!(platform_mark(args, &kc_with_mark(true, 0)), PlatformMark::OffNoList);
+    let mut two = kc_with_mark(true, 3);
+    two.extend(kc_with_mark(false, 3));
+    assert_eq!(platform_mark(args, &two), PlatformMark::OffNoList);
+    assert!(PlatformMark::On.on() && !PlatformMark::OffNoList.on());
 }

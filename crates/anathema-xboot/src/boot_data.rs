@@ -127,7 +127,8 @@ const AMFI_ENTITLEMENT_OFF: usize = 0x830;
 const AMFI_ENTITLEMENT_SLOTS: [usize; 3] = [0x1c8, 0x1d8, 0x1e8];
 
 /// AMFI vtable slot `0x1a8` (called from `_ubc_cs_blob_add` with `rsi = &local_blob`).
-/// Sets `csb_validation_category` (`+0xe0`) to `CS_VALIDATION_CATEGORY_PLATFORM` (1) and returns 0.
+/// Sets `csb_validation_category` (`+0xe0`) to `CS_VALIDATION_CATEGORY_PLATFORM` (1) and returns 0. This is the answer
+/// for every signature, ad-hoc ones included, unless `write_amfi_validation_category` replaces it.
 const AMFI_VALIDATION_CAT_SLOT: usize = 0x1a8;
 const AMFI_VALIDATION_CAT_OFF: usize = 0x810;
 const AMFI_VALIDATION_CAT_CODE: [u8; 18] = [
@@ -137,6 +138,131 @@ const AMFI_VALIDATION_CAT_CODE: [u8; 18] = [
     0x31, 0xc0, // xor eax, eax
     0xc3, // ret
 ];
+
+/// `csblob_get_platform_binary(struct cs_blob *)` of the 27.3 kernel (26C62, KDK 26C60), from the KDK symbol table: 1
+/// when the blob's flags carry CS_PLATFORM_BINARY, which on Anathema only AnathemaAMFI's trust cache mark sets.
+pub const CSBLOB_GET_PLATFORM_BINARY: u64 = 0xffffff80007bf250;
+
+/// xnu `CS_VALIDATION_CATEGORY_*` (osfmk/kern/cs_blobs.h).
+pub const CS_VALIDATION_CATEGORY_PLATFORM: u32 = 1;
+pub const CS_VALIDATION_CATEGORY_NONE: u32 = 10;
+
+// the platform-only setter: the 8-byte address of csblob_get_platform_binary sits in the padding after the default
+// stub (0x803..0x810 is unused), so the code fits the 0x20 bytes before the entitlement queries at 0x830.
+const AMFI_PLATFORM_FN_OFF: usize = 0x808;
+const AMFI_VALIDATION_CAT_PLATFORM_ONLY: [u8; 32] = [
+    0x48, 0x85, 0xf6, // test rsi, rsi
+    0x74, 0x18, // je ret0
+    0x56, // push rsi (keeps the blob; the stack is 16-byte aligned for the call)
+    0x48, 0x89, 0xf7, // mov rdi, rsi
+    0xff, 0x15, 0xe9, 0xff, 0xff, 0xff, // call [rip - 0x17] = [0x808]: csblob_get_platform_binary(blob)
+    0x5e, // pop rsi
+    0xff, 0xc8, // dec eax          1 -> 0, 0 -> -1
+    0x83, 0xe0, 0x09, // and eax, 9 0 -> 0, -1 -> 9
+    0xff, 0xc0, // inc eax          -> PLATFORM (1) or NONE (10)
+    0x89, 0x86, 0xe0, 0x00, 0x00, 0x00, // mov dword [rsi+0xe0], eax
+    0x31, 0xc0, // ret0: xor eax, eax
+    0xc3, // ret
+];
+
+/// Makes the validation-category setter of a stand-in `write_amfi_standin(.., Some(..))` wrote answer PLATFORM only
+/// for platform code (`csblob_get_platform_binary(blob)` = 1) and NONE for every other signature.
+///
+/// Without this every blob, ad-hoc ones included, is stamped PLATFORM, and csops CS_OPS_VALIDATION_CATEGORY (17) says
+/// so to anyone who asks. Platform here is what the rest of the stack calls platform: the blob's CS_PLATFORM_BINARY,
+/// which AnathemaAMFI's trust cache mark sets in mac_vnode_check_signature, before `_ubc_cs_blob_add` copies the flags
+/// into the blob and calls this slot. The stand-in verifies no certificate, so it cannot tell Developer ID or App Store
+/// code from ad-hoc code and gives none of them a category of its own (NONE: "matches no other category"). Only use it
+/// while the mark is on (`platform_mark`): without the mark nothing is platform and system code would lose PLATFORM.
+/// TIGHTENS a check.
+pub fn write_amfi_validation_category(buf: &mut [u8], va: u64, csblob_get_platform_binary: u64) {
+    assert!(buf.len() >= 0x1000);
+    buf[AMFI_PLATFORM_FN_OFF..AMFI_PLATFORM_FN_OFF + 8].copy_from_slice(&csblob_get_platform_binary.to_le_bytes());
+    buf[AMFI_VALIDATION_CAT_OFF..AMFI_VALIDATION_CAT_OFF + AMFI_VALIDATION_CAT_PLATFORM_ONLY.len()]
+        .copy_from_slice(&AMFI_VALIDATION_CAT_PLATFORM_ONLY);
+    let cat_va = va + AMFI_VALIDATION_CAT_OFF as u64;
+    buf[AMFI_VALIDATION_CAT_SLOT..AMFI_VALIDATION_CAT_SLOT + 8].copy_from_slice(&cat_va.to_le_bytes());
+}
+
+/// Whether AnathemaAMFI's trust cache platform mark is on this boot, and why not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformMark {
+    On,
+    /// anx_tc_platform=0 (or a value that is not plainly a nonzero number)
+    OffByArg,
+    /// the kext collection has no AnathemaAMFI with the default-on marking (main without the trust cache)
+    OffNoMarkCode,
+    /// the marking code is there but its trust cache slot holds no usable list, so it marks nothing
+    OffNoList,
+}
+
+impl PlatformMark {
+    pub fn on(self) -> bool {
+        self == PlatformMark::On
+    }
+    pub fn why(self) -> &'static str {
+        match self {
+            PlatformMark::On => "the trust cache platform mark is on",
+            PlatformMark::OffByArg => "anx_tc_platform=0 turns the trust cache platform mark off",
+            PlatformMark::OffNoMarkCode => "the kext collection has no AnathemaAMFI platform marking",
+            PlatformMark::OffNoList => "AnathemaAMFI has no usable trust cache list, so it marks nothing",
+        }
+    }
+}
+
+/// AnathemaAMFI's room for the trust cache list (AnathemaAMFI/build.sh, trustcache::embed in anathema-media): this
+/// mark, capacity u32, list length u32, then the list.
+pub const TC_SLOT_MARK: &[u8; 16] = b"AnathemaTCSlot1\0";
+/// Only the default-on marking kext (policy.c) carries this text; the opt-in builds before it marked without CS_SIGNED.
+pub const TC_MARK_DEFAULT_ON_TEXT: &[u8] = b"anx_tc_platform=0";
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+// as the kernel reads it (PE_parse_boot_argn): only a plain nonzero decimal or 0x number counts as on, anything odd is
+// off, which here is the side that changes nothing
+fn boot_arg_off(args: &str, name: &str) -> bool {
+    args.split_whitespace().any(|t| {
+        let Some(v) = t.strip_prefix(name).and_then(|r| r.strip_prefix('=')) else { return false };
+        let (digits, radix) = match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+            Some(h) => (h, 16),
+            None => (v, 10),
+        };
+        !(!digits.is_empty() && digits.chars().all(|c| c.is_digit(radix)) && digits.chars().any(|c| c != '0'))
+    })
+}
+
+// the slot holds one list of the shape the kext accepts (ANTC v1, 64-byte header and trailer, count x 22)
+fn tc_slot_has_list(kc: &[u8]) -> bool {
+    let le32 = |o: usize| kc.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let Some(at) = find(kc, TC_SLOT_MARK) else { return false };
+    if find(&kc[at + 1..], TC_SLOT_MARK).is_some() {
+        return false;
+    }
+    let head = at + TC_SLOT_MARK.len();
+    let (Some(cap), Some(len)) = (le32(head), le32(head + 4)) else { return false };
+    let list = head + 8;
+    if len < 32 || len > cap || kc.len() < list + len {
+        return false;
+    }
+    let Some(count) = le32(list + 24) else { return false };
+    &kc[list..list + 4] == b"ANTC" && le32(list + 4) == Some(1) && count > 0 && Some(len) == count.checked_mul(22).map(|n| n + 64)
+}
+
+/// Whether AnathemaAMFI marks trust cache code as platform this boot: its default-on marking code is in the kext
+/// collection, its slot holds a list, and anx_tc_platform=0 is not given (what policy.c reads).
+pub fn platform_mark(args: &str, kc: &[u8]) -> PlatformMark {
+    if boot_arg_off(args, "anx_tc_platform") {
+        PlatformMark::OffByArg
+    } else if find(kc, TC_MARK_DEFAULT_ON_TEXT).is_none() {
+        PlatformMark::OffNoMarkCode
+    } else if !tc_slot_has_list(kc) {
+        PlatformMark::OffNoList
+    } else {
+        PlatformMark::On
+    }
+}
 
 /// Writes the AMFI interface stand-in (table of 256 pointers to `xor eax, eax; ret`, plus the entitlement queries and
 /// the validation-category setter) into a 4 KiB page.
