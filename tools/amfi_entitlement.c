@@ -122,6 +122,8 @@ static const char gated[] =
 	"task_for_pid-allow\0"
 	"com.apple.system-task-ports\0"
 	/* amfi */
+	/* AMFI's own: which code it trusts and whose task ports it hands out (can-load-cdhash, can-execute-cdhash, ...) */
+	"com.apple.private.amfi.\0"
 	/* rootless */
 	/* security */
 	"";

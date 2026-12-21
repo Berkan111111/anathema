@@ -429,6 +429,10 @@ mod entitlements {
             ("com.apple.security.get-task-allow", false),
             ("task_for_pid", false),
             // amfi
+            ("com.apple.private.amfi.can-load-cdhash", true),
+            ("com.apple.private.amfi.can-execute-cdhash", true),
+            ("com.apple.private.amfi.can-allow-task-for-pid", true),
+            ("com.apple.private.amfiX", false),
             // rootless
             // security
         ];
