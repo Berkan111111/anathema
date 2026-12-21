@@ -796,16 +796,20 @@ impl Run<'_> {
         let cmd = self.sh.platform.core();
         self.sh.log("info", format!("core: {} {}", cmd.program.file_name().unwrap_or_default().to_string_lossy(), args.join(" ")));
         // The stages that are running. An older core says only when a step begins, so a step ends the one before
-        // it. A newer core says when each ends (`step_end`) and runs steps side by side: from its first such event
-        // on, a stage ends only when the core says so, and several can be active at once.
+        // it. A newer core says when each ends (`step_end`) and runs steps side by side: there a stage ends only
+        // when the core says so, and several can be active at once. Such a core is known by the time in its first
+        // step already: it starts the kernel beside the extraction, before any step has ended.
         let mut open: Vec<&'static str> = vec![first];
         let mut current: &'static str = first;
         let mut explicit = false;
         self.begin(current);
         let r = core::run(&cmd, &args, stdin, &self.sh.core, &|l| self.sh.raw_event(l), &mut |e| match e {
-            CoreEvent::Step { id, title } => {
+            CoreEvent::Step { id, title, timed } => {
+                explicit |= timed;
                 self.sh.core_log("info", format!("== {title}"));
-                if let Some(stage) = eta::stage_of_step(&id) {
+                // the kernel made beside another step is not a stage of its own: the startup files come last
+                let beside = explicit && id == "kernel" && !open.is_empty();
+                if let Some(stage) = eta::stage_of_step(&id).filter(|_| !beside) {
                     if !open.contains(&stage) {
                         if !explicit {
                             for st in open.drain(..) {
@@ -837,6 +841,9 @@ impl Run<'_> {
             }
             CoreEvent::Progress { step, done, total, unit } => {
                 let stage = step.as_deref().and_then(eta::stage_of_step).unwrap_or(current);
+                if step.as_deref() == Some("kernel") && !open.contains(&stage) {
+                    return;
+                }
                 match step.as_deref() {
                     Some(part) => self.part_progress(stage, part, done, total, &unit),
                     None => self.progress(stage, done, total, &unit),
