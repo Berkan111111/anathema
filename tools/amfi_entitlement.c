@@ -128,6 +128,8 @@ static const char gated[] =
 	/* SIP: write protected locations and storage, pass the protection on to children (install.heritable, storage.*) */
 	"com.apple.rootless.\0"
 	/* security */
+	/* reserved storage, raw devices, containers, kext and nvram management (storage.*, container-manager, ...) */
+	"com.apple.private.security.\0"
 	"";
 
 /* a gated key asked about a process that is not platform code: not held, whatever its signature says */

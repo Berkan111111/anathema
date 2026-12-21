@@ -439,6 +439,10 @@ mod entitlements {
             ("com.apple.rootless.storage.TCC", true),
             ("com.apple.rootlessX", false),
             // security
+            ("com.apple.private.security.container-manager", true),
+            ("com.apple.private.security.storage.AppDataContainers", true),
+            ("com.apple.private.security.disk-device-access", true),
+            ("com.apple.security.app-sandbox", false),
         ];
         let decl: String = families.iter().map(|(k, _)| format!("<key>{k}</key><true/>")).collect();
         let fxml = XML.replace("\t<key>last</key>", &format!("\t{decl}\n\t<key>last</key>"));
