@@ -19,7 +19,7 @@ const XCP2: &[u8] = include_bytes!("../../anathema-setup/assets/xcp2.bin");
 const XCP3: &[u8] = include_bytes!("../../anathema-setup/assets/xcp3.bin");
 const XMARK: &[u8] = include_bytes!("../../../tools/m27/debian/xmark-273.bin");
 const KC_ROOTS: &str = include_str!("../../../tools/kc-roots.txt");
-const EXTRA_ROOTS: [&str; 7] = [
+const EXTRA_ROOTS: [&str; 8] = [
     "com.apple.iokit.IOSurface",
     "com.apple.iokit.IOAcceleratorFamily2",
     "com.apple.AppleGPUWrangler",
@@ -29,7 +29,28 @@ const EXTRA_ROOTS: [&str; 7] = [
     "net.summyt.anathema.acpi",
     // answers dyld's launch policy question; AMFI below is codeless, and without an answer dyld denies @rpath loads
     "net.summyt.anathema.amfi",
+    // the key bag: 27.3's x86_64 AppleKeyStore is the software keystore of a Mac without a Secure Enclave (data
+    // protection classes, the keychain's class keys, unlock at login). It brings AppleCredentialManager, which
+    // LocalAuthentication needs. Its entitlement question goes to AnathemaAMFI (`keystore_answered`)
+    "com.apple.driver.AppleKeyStore",
 ];
+/// AppleKeyStore's entitlement question, `AppleMobileFileIntegrity::AMFIEntitlementGetBool(ucred*, const char*, bool*)`.
+/// AnathemaAMFI defines it; left unresolved, the link points it at the stand-in stub, every caller is refused
+/// (0xe00002c1) and there is no keybag.
+const AKS_ENTITLEMENT_QUERY: &str = "__ZN24AppleMobileFileIntegrity22AMFIEntitlementGetBoolEP5ucredPKcPb";
+
+/// Fails when the link left AppleKeyStore's entitlement question unresolved (the report's UNRESOLVED list).
+fn keystore_answered(report: &[String]) -> Result<()> {
+    let unresolved = report.iter().skip_while(|l| !l.starts_with("UNRESOLVED")).skip(1);
+    for l in unresolved {
+        ensure!(
+            !l.split_whitespace().next().is_some_and(|name| name == AKS_ENTITLEMENT_QUERY),
+            "AppleKeyStore's entitlement question is unresolved (AnathemaAMFI too old?): {}",
+            l.trim()
+        );
+    }
+    Ok(())
+}
 const UNDEFER: [&str; 4] = [
     "com.apple.driver.usb.IOUSBHostHIDDevice",
     "com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot",
@@ -367,6 +388,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     for l in &linked.report.lines {
         eprintln!("{l}");
     }
+    keystore_answered(&linked.report.lines)?;
     // IONDRV waits on a timestamp that never comes
     let n = replace_all(&mut linked.xkc, &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0xaa, 0xaa, 0xaa, 0xaa], &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0, 0, 0, 0]);
     ensure!(n == 2, "expected 2 IONDRV timing sites, found {n}");
@@ -420,6 +442,19 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AppleKeyStore is linked, and a link that would send its entitlement question to the stub stops the build
+    #[test]
+    fn keystore_question_must_resolve() {
+        assert!(EXTRA_ROOTS.contains(&"com.apple.driver.AppleKeyStore"));
+        let ok = ["kexts selected: 96 (with code: 77)".to_string(), "UNRESOLVED symbols (1):".into(),
+            "   __ZN24AppleMobileFileIntegrity22AMFIEntitlementGetBoolEP4procPKcPb ['com.apple.iokit.IOUSBHostFamily']".into()];
+        assert!(keystore_answered(&ok).is_ok());
+        assert!(keystore_answered(&ok[..1]).is_ok());
+        let mut bad = ok.to_vec();
+        bad.push(format!("   {AKS_ENTITLEMENT_QUERY} ['com.apple.driver.AppleKeyStore']"));
+        assert!(keystore_answered(&bad).is_err());
+    }
 
     /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard
     #[test]

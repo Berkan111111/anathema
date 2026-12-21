@@ -8,7 +8,8 @@
  * 0 means held. All three answer from one source, the XML entitlements in the signature of the program's file: what
  * the program does not declare it does not hold. Nothing here or elsewhere verifies that signature.
  *
- * One exception: the com.apple.private.responsibility.* keys count only for a platform process. They let the holder
+ * One exception: the com.apple.private.responsibility.* and the key bag keys (com.apple.keystore.*,
+ * com.apple.applekeystore.*) count only for a platform process. They let the holder
  * choose which process the system blames for another's actions (Quarantine calls 181-185: who TCC asks, whose
  * quarantine a download gets), so a program that signs itself ad hoc with one must not get it. With the trust cache
  * marking (AnathemaAMFI, on unless anx_tc_platform=0) "platform" means the program's cdhash is in our build's list; without
@@ -110,10 +111,14 @@ static int same_string(const u8 *p, const u8 *e, const char *value)
 	return at(p, e, "</string>");
 }
 
-/* a responsibility key asked about a process that is not platform code: not held, whatever its signature says */
+/* a responsibility or key bag key asked about a process that is not platform code: not held, whatever its signature
+ * says. The key bag keys (AppleKeyStore's user client gates: lock/unlock, keybag create/load, its configuration) let
+ * the holder unlock or replace the keys that protect every user's data. */
 static int withheld(const u8 *proc, const char *key)
 {
-	return at((const u8 *)key, (const u8 *)key + 33, "com.apple.private.responsibility.") &&
+	const u8 *k = (const u8 *)key;
+	return (at(k, k + 33, "com.apple.private.responsibility.") || at(k, k + 19, "com.apple.keystore.") ||
+	        at(k, k + 24, "com.apple.applekeystore.")) &&
 	       (!proc || !K(csproc_get_platform_binary)(proc));
 }
 

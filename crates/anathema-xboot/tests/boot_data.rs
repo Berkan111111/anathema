@@ -331,6 +331,9 @@ mod entitlements {
 	<key>number</key><integer>1</integer>
 	<key>com.apple.private.responsibility.set-to-other</key><true/>
 	<key>com.apple.private.responsibility.set-to-self</key><string>one</string>
+	<key>com.apple.keystore.lockunlock</key><true/>
+	<key>com.apple.applekeystore.selector.keybag_load</key><true/>
+	<key>com.apple.keystoreish</key><true/>
 	<key>last</key><true/>
 </dict></plist>"#;
 
@@ -416,6 +419,12 @@ mod entitlements {
         RETAINED.fetch_sub(1, SeqCst);
         assert_eq!(held(&*plat, c("com.apple.private.responsibility.set-arbitrary").as_ptr()), 1);
         assert_eq!(held(std::ptr::null(), c(other).as_ptr()), 1);
+        // the key bag keys (AppleKeyStore's gates) likewise: an ad hoc program that declares them is not let in
+        for k in ["com.apple.keystore.lockunlock", "com.apple.applekeystore.selector.keybag_load"] {
+            assert_eq!((held(&*p, c(k).as_ptr()), held(&*plat, c(k).as_ptr())), (1, 0), "{k}");
+            assert_eq!(object(&*p, c(k).as_ptr(), &mut out), 1, "{k}");
+        }
+        assert_eq!(held(&*p, c("com.apple.keystoreish").as_ptr()), 0, "only the key bag families");
 
         // no entitlements in the signature; no signature; no file (the kernel)
         let (plain, _keep2) = process(None);
