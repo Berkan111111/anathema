@@ -421,7 +421,7 @@ pub fn run(a: &Args) -> Result<()> {
         Some(_) => return fail("args", "--target-reserve goes with --target", ""),
         None => 0,
     };
-    let apfs_params = format!("{}{}{}", size_arg.as_deref().unwrap_or("auto5"), if compress { " compress-lzvn8 allowlist2" } else { "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
+    let apfs_params = format!("trust-cache1 {}{}{}", size_arg.as_deref().unwrap_or("auto5"), if compress { " compress-lzvn8 allowlist2" } else { "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
     steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
@@ -434,6 +434,11 @@ pub fn run(a: &Args) -> Result<()> {
             ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
             t
         };
+        // before the files are compressed. A failure is not the end of the install: the volume is good without a list,
+        // only nothing on it counts as Apple's
+        if let Err(e) = trust_cache(&ctx, &inputs, &aot_dir, &t, &volume_opts(&account_stamp, deterministic, 0).vol_uuid) {
+            ev::warn(format!("no trust cache, no program will be marked as part of the system: {e:#}"));
+        }
         let spill = ctx.out.join("compress.spill");
         if compress {
             let t0 = std::time::Instant::now();
@@ -504,6 +509,7 @@ pub fn run(a: &Args) -> Result<()> {
     let kernel = ctx.out.join("kernel");
     let kc_params = format!("{}{} {} {} {}", kc::stamp(), if ctx.test_vm { " test-vm" } else { "" }, fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
         + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
+    let kc_params = kc_params + &fingerprint(&ctx.out.join(TRUST_CACHE));
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
 
     let esp = ctx.out.join("esp");
@@ -517,6 +523,34 @@ pub fn run(a: &Args) -> Result<()> {
         kc::esp(&ctx, &kernel, &esp, uuid.trim())
     })?;
     ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
+    Ok(())
+}
+
+/// The list of the programs on the volume, for AnathemaAMFI (kc::build puts it there).
+pub(crate) const TRUST_CACHE: &str = "trustcache.bin";
+
+/// Lists the programs of the finished system that are Apple's or our builds of Apple's, by the rules of the r273
+/// pipeline's step 81. RELAXES A SECURITY CHECK: they pass `anchor apple` and are platform programs to the kernel.
+fn trust_cache(ctx: &Ctx, inputs: &Path, aot_dir: &Path, t: &apfs_tree_write::Tree, volume: &[u8; 16]) -> Result<()> {
+    use anathema_media::trustcache as tc;
+    let bin = ctx.out.join(TRUST_CACHE);
+    // a list always belongs to the volume that is written now
+    let _ = std::fs::remove_file(&bin);
+    let ours = format!("Applications/{COMPANION_APP}/");
+    let aot = tc::read_aot_except(&aot_dir.join("list.tsv"), |rel| rel.starts_with(&ours))?;
+    let (entries, rows) = tc::build(&tc::ImageTree::new(t)?, &aot, Some(&root::AppleFiles::load(inputs)?), ctx.jobs.min(4))?;
+    let list = tc::encode(volume, &entries)?;
+    std::fs::write(ctx.out.join("trustcache.tsv"), tc::report(&rows))?;
+    std::fs::write(&bin, &list)?;
+    let count = |c: tc::Class| rows.iter().filter(|r| r.class == c).count();
+    ev::log(format!(
+        "trust cache: {} entries for volume {} ({} recompiled programs, {} of Apple's unchanged, {} of Apple's patched by this build)",
+        tc::decode(&list)?.1.len(),
+        tc::uuid_text(volume),
+        count(tc::Class::M27aot),
+        count(tc::Class::Apple),
+        count(tc::Class::ApplePatched)
+    ));
     Ok(())
 }
 

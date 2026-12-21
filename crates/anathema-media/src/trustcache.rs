@@ -609,7 +609,14 @@ pub struct Aot {
 
 /// Read aot/list.tsv and the outputs beside it. Each must be an ad-hoc signed x86_64 Mach-O whose pages verify.
 pub fn read_aot(list_tsv: &Path) -> Result<Aot> {
+    read_aot_except(list_tsv, |_| false)
+}
+
+/// The same without the outputs for the paths `ours` names: programs of our own that m27aot also built. They are
+/// not Apple's, so they stay out of the list.
+pub fn read_aot_except(list_tsv: &Path, ours: impl Fn(&str) -> bool) -> Result<Aot> {
     let text = std::fs::read_to_string(list_tsv).with_context(|| format!("{}", list_tsv.display()))?;
+    let text: String = text.lines().filter(|l| !ours(l.split('\t').next().unwrap_or(l))).map(|l| format!("{l}\n")).collect();
     let dir = list_tsv.parent().unwrap_or(Path::new("."));
     let mut aot = Aot { paths: read_aot_list(&text)?, ..Default::default() };
     for l in text.lines().filter(|l| !l.trim().is_empty()) {

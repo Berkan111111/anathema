@@ -303,6 +303,9 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
+    if let Err(e) = put_trust_cache(&ctx.out.join(crate::build::TRUST_CACHE), &accel.join("AnathemaAMFI.kext/Contents/MacOS/AnathemaAMFI")) {
+        ev::warn(format!("AnathemaAMFI goes in without a trust cache, no program will be marked as part of the system: {e:#}"));
+    }
     let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
     for (k, _) in &have {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
@@ -369,6 +372,17 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     ensure!(n == 2, "expected 2 IONDRV timing sites, found {n}");
     fs::write(out.join("xkc.bin"), linked.xkc)?;
     fs::remove_dir_all(work)?;
+    Ok(())
+}
+
+/// The list of this install's programs goes into the copy of AnathemaAMFI that is linked. Without one (or with a bad
+/// one) the kext stays as it was built: no list, nothing marked.
+fn put_trust_cache(list: &Path, kext: &Path) -> Result<()> {
+    let list = fs::read(list).with_context(|| format!("reading {}", list.display()))?;
+    let mut exe = fs::read(kext).with_context(|| format!("reading {}", kext.display()))?;
+    anathema_media::trustcache::embed(&mut exe, &list)?;
+    fs::write(kext, exe)?;
+    ev::log("the trust cache is in AnathemaAMFI");
     Ok(())
 }
 

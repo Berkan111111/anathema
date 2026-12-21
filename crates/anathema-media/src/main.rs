@@ -483,8 +483,7 @@ fn run(args: Vec<String>) -> Result<()> {
         "m27-trust-cache" => {
             // step 81, after m27-apply: the cdhashes AnathemaAMFI answers AMFI call 95 from (anchor apple)
             use anathema_media::trustcache as tc;
-            let usage = "usage: m27-trust-cache <tree> --uuid UUID --aot-list list.tsv --orig-root DIR --out FILE [--report FILE] [--jobs N]";
-            let root = a.pos.first().context(usage)?;
+            let usage = "usage: m27-trust-cache <tree | --image DISK|nbd:SOCKET> --uuid UUID --aot-list list.tsv --orig-root DIR --out FILE [--report FILE] [--jobs N]";
             let uuid = tc::parse_uuid(a.opt("uuid").context(usage)?)?;
             let aot = tc::read_aot(Path::new(a.opt("aot-list").context(usage)?))?;
             let out = a.opt("out").context(usage)?;
@@ -492,7 +491,11 @@ fn run(args: Vec<String>) -> Result<()> {
             // the extracted 27.3 system: patched Apple binaries are listed only when it has their original
             let orig = Path::new(a.opt("orig-root").context(usage)?);
             anyhow::ensure!(orig.join("System/Library/CoreServices").is_dir(), "--orig-root {}: not an extracted 27.3 system", orig.display());
-            let (entries, rows) = tc::build(Path::new(root), &aot, Some(orig), jobs)?;
+            let (entries, rows) = match a.opt("image") {
+                // a disk the install guest wrote
+                Some(spec) => tc::build(&tc::Written(|| anathema_media::apfs::open_disk(open_source(spec)?)), &aot, Some(orig), jobs)?,
+                None => tc::build(Path::new(a.pos.first().context(usage)?), &aot, Some(orig), jobs)?,
+            };
             let bytes = tc::encode(&uuid, &entries)?;
             let (_, check) = tc::decode(&bytes)?;
             std::fs::write(out, &bytes)?;
@@ -509,6 +512,14 @@ fn run(args: Vec<String>) -> Result<()> {
                 count(tc::Class::Apple),
                 count(tc::Class::ApplePatched)
             );
+        }
+        "trust-cache-embed" => {
+            // step 83: into a kernel collection (or a prebuilt AnathemaAMFI) that was made without a list
+            let [f, list] = &a.pos[..] else { anyhow::bail!("usage: trust-cache-embed <xkc.bin | AnathemaAMFI> <list>") };
+            let mut image = std::fs::read(f)?;
+            anathema_media::trustcache::embed(&mut image, &std::fs::read(list)?).with_context(|| f.clone())?;
+            std::fs::write(f, image)?;
+            println!("{list} is in {f}");
         }
         "trust-cache-info" => {
             // checks a trust cache file as AnathemaAMFI does; with --uuid also that it belongs to that system
