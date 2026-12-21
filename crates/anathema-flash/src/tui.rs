@@ -1,12 +1,12 @@
 //! The terminal app: the same steps as the apps, on one screen.
-//! Welcome, download and check the image (while the person plugs the drive in), pick the drive, type its name to agree
-//! to the erase, write and check, next steps.
+//! Welcome, download and check the image (while the person plugs the drive in), pick the drive, say whether it gets a copy
+//! of macOS too (asked only when that can be done), type its name to agree to the erase, write and check, next steps.
 
 use anathema_flash::elevate::{self, Outcome};
 use anathema_flash::event::{Event, Failure, Sink};
 use anathema_flash::flow::{self, Env};
 use anathema_flash::safety::Policy;
-use anathema_flash::{platform, MIN_DRIVE_BYTES};
+use anathema_flash::{macos, platform, MIN_DRIVE_BYTES};
 use crossterm::event::{self, Event as Key, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -23,6 +23,7 @@ enum Msg {
     Ev(Event),
     Disks(Vec<serde_json::Value>),
     Fetched(Result<(PathBuf, String), Failure>),
+    MacosFetched(Result<PathBuf, Failure>),
     Wrote(Result<(), String>),
 }
 
@@ -31,6 +32,8 @@ enum Screen {
     Welcome,
     Fetch,
     Pick,
+    Macos,
+    FetchMacos,
     Confirm,
     Write,
     Done,
@@ -56,6 +59,8 @@ struct App {
     list: ListState,
     typed: String,
     image: Option<(PathBuf, String)>,
+    /// the copy of macOS to add, when the person said yes
+    pack: Option<PathBuf>,
     next: Vec<String>,
     version: Option<String>,
     base: Option<String>,
@@ -121,6 +126,7 @@ pub fn run(version: Option<String>, base: Option<String>, cache: Option<PathBuf>
         list: ListState::default(),
         typed: String::new(),
         image: None,
+        pack: None,
         next: Vec::new(),
         version,
         base,
@@ -184,6 +190,8 @@ fn screen_name(s: &Screen) -> String {
         Screen::Welcome => "welcome",
         Screen::Fetch => "fetch",
         Screen::Pick => "pick",
+        Screen::Macos => "macos",
+        Screen::FetchMacos => "fetch-macos",
         Screen::Confirm => "confirm",
         Screen::Write => "write",
         Screen::Done => "done",
@@ -227,6 +235,12 @@ fn handle(app: &mut App, m: Msg) {
             refresh(app);
         }
         Msg::Fetched(Err(f)) => app.screen = Screen::Failed(format!("{}\n{}", f.text, f.hint)),
+        Msg::MacosFetched(Ok(pack)) => {
+            app.pack = Some(pack);
+            app.typed.clear();
+            app.screen = Screen::Confirm;
+        }
+        Msg::MacosFetched(Err(f)) => app.screen = Screen::Failed(format!("{}\n{}", f.text, f.hint)),
         Msg::Wrote(Ok(())) => app.screen = Screen::Done,
         Msg::Wrote(Err(e)) => app.screen = Screen::Failed(e),
     }
@@ -284,9 +298,24 @@ fn key(app: &mut App, code: KeyCode) -> Option<i32> {
         (Screen::Pick, KeyCode::Char('r')) => refresh(app),
         (Screen::Pick, KeyCode::Enter) if app.list.selected().is_some() => {
             app.typed.clear();
-            app.screen = Screen::Confirm;
+            app.pack = None;
+            app.screen = if offered(app).is_some() { Screen::Macos } else { Screen::Confirm };
         }
-        (Screen::Confirm, KeyCode::Esc) => app.screen = Screen::Pick,
+        // no is the default: only `y` adds the copy
+        (Screen::Macos, KeyCode::Enter | KeyCode::Char('n')) => app.screen = Screen::Confirm,
+        (Screen::Macos, KeyCode::Char('y')) => {
+            if let Some(m) = offered(app) {
+                app.screen = Screen::FetchMacos;
+                app.progress = (0, 0);
+                app.step = "Getting macOS".into();
+                let (tx, cache) = (app.tx.clone(), app.cache.clone());
+                std::thread::spawn(move || {
+                    let r = macos::fetch(&m, &cache, &mut Forward(tx.clone()));
+                    let _ = tx.send(Msg::MacosFetched(r));
+                });
+            }
+        }
+        (Screen::Macos | Screen::Confirm, KeyCode::Esc) => app.screen = Screen::Pick,
         (Screen::Confirm, KeyCode::Backspace) => {
             app.typed.pop();
         }
@@ -304,6 +333,12 @@ fn key(app: &mut App, code: KeyCode) -> Option<i32> {
     None
 }
 
+/// The copy of macOS, when this build has one and the drive picked is large enough for it.
+fn offered(app: &App) -> Option<anathema_mediapack::Manifest> {
+    let r = chosen(app)?;
+    macos::manifest().filter(|m| r.size >= macos::smallest_drive(m))
+}
+
 fn chosen(app: &App) -> Option<&Row> {
     app.list.selected().and_then(|i| app.rows.get(i))
 }
@@ -316,7 +351,10 @@ fn chosen_name(app: &App) -> String {
 /// Called from the main loop so it can hand the terminal to `sudo` for its password.
 fn write_now(app: &mut App, term: &mut ratatui::DefaultTerminal) -> Option<i32> {
     let (Some((image, sha)), Some(row)) = (app.image.clone(), chosen(app)) else { return Some(1) };
-    let args = elevate::write_args(&image, &sha, &row.id, &app.typed, &row.model, row.size);
+    let mut args = elevate::write_args(&image, &sha, &row.id, &app.typed, &row.model, row.size);
+    if let Some(pack) = &app.pack {
+        args.extend(["--macos".into(), pack.display().to_string()]);
+    }
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
@@ -364,7 +402,8 @@ fn draw(f: &mut Frame, app: &mut App) {
     let body = rows[1];
     let help = match app.screen {
         Screen::Welcome => "Enter start   q quit",
-        Screen::Fetch | Screen::Write => "please wait   Ctrl-C quits (nothing is erased until the writing step)",
+        Screen::Fetch | Screen::FetchMacos | Screen::Write => "please wait   Ctrl-C quits (nothing is erased until the writing step)",
+        Screen::Macos => "y add macOS   Enter or n no   Esc back",
         Screen::Pick => "Up/Down choose   Enter use this drive   r look again   q quit",
         Screen::Confirm => "type the name, then Enter   Esc back",
         Screen::Done | Screen::Failed(_) => "press any key",
@@ -379,7 +418,16 @@ fn draw(f: &mut Frame, app: &mut App) {
             "".into(),
             "Plug in the USB drive you want to use while the download runs.".into(),
         ]),
-        Screen::Fetch | Screen::Write => progress(f, body, app),
+        Screen::Fetch | Screen::FetchMacos | Screen::Write => progress(f, body, app),
+        Screen::Macos => {
+            let size = offered(app).map(|m| m.download_len() as f64 / 1e9).unwrap_or(0.0);
+            para(f, body, vec![
+                Line::styled(format!("Also put a copy of macOS on the drive? ({size:.1} GB to download)  [y/N]"), Style::new().add_modifier(Modifier::BOLD)),
+                "".into(),
+                "The PC being installed then doesn't have to download it.".into(),
+                "Adding it means agreeing to Apple's software license: https://www.apple.com/legal/sla/".into(),
+            ]);
+        }
         Screen::Pick => {
             let parts = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(body);
             let items: Vec<ListItem> = app
