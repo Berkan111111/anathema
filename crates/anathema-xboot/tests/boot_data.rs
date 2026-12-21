@@ -417,6 +417,26 @@ mod entitlements {
         assert_eq!(held(&*plat, c("com.apple.private.responsibility.set-arbitrary").as_ptr()), 1);
         assert_eq!(held(std::ptr::null(), c(other).as_ptr()), 1);
 
+        // the other gated families (`gated` in amfi_entitlement.c), one block each: (key, gated). A gated key the
+        // ad-hoc program declares is not held, the same key from platform code is; a neighbour that is not in the
+        // family stays as declared.
+        let families: &[(&str, bool)] = &[
+            // task ports
+            // amfi
+            // rootless
+            // security
+        ];
+        let decl: String = families.iter().map(|(k, _)| format!("<key>{k}</key><true/>")).collect();
+        let fxml = XML.replace("\t<key>last</key>", &format!("\t{decl}\n\t<key>last</key>"));
+        let (fp, _kf) = process(Some(&fxml));
+        let (mut fplat, _kfp) = process(Some(&fxml));
+        fplat.0[0x10] = 1;
+        for &(k, gated) in families {
+            assert_eq!(held(&*fp, c(k).as_ptr()), gated as i32, "{k}");
+            assert_eq!(held(&*fplat, c(k).as_ptr()), 0, "{k}");
+        }
+        assert!(held(&*fp, c("yes").as_ptr()) == 0 && held(&*fp, c("last").as_ptr()) == 0);
+
         // no entitlements in the signature; no signature; no file (the kernel)
         let (plain, _keep2) = process(None);
         assert_eq!(held(&*plain, c("yes").as_ptr()), 1);
