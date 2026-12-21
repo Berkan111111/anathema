@@ -263,7 +263,7 @@ fn sample() -> Sample {
 #[test]
 fn the_list_has_exactly_ours_and_apples_unchanged() {
     let Sample { t, o, aot, want, not, .. } = sample();
-    let (entries, rows) = tc::build(&t.0, &aot, Some(&o.0), 3).unwrap();
+    let (entries, rows) = tc::build(t.0.as_path(), &aot, Some(o.0.as_path()), 3).unwrap();
     assert_eq!(class_of(&rows, "usr/libexec/airportd"), [&Class::M27aot]);
     // found by cdhash where the install step put them; their listed paths are reported
     assert_eq!(class_of(&rows, "System/Library/CoreServices/KSA.app.disabled-by-anathema/Contents/MacOS/KSA"), [&Class::M27aot]);
@@ -301,14 +301,14 @@ fn the_list_has_exactly_ours_and_apples_unchanged() {
     // deterministic: another run (other thread count) gives the same file
     let u = tc::parse_uuid("01234567-89AB-CDEF-0123-456789ABCDEF").unwrap();
     let a = tc::encode(&u, &entries).unwrap();
-    let (e2, _) = tc::build(&t.0, &aot, Some(&o.0), 1).unwrap();
+    let (e2, _) = tc::build(t.0.as_path(), &aot, Some(o.0.as_path()), 1).unwrap();
     assert_eq!(a, tc::encode(&u, &e2).unwrap());
     let rep = tc::report(&rows);
     assert!(rep.lines().any(|l| l.starts_with("usr/libexec/airportd\t0\tm27aot\t2:")), "{rep}");
     assert!(rep.lines().any(|l| l.starts_with("usr/libexec/weakened\t0\tapple-patched\t2:")), "{rep}");
 
     // without a source tree nothing ad hoc but m27aot's is listed
-    let (e3, rows) = tc::build(&t.0, &aot, None, 2).unwrap();
+    let (e3, rows) = tc::build(t.0.as_path(), &aot, None::<&Path>, 2).unwrap();
     assert_eq!(class_of(&rows, "usr/libexec/weakened"), [&Class::Out("ad hoc, not an m27aot output (no source tree to compare)")]);
     assert_eq!(e3.len(), 7);
 }
@@ -320,22 +320,22 @@ fn inconsistent_builds_are_errors() {
     // an m27aot output that is nowhere in the tree: reported, not an error
     let (gone, _) = macho(0x14, Some(ADHOC));
     let (_p1, aot) = payload(&[("usr/libexec/airportd", &macho(0x11, Some(ADHOC)).0), ("usr/libexec/gone", &gone)]);
-    let (_, rows) = tc::build(&t.0, &aot, o, 2).unwrap();
+    let (_, rows) = tc::build(t.0.as_path(), &aot, o, 2).unwrap();
     assert_eq!(class_of(&rows, "(payload) out1.x86"), [&Class::Out("m27aot output not found in the tree")]);
     // a path the payload installs an m27aot output at holds another Mach-O (here Apple's securityd)
     let (_p2, aot) = payload(&[("usr/sbin/securityd", &gone)]);
-    let e = tc::build(&t.0, &aot, o, 2).unwrap_err().to_string();
+    let e = tc::build(t.0.as_path(), &aot, o, 2).unwrap_err().to_string();
     assert!(e.contains("do not verify as ours"), "{e}");
     // an m27aot output changed after the payload was made: not the payload's cdhash any more
     let (mut changed, _) = macho(0x11, Some(ADHOC));
     changed[0x1000] ^= 0xff;
     t.put("usr/libexec/airportd", &changed);
-    let e = tc::build(&t.0, &good, o, 2).unwrap_err().to_string();
+    let e = tc::build(t.0.as_path(), &good, o, 2).unwrap_err().to_string();
     assert!(e.contains("do not verify as ours"), "{e}");
     // dyld present but not Apple's unchanged binary
     t.put("usr/libexec/airportd", &macho(0x11, Some(ADHOC)).0);
     t.put("usr/lib/dyld", &macho(0x22, Some(ADHOC)).0);
-    let e = tc::build(&t.0, &good, o, 2).unwrap_err().to_string();
+    let e = tc::build(t.0.as_path(), &good, o, 2).unwrap_err().to_string();
     assert!(e.contains("dyld"), "{e}");
     // a payload output that is not an intact ad-hoc signature is refused when the payload is read
     let p = Tree::new("badpayload");
@@ -352,6 +352,64 @@ fn aot_list_paths_are_checked() {
     }
 }
 
+/// The list is the same from the folder, from the tree the APFS writer is given (the installer has no folder) and from
+/// the volume itself (the install guest unpacks inside a machine).
+#[test]
+fn the_list_is_the_same_from_every_kind_of_install() {
+    use anathema_media::{apfs, apfs_tree, apfs_tree_write as w};
+    let Sample { t, o, aot, .. } = sample();
+    let uuid = [7u8; 16];
+    let (want, rows) = tc::build(t.0.as_path(), &aot, Some(o.0.as_path()), 2).unwrap();
+    let want = tc::encode(&uuid, &want).unwrap();
+    let mut tree = apfs_tree::load(&t.0, &Default::default()).unwrap().0;
+    let (got, tree_rows) = tc::build(&tc::ImageTree::new(&tree).unwrap(), &aot, Some(o.0.as_path()), 3).unwrap();
+    assert_eq!(tc::encode(&uuid, &got).unwrap(), want);
+    assert_eq!(tc::report(&tree_rows), tc::report(&rows));
+
+    let dir = Tree::new("written");
+    // on the volume the files that may be are compressed
+    anathema_media::compress::compress(&mut tree, &dir.0.join("spill"), 2).unwrap();
+    let img = dir.0.join("v.img");
+    let opts = w::Opts { size: Some(1 << 30), vol_uuid: uuid, nx_uuid: [2; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: Some([3; 16]), gpt: false, time: None };
+    w::write(&tree, &img, &opts).unwrap();
+    let (got, vol_rows) = tc::build(&tc::Written(|| apfs::open_image(&img)), &aot, Some(o.0.as_path()), 2).unwrap();
+    assert_eq!(tc::encode(&uuid, &got).unwrap(), want);
+    assert_eq!(tc::report(&vol_rows), tc::report(&rows));
+}
+
+/// A prebuilt AnathemaAMFI takes a list only when it is a good one and fits, and is left as it was otherwise.
+#[test]
+fn a_list_goes_into_a_prebuilt_kext() {
+    let e = tc::Entry { cdhash: [5; 20], hash_type: 2, flags: 1 };
+    let list = tc::encode(&[1; 16], &[e]).unwrap();
+    let kext = |cap: usize| [&[9u8; 33][..], b"AnathemaTCSlot1\0", &(cap as u32).to_le_bytes(), &[0; 4], &vec![0; cap], b"after"].concat();
+    let mut k = kext(200);
+    tc::embed(&mut k, &list).unwrap();
+    assert_eq!(k[33 + 20..33 + 24], (list.len() as u32).to_le_bytes());
+    assert_eq!(k[33 + 24..][..list.len()], list[..]);
+    assert!(k.ends_with(b"after") && k.len() == kext(200).len());
+    // a second install into the same file replaces the list
+    let shorter = tc::encode(&[2; 16], &[]).unwrap();
+    tc::embed(&mut k, &shorter).unwrap();
+    let mut fresh = kext(200);
+    tc::embed(&mut fresh, &shorter).unwrap();
+    assert!(k == fresh);
+    let mut bad = list.clone();
+    bad[40] ^= 1;
+    for (mut k, l, why) in [
+        (kext(list.len() - 1), &list, "room for"),
+        (kext(200), &bad, "checksum"),
+        (vec![0; 500], &list, "no room"),
+        ([kext(200), kext(200)].concat(), &list, "more than one"),
+        (kext(200)[..150].to_vec(), &list, "cut short"),
+    ] {
+        let before = k.clone();
+        let err = format!("{:#}", tc::embed(&mut k, l).unwrap_err());
+        assert!(err.contains(why), "{err}");
+        assert!(k == before, "changed: {why}");
+    }
+}
+
 fn cc() -> Option<String> {
     let c = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     std::process::Command::new(&c).arg("--version").output().ok().filter(|o| o.status.success()).map(|_| c)
@@ -365,7 +423,7 @@ fn the_kext_reader_accepts_our_file() {
         return;
     };
     let Sample { t, o, aot, want, not, .. } = sample();
-    let (entries, _) = tc::build(&t.0, &aot, Some(&o.0), 2).unwrap();
+    let (entries, _) = tc::build(t.0.as_path(), &aot, Some(o.0.as_path()), 2).unwrap();
     let file = tc::encode(&tc::parse_uuid("01234567-89AB-CDEF-0123-456789ABCDEF").unwrap(), &entries).unwrap();
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("anx-tc-kext-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

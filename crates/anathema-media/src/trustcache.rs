@@ -410,27 +410,193 @@ fn walk(root: &Path) -> Result<Vec<String>> {
 /// the Data template.
 const ORIGINAL_LAYERS: [&str; 3] = ["System/Volumes/Preboot/Cryptexes/Rosetta/", "", "System/Library/Templates/Data/"];
 
-/// The signing identifier of an Apple-signed original of `rel` in the source tree (any architecture; regular files
-/// only, so a symlink in the source tree never leads outside it).
-pub fn apple_original(orig_root: &Path, rel: &str) -> Result<Option<String>> {
-    for layer in ORIGINAL_LAYERS {
-        let p = orig_root.join(format!("{layer}{rel}"));
-        let Ok(md) = std::fs::symlink_metadata(&p) else { continue };
-        if !md.is_file() {
-            continue;
+/// The signing identifier of an Apple-signed Mach-O (any architecture), None for anything else.
+pub fn apple_ident(d: &[u8]) -> Option<String> {
+    slices(d, None).into_iter().filter_map(signature).filter(|s| s.apple_cms && !s.adhoc()).find_map(|s| s.ident().map(str::to_string))
+}
+
+/// Apple's own files, that patched binaries are compared with.
+pub trait Originals: Sync {
+    /// The signing identifier of the Apple-signed original of `rel`, a path of the finished system.
+    fn ident(&self, rel: &str) -> Result<Option<String>>;
+}
+
+/// An extracted 27.3 system (regular files only, so a symlink in it never leads outside it).
+impl Originals for Path {
+    fn ident(&self, rel: &str) -> Result<Option<String>> {
+        for layer in ORIGINAL_LAYERS {
+            let p = self.join(format!("{layer}{rel}"));
+            let Ok(md) = std::fs::symlink_metadata(&p) else { continue };
+            if !md.is_file() {
+                continue;
+            }
+            if let Some(id) = apple_ident(&std::fs::read(&p).with_context(|| format!("{}", p.display()))?) {
+                return Ok(Some(id));
+            }
         }
-        let d = std::fs::read(&p).with_context(|| format!("{}", p.display()))?;
-        for s in slices(&d, None) {
-            if let Some(sig) = signature(s) {
-                if sig.apple_cms && !sig.adhoc() {
-                    if let Some(id) = sig.ident() {
-                        return Ok(Some(id.to_string()));
+        Ok(None)
+    }
+}
+
+/// A finished system: a folder, the tree the APFS writer is given, or a volume that was written.
+pub trait System: Sync {
+    /// Every regular file (symlinks are not followed), relative with '/' on every host, sorted.
+    fn paths(&self) -> Result<Vec<String>>;
+    /// Calls `each` with the content of every one of `rels` that is a Mach-O.
+    fn machos(&self, rels: &mut dyn Iterator<Item = &String>, each: &mut dyn FnMut(&str, Vec<u8>) -> Result<()>) -> Result<()>;
+}
+
+/// The content of `len` bytes (None: the rest) of a host file from `off`, when it starts like a Mach-O.
+fn read_macho(p: &Path, off: u64, len: Option<u64>) -> Result<Option<Vec<u8>>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<Option<Vec<u8>>> {
+        let mut f = std::fs::File::open(p)?;
+        f.seek(SeekFrom::Start(off))?;
+        let mut f = f.take(len.unwrap_or(u64::MAX));
+        let mut d = vec![];
+        (&mut f).take(4).read_to_end(&mut d)?;
+        if !is_macho_magic(&d) {
+            return Ok(None);
+        }
+        f.read_to_end(&mut d)?;
+        Ok(Some(d))
+    };
+    read().with_context(|| format!("{}", p.display()))
+}
+
+impl System for Path {
+    fn paths(&self) -> Result<Vec<String>> {
+        walk(self)
+    }
+    fn machos(&self, rels: &mut dyn Iterator<Item = &String>, each: &mut dyn FnMut(&str, Vec<u8>) -> Result<()>) -> Result<()> {
+        for rel in rels {
+            if let Some(d) = read_macho(&self.join(rel), 0, None)? {
+                each(rel, d)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The tree the volume is written from (anathema-core has no folder to look at). Ask before the files are compressed.
+pub struct ImageTree<'a> {
+    tree: &'a crate::apfs_tree_write::Tree,
+    files: BTreeMap<String, usize>,
+}
+
+impl<'a> ImageTree<'a> {
+    pub fn new(tree: &'a crate::apfs_tree_write::Tree) -> Result<Self> {
+        use crate::apfs_tree_write::Kind;
+        let dirs: BTreeMap<usize, (usize, &str)> = tree.ents.iter().filter(|e| matches!(tree.inodes[e.ino].kind, Kind::Dir)).map(|e| (e.ino, (e.parent, e.name.as_str()))).collect();
+        let mut files = BTreeMap::new();
+        for e in tree.ents.iter().filter(|e| matches!(tree.inodes[e.ino].kind, Kind::File)) {
+            let (mut names, mut at) = (vec![e.name.as_str()], e.parent);
+            while at != 0 {
+                let (up, name) = dirs.get(&at).with_context(|| format!("{} is in a folder without a name", e.name))?;
+                ensure!(names.len() < 1024, "{} is in a folder loop", e.name);
+                names.push(name);
+                at = *up;
+            }
+            names.reverse();
+            files.insert(names.join("/"), e.ino);
+        }
+        Ok(ImageTree { tree, files })
+    }
+}
+
+impl System for ImageTree<'_> {
+    fn paths(&self) -> Result<Vec<String>> {
+        Ok(self.files.keys().cloned().collect())
+    }
+    fn machos(&self, rels: &mut dyn Iterator<Item = &String>, each: &mut dyn FnMut(&str, Vec<u8>) -> Result<()>) -> Result<()> {
+        use crate::apfs_tree_write::Data;
+        for rel in rels {
+            let ino = &self.tree.inodes[self.files[rel]];
+            let d = match &ino.data {
+                Data::None => None,
+                Data::Path(p) => read_macho(p, 0, Some(ino.size))?,
+                Data::Slice(p, off) => read_macho(p, *off, Some(ino.size))?,
+                Data::Bytes(b) => b.get(..4).is_some_and(is_macho_magic).then(|| b.clone()),
+            };
+            if let Some(d) = d {
+                each(rel, d)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A volume named M27 that something else wrote (the install guest): `open` opens its container, once per thread.
+pub struct Written<F>(pub F);
+
+impl<F: Fn() -> Result<crate::apfs::Container> + Sync> Written<F> {
+    fn volume<T>(&self, f: impl FnOnce(&crate::apfs::Volume) -> Result<T>) -> Result<T> {
+        let c = (self.0)()?;
+        let n = c.volumes()?.iter().position(|v| v.name == VOLUME).with_context(|| format!("no volume named {VOLUME}"))?;
+        f(&c.open_volume(n)?)
+    }
+}
+
+const VOLUME: &str = "M27";
+
+impl<F: Fn() -> Result<crate::apfs::Container> + Sync> System for Written<F> {
+    fn paths(&self) -> Result<Vec<String>> {
+        self.volume(|v| {
+            let mut out = vec![];
+            let mut st = vec![(v.lookup("/", true)?.id, String::new())];
+            while let Some((id, dir)) = st.pop() {
+                for e in v.list_dir(id)? {
+                    let rel = if dir.is_empty() { e.name.clone() } else { format!("{dir}/{}", e.name) };
+                    match e.kind_char() {
+                        'd' => st.push((e.id, rel)),
+                        '-' => out.push(rel),
+                        _ => {}
                     }
                 }
             }
-        }
+            out.sort();
+            Ok(out)
+        })
     }
-    Ok(None)
+    fn machos(&self, rels: &mut dyn Iterator<Item = &String>, each: &mut dyn FnMut(&str, Vec<u8>) -> Result<()>) -> Result<()> {
+        self.volume(|v| {
+            for rel in rels {
+                let ino = v.lookup(rel, false)?;
+                let mut head = Head::default();
+                // a big file that is no Mach-O (a cache) is not read past its start
+                let r = v.write_file(&ino, &mut head, &mut |_| {});
+                if head.other {
+                    continue;
+                }
+                r.with_context(|| rel.clone())?;
+                if head.data.len() >= 4 {
+                    each(rel, head.data)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Keeps what is written to it, and refuses more once the start is not a Mach-O's.
+#[derive(Default)]
+struct Head {
+    data: Vec<u8>,
+    other: bool,
+}
+
+impl std::io::Write for Head {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.data.extend_from_slice(b);
+        if self.data.len() >= 4 && !is_macho_magic(&self.data[..4]) {
+            self.other = true;
+            return Err(std::io::Error::other("not a Mach-O"));
+        }
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The payload's m27aot outputs: the tree paths aot/list.tsv installs them at, and the cdhashes of their slices.
@@ -463,25 +629,17 @@ pub fn read_aot(list_tsv: &Path) -> Result<Aot> {
     Ok(aot)
 }
 
-fn scan_file(root: &Path, rel: &str, aot: &Aot, orig_root: Option<&Path>) -> Result<Vec<Row>> {
-    use std::io::Read;
-    let p = root.join(rel);
-    let mut f = std::fs::File::open(&p).with_context(|| format!("{}", p.display()))?;
-    let mut m = [0u8; 4];
-    if f.read(&mut m)? < 4 || !is_macho_magic(&m) {
-        return Ok(vec![]);
-    }
-    let d = std::fs::read(&p).with_context(|| format!("{}", p.display()))?;
+fn scan_file(rel: &str, d: &[u8], aot: &Aot, orig_root: Option<&(impl Originals + ?Sized)>) -> Result<Vec<Row>> {
     let mut orig: Option<Option<String>> = None; // read once per file, and only when a slice needs it
     let mut rows = vec![];
-    for (i, s) in x86_64_slices(&d).into_iter().enumerate() {
+    for (i, s) in x86_64_slices(d).into_iter().enumerate() {
         let sig = signature(s);
         let aot = sig.as_ref().is_some_and(|s| s.cds.iter().any(|c| aot.hashes.contains_key(&c.cdhash)));
         let needs = !aot && sig.as_ref().is_some_and(|s| s.verified() && s.adhoc());
         let o = match (needs, orig_root) {
             (true, Some(r)) => {
                 if orig.is_none() {
-                    orig = Some(apple_original(r, rel)?);
+                    orig = Some(r.ident(rel)?);
                 }
                 match orig.as_ref().unwrap() {
                     Some(id) => Original::Apple(id),
@@ -504,8 +662,8 @@ fn scan_file(root: &Path, rel: &str, aot: &Aot, orig_root: Option<&Path>) -> Res
 /// Each CodeDirectory of a listed slice contributes its cdhash (a signature with SHA-1 and SHA-256 directories has
 /// two), so the answer does not depend on which directory a caller ranks first (Security.framework and the kernel rank
 /// them differently: spec 05-answers Q2).
-pub fn build(root: &Path, aot: &Aot, orig_root: Option<&Path>, jobs: usize) -> Result<(Vec<Entry>, Vec<Row>)> {
-    let files = walk(root)?;
+pub fn build<O: Originals + ?Sized>(root: &(impl System + ?Sized), aot: &Aot, orig_root: Option<&O>, jobs: usize) -> Result<(Vec<Entry>, Vec<Row>)> {
+    let files = root.paths()?;
     let have: BTreeSet<&str> = files.iter().map(String::as_str).collect();
     let jobs = jobs.max(1);
     let mut rows: Vec<Row> = vec![];
@@ -513,10 +671,17 @@ pub fn build(root: &Path, aot: &Aot, orig_root: Option<&Path>, jobs: usize) -> R
         let hs: Vec<_> = (0..jobs)
             .map(|k| {
                 let files = &files;
-                sc.spawn(move || files.iter().skip(k).step_by(jobs).map(|r| scan_file(root, r, aot, orig_root)).collect::<Vec<_>>())
+                sc.spawn(move || {
+                    let mut rows = vec![];
+                    root.machos(&mut files.iter().skip(k).step_by(jobs), &mut |rel, d| {
+                        rows.extend(scan_file(rel, &d, aot, orig_root)?);
+                        Ok(())
+                    })?;
+                    Ok(rows)
+                })
             })
             .collect();
-        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
     for r in results {
         rows.extend(r?);
@@ -559,6 +724,27 @@ pub fn build(root: &Path, aot: &Aot, orig_root: Option<&Path>, jobs: usize) -> R
         }
     }
     Ok((entries, rows))
+}
+
+/// The start of the room a prebuilt AnathemaAMFI has for a list (tools/m27/kext/AnathemaAMFI/build.sh makes it).
+const SLOT_MARK: &[u8; 16] = b"AnathemaTCSlot1\0";
+
+/// Puts a list into a prebuilt AnathemaAMFI, or into a kernel collection linked with one, for installs that have no
+/// compiler. The room is the mark, its capacity u32, the list's length u32 (0: no list) and the bytes. Everything is
+/// checked before a byte changes.
+pub fn embed(image: &mut [u8], list: &[u8]) -> Result<()> {
+    decode(list).context("the trust cache")?;
+    let mut at = image.windows(SLOT_MARK.len()).enumerate().filter(|(_, w)| w == SLOT_MARK).map(|(i, _)| i);
+    let start = at.next().context("no room for a trust cache in this AnathemaAMFI (built before it had one)")?;
+    ensure!(at.next().is_none(), "more than one place for a trust cache");
+    let head = start + SLOT_MARK.len();
+    let cap = le32(image, head).context("cut short")? as usize;
+    ensure!(list.len() <= cap, "the trust cache has {} bytes, AnathemaAMFI has room for {cap}", list.len());
+    let room = image.get_mut(head + 8..head + 8 + cap).context("the room for the trust cache is cut short")?;
+    room.fill(0);
+    room[..list.len()].copy_from_slice(list);
+    image[head + 4..head + 8].copy_from_slice(&(list.len() as u32).to_le_bytes());
+    Ok(())
 }
 
 /// The tree-relative paths of the payload's aot/list.tsv (first column).
