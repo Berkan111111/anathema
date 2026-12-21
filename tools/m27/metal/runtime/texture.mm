@@ -7,6 +7,7 @@
 #import "texture.h"
 #import "encoders.h"
 #include "twin.h"
+#include "calltimes.h"
 #include <algorithm>
 
 // linear textures over a buffer come and go with their buffers, one or two per command buffer while WindowServer
@@ -25,6 +26,12 @@ static uint64_t gRecImageBytes;
 static constexpr uint64_t kRecImageMax = 128ull << 20;
 static std::atomic<uint32_t> gRecImageMade{0}, gRecImageReused{0};
 
+static int anaStepClear()
+{
+	static const int id = anaStepId("texture: clear and wait (immediate)");
+	return id;
+}
+
 static RecKey recKey(const AnaImage *im)
 {
 	return {(int)im->vkFormat, im->usage, im->createFlags, im->extent.width, im->extent.height};
@@ -32,6 +39,7 @@ static RecKey recKey(const AnaImage *im)
 
 AnaImage::~AnaImage()
 {
+	ANA_STEP("texture: image destroyed or kept");
 	AnaVk *vk = AnaVk::get();
 	if (recycle && image && mem && !surface) {
 		std::lock_guard<std::mutex> g(gRecImagesLock);
@@ -226,6 +234,7 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 
 	VkFormatProperties fp{};
 	{
+		ANA_STEP("texture: vkGetPhysicalDeviceFormatProperties");
 		vk->vkGetPhysicalDeviceFormatProperties(vk->phys, _fmt->vk, &fp);
 	}
 	VkFormatFeatureFlags ff = fp.optimalTilingFeatures;
@@ -335,6 +344,7 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 	if (!reused) {
 		bool created;
 		{
+			ANA_STEP("texture: vkCreateImage");
 			created = vk->vkCreateImage(vk->dev, &ii, nullptr, &img->image) == VK_SUCCESS;
 		}
 		if (!created) {
@@ -344,6 +354,7 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 		}
 		VkMemoryRequirements req;
 		{
+			ANA_STEP("texture: vkGetImageMemoryRequirements");
 			vk->vkGetImageMemoryRequirements(vk->dev, img->image, &req);
 		}
 		int type = -1;
@@ -360,6 +371,7 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 		mai.memoryTypeIndex = (uint32_t)type;
 		bool got;
 		{
+			ANA_STEP("texture: vkAllocateMemory");
 			got = vk->vkAllocateMemory(vk->dev, &mai, nullptr, &img->mem) == VK_SUCCESS;
 		}
 		if (!got) {
@@ -378,6 +390,7 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 	VkImageAspectFlags asp = img->aspects;
 	// one layout for the image's whole life; new textures read as zero (deterministic, like new buffers). A reused one is
 	// in that layout already and is overwritten from its buffer before any use
+	AnaStepTimer clearStep(anaStepClear());
 	if (!reused) vk->immediate([&](VkCommandBuffer cb) {
 		VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
 		b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
