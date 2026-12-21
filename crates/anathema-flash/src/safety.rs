@@ -18,6 +18,8 @@ pub enum Refusal {
     Changed,
     /// the confirmation typed does not match the drive's name
     NotConfirmed,
+    /// the copy of macOS needs 512-byte logical sectors; 0 is a drive that does not say
+    Sector(u64),
 }
 
 impl Refusal {
@@ -29,6 +31,7 @@ impl Refusal {
             Refusal::Gone => "disk-gone",
             Refusal::Changed => "disk-changed",
             Refusal::NotConfirmed => "not-confirmed",
+            Refusal::Sector(_) => "sector-size",
         }
     }
 
@@ -41,6 +44,8 @@ impl Refusal {
             Refusal::Gone => "That drive is not plugged in any more.".into(),
             Refusal::Changed => "That drive changed since you picked it. Pick it again.".into(),
             Refusal::NotConfirmed => "The name typed does not match the drive, so nothing was erased.".into(),
+            Refusal::Sector(0) => "This drive does not say how large its sectors are, so the copy of macOS cannot be put on it. Write it without the copy.".into(),
+            Refusal::Sector(n) => format!("This drive has sectors of {n} bytes, and the copy of macOS can only be put on a drive with 512-byte sectors. Write it without the copy."),
         }
     }
 }
