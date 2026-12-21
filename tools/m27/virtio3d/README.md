@@ -5,7 +5,7 @@ virtio-gpu backend speaks the device's 3D commands and offers them to user space
 client, which gives a guest driver what Linux's virtgpu DRM interface gives Mesa. Mesa's Venus driver, with a backend for
 that user client, gives macOS programs Vulkan on the host's GPU (and lavapipe, Mesa's CPU driver, gives every machine
 Vulkan on the processor). This folder has the Mesa patches, the build and the tests. Nothing here changes std VGA,
-Intel or any machine without a virtio-gpu device, and the 3D side is off unless the boot-arg `anvgpu3d=1` turns it on.
+Intel or any machine without a virtio-gpu device. The 3D side is on where the device offers VIRGL; boot-arg `anvgpu3d=0` turns it off.
 
 | Part | Where | Licence |
 |---|---|---|
@@ -27,11 +27,11 @@ The step-1 QEMU: QEMU with `--enable-virglrenderer --enable-opengl`, virglrender
     -object memory-backend-memfd,id=mem,size=...,share=on -machine q35,memory-backend=mem
     -device virtio-vga-gl,blob=true,venus=on,hostmem=4G -display egl-headless,rendernode=/dev/dri/renderD128
 
-and `VK_DRIVER_FILES` in QEMU's environment to pick the host GPU. The stick needs AnathemaFB (it takes a virtio-gpu without `anfb`; `anfb=0` turns it off) and `anvgpu3d=1` (`M27_VULKAN=venus`).
+and `VK_DRIVER_FILES` in QEMU's environment to pick the host GPU. The stick needs AnathemaFB (it takes a virtio-gpu without `anfb`; `anfb=0` turns it off) (3D needs no boot-arg; `M27_VULKAN=venus`).
 
 ## Kernel
 
-With boot-arg `anvgpu3d=1` (off by default: the device is then driven as a display only), AnathemaFB negotiates
+Unless boot-arg `anvgpu3d=0` (the device is then driven as a display only), AnathemaFB negotiates
 VIRGL and CONTEXT_INIT where offered, reads the
 capsets, finds the host-visible region (shared memory capability, id 1) and publishes `AnathemaVirtGPU` under output
 0's framebuffer. One connection to it is what a DRM file is on Linux: one context (capset and up to 64 rings),
