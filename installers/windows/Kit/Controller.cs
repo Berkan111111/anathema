@@ -22,6 +22,9 @@ public sealed class Problem
     public bool Declined { get; init; }
 }
 
+/// <summary>What <c>macos-info</c> said the copy of macOS needs, in bytes: its download and the smallest drive.</summary>
+public sealed record MacOsInfo(long Download, long Drive);
+
 /// <summary>
 /// The flow: Welcome, Getting the installer, Choose a USB drive, Confirm the erase, Writing, Done.
 /// No UI types here. Views read the properties and listen to <see cref="Changed"/>, which can fire on any thread.
@@ -40,7 +43,13 @@ public sealed class Controller : IDisposable
     private int _refreshing;
     private string _imagePath = "";
     private string _imageSha = "";
+    private string _macPath = "";
+    private bool _askedMacOs;
+    private long _stepFrom = -1;
     private readonly List<string> _notes = new();
+
+    /// <summary>The steps after which a failed write has left a good installer on the drive.</summary>
+    private static readonly string[] CopySteps = { "write-macos", "readback-macos", "table" };
 
     /// <param name="runner">Null when the helper program is missing.</param>
     /// <param name="refreshInterval">How often the drive list updates by itself. Zero turns it off.</param>
@@ -71,6 +80,15 @@ public sealed class Controller : IDisposable
     public bool Cancelling { get; private set; }
     public bool Checking { get; private set; }
 
+    /// <summary>Null when the copy of macOS is not offered (also by a helper too old to know it).</summary>
+    public MacOsInfo? MacOs { get; private set; }
+    public bool WantsMacOs { get; private set; }
+    /// <summary>The chosen drive, while its copy downloads or after that failed. The screen stays ChooseDrive.</summary>
+    public Drive? CopyingFor { get; private set; }
+    public bool IsCopying => CopyingFor is not null && Problem is null;
+    /// <summary>The write stopped after the installer itself was written and checked.</summary>
+    public bool CopyWriteFailed { get; private set; }
+
     public IReadOnlyList<string> Notes
     {
         get
@@ -83,7 +101,7 @@ public sealed class Controller : IDisposable
     }
 
     public int ProgressPercent => Format.Percent(ProgressDone, ProgressTotal);
-    public string ProgressLine => Format.ProgressLine(ProgressDone, ProgressTotal, _stepClock.Elapsed);
+    public string ProgressLine => Format.ProgressLine(ProgressDone, ProgressTotal, _stepClock.Elapsed, Math.Max(0, _stepFrom));
 
     /// <summary>The window must not close: the drive is half written.</summary>
     public bool IsWriting => Screen == Screen.Writing && Problem is null;
@@ -98,6 +116,7 @@ public sealed class Controller : IDisposable
         StepTitle = "";
         ProgressDone = 0;
         ProgressTotal = 0;
+        _stepFrom = -1;
         _stepClock.Restart();
         lock (_gate)
         {
@@ -111,12 +130,25 @@ public sealed class Controller : IDisposable
         {
             case "step":
                 StepId = e.Id;
-                StepTitle = e.Title;
+                // the steps of the macOS copy have the app's own titles
+                StepTitle = e.Id switch
+                {
+                    "macos" => "Downloading macOS",
+                    "write-macos" => "Copying macOS to the drive",
+                    "readback-macos" => "Checking the copy",
+                    "table" => "Finishing the drive",
+                    _ => e.Title,
+                };
                 ProgressDone = 0;
                 ProgressTotal = 0;
+                _stepFrom = -1;
                 _stepClock.Restart();
                 break;
             case "progress":
+                if (_stepFrom < 0)
+                {
+                    _stepFrom = e.Done;
+                }
                 ProgressDone = e.Done;
                 ProgressTotal = e.Total;
                 break;
@@ -161,6 +193,7 @@ public sealed class Controller : IDisposable
         ResetProgress();
         _imagePath = "";
         _imageSha = "";
+        _macPath = "";
         var cts = new CancellationTokenSource();
         _cts = cts;
         Raise();
@@ -204,6 +237,7 @@ public sealed class Controller : IDisposable
             Notice = "";
             DriveListLoaded = false;
             Drives = Array.Empty<Drive>();
+            await AskMacOsAsync().ConfigureAwait(false);
             Screen = Screen.ChooseDrive;
             Raise();
             StartTimer();
@@ -230,6 +264,141 @@ public sealed class Controller : IDisposable
         catch (ObjectDisposedException)
         {
         }
+    }
+
+    // The copy of macOS
+
+    /// <summary>Asked once, without network. A helper that does not know the command fails: not offered.</summary>
+    private async Task AskMacOsAsync()
+    {
+        if (_askedMacOs || _runner is null)
+        {
+            return;
+        }
+        _askedMacOs = true;
+        FlashEvent? info = null;
+        var r = await _runner.RunAsync(
+            new[] { "macos-info", "--json" },
+            e => { if (e.Kind == "macos") { info = e; } },
+            CancellationToken.None).ConfigureAwait(false);
+        MacOs = r.Success && info is { Available: true } ? new MacOsInfo(info.Download, info.DriveBytes) : null;
+    }
+
+    public void SetWantsMacOs(bool on)
+    {
+        if (Screen != Screen.ChooseDrive || CopyingFor is not null)
+        {
+            return;
+        }
+        WantsMacOs = on && MacOs is not null;
+        Raise();
+    }
+
+    /// <summary>The copy is wanted and this drive cannot hold it.</summary>
+    public bool TooSmall(Drive drive) => WantsMacOs && MacOs is { } m && drive.Size < m.Drive;
+
+    /// <summary>A drive was chosen: on to Confirm, downloading the copy first when it is wanted and not here yet.</summary>
+    public async Task ChooseAsync(Drive drive)
+    {
+        if (WantsMacOs && _macPath.Length == 0)
+        {
+            await FetchCopyAsync(drive).ConfigureAwait(false);
+            return;
+        }
+        Select(drive);
+    }
+
+    /// <summary>Also "Try again": the helper carries on with the download by itself.</summary>
+    private async Task FetchCopyAsync(Drive drive)
+    {
+        if (_runner is null || Screen != Screen.ChooseDrive || !drive.Ok || TooSmall(drive) || _cts is not null)
+        {
+            return;
+        }
+        StopTimer();
+        CopyingFor = drive;
+        Problem = null;
+        Cancelling = false;
+        Notice = "";
+        ResetProgress();
+        var cts = new CancellationTokenSource();
+        _cts = cts;
+        Raise();
+
+        var macPath = "";
+        FlashResult r;
+        try
+        {
+            r = await _runner.RunAsync(
+                new[] { "fetch", "--json", "--cache", _cacheDir, "--macos" },
+                e =>
+                {
+                    if (e.Kind == "fetched" && e.Path.Length > 0 && e.Sha256.Length > 0)
+                    {
+                        _imagePath = e.Path;
+                        _imageSha = e.Sha256;
+                    }
+                    else if (e.Kind == "macos-fetched")
+                    {
+                        macPath = e.Path;
+                    }
+                    OnProgressEvent(e);
+                },
+                cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            cts.Dispose();
+            _cts = null;
+        }
+
+        if (r.Cancelled)
+        {
+            LeaveCopy();
+            return;
+        }
+        if (r.Success && macPath.Length > 0)
+        {
+            _macPath = macPath;
+            CopyingFor = null;
+            Select(drive);
+            return;
+        }
+        Problem = FromResult(r, r.Success ? "The copy of macOS did not arrive." : null);
+        Raise();
+    }
+
+    /// <summary>Stops the download (it resumes next time), or puts away its failure: back to the drives.</summary>
+    public void CancelCopy()
+    {
+        if (CopyingFor is null)
+        {
+            return;
+        }
+        if (_cts is null)
+        {
+            LeaveCopy();
+            return;
+        }
+        Cancelling = true;
+        Raise();
+        try
+        {
+            _cts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void LeaveCopy()
+    {
+        CopyingFor = null;
+        Problem = null;
+        Cancelling = false;
+        Raise();
+        StartTimer();
+        _ = RefreshDrivesAsync();
     }
 
     // Choose a USB drive
@@ -313,7 +482,8 @@ public sealed class Controller : IDisposable
 
     public void Select(Drive drive)
     {
-        if (Screen != Screen.ChooseDrive || !drive.Ok)
+        if (Screen != Screen.ChooseDrive || !drive.Ok || CopyingFor is not null || TooSmall(drive) ||
+            (WantsMacOs && _macPath.Length == 0))
         {
             return;
         }
@@ -411,6 +581,7 @@ public sealed class Controller : IDisposable
 
         Problem = null;
         NextSteps = Array.Empty<string>();
+        CopyWriteFailed = false;
         Screen = Screen.Writing;
         ResetProgress();
         Raise();
@@ -425,6 +596,11 @@ public sealed class Controller : IDisposable
             "--size", picked.Size.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "--confirm", name,
         };
+        if (WantsMacOs)
+        {
+            args.Add("--macos");
+            args.Add(_macPath);
+        }
         var r = await _runner.WriteAsync(args, OnProgressEvent).ConfigureAwait(false);
 
         if (r.Success && r.SawDone)
@@ -437,6 +613,8 @@ public sealed class Controller : IDisposable
             Raise();
             return;
         }
+        // the installer is already good then: the helper says so, and nothing here may say otherwise
+        CopyWriteFailed = !r.Declined && r.LastError is not null && CopySteps.Contains(StepId);
         Problem = r.Declined
             ? new Problem { Message = ElevatedWriter.DeclinedText, Declined = true }
             : FromResult(r, r.Success ? "The drive was not confirmed as written." : null);
@@ -456,6 +634,11 @@ public sealed class Controller : IDisposable
             await BeginAsync().ConfigureAwait(false);
             return;
         }
+        if (Screen == Screen.ChooseDrive && CopyingFor is { } drive)
+        {
+            await FetchCopyAsync(drive).ConfigureAwait(false);
+            return;
+        }
         if (Screen == Screen.Writing)
         {
             Problem = null;
@@ -467,7 +650,7 @@ public sealed class Controller : IDisposable
             }
             Selected = null;
             Typed = "";
-            Notice = "If writing had started, the drive may be incomplete. Unplug it, plug it back in and pick it again.";
+            Notice = CopyWriteFailed ? "" : "If writing had started, the drive may be incomplete. Unplug it, plug it back in and pick it again.";
             Screen = Screen.ChooseDrive;
             Raise();
             StartTimer();

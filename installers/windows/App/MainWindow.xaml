@@ -169,7 +169,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <Rectangle Width="7" Height="7" Fill="{StaticResource InkBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,8,0,0" />
                                                 <TextBlock Grid.Column="1" Style="{StaticResource VoiceBody}"
-                                                           Text="A connection for a download of about 1.5 GB. If it stops, it carries on where it left off." />
+                                                           Text="A connection for a download of about 150 MB. If it stops, it carries on where it left off." />
                                             </Grid>
                                         </StackPanel>
 
@@ -228,6 +228,37 @@
                                     <StackPanel x:Name="ChoosePanel" Spacing="12">
                                         <TextBlock Style="{StaticResource VoiceTitle}"
                                                    Text="Choose the USB drive for the installer. Nothing is erased until you confirm." />
+                                        <StackPanel x:Name="MacOption" Spacing="2" Visibility="Collapsed">
+                                            <CheckBox x:Name="MacCheck"
+                                                      AutomationProperties.Name="Also put macOS on this drive"
+                                                      Click="MacCheck_Click">
+                                                <CheckBox.Resources>
+                                                    <!-- DESIGN.md 5.4: paper box, ink border and check -->
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUnchecked" Color="#FFFFFF" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUncheckedPointerOver" Color="#EFEFF0" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUncheckedPressed" Color="#EFEFF0" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#FFFFFF" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#EFEFF0" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="#EFEFF0" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUnchecked" Color="#111111" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUncheckedPointerOver" Color="#111111" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUncheckedPressed" Color="#111111" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#111111" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#111111" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="#111111" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#111111" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#111111" />
+                                                    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#111111" />
+                                                    <Thickness x:Key="CheckBoxBorderThemeThickness">2</Thickness>
+                                                </CheckBox.Resources>
+                                                <TextBlock Text="Also put macOS on this drive" Style="{StaticResource VoiceBody}"
+                                                           Foreground="{StaticResource InkBrush}" />
+                                            </CheckBox>
+                                            <TextBlock Style="{StaticResource VoiceSmall}" Margin="28,0,0,0">
+                                                <Run x:Name="MacNoteText" /><Hyperlink NavigateUri="https://www.apple.com/legal/sla/"
+                                                           Foreground="{StaticResource Ink2Brush}"><Run Text="Apple’s software license." /></Hyperlink>
+                                            </TextBlock>
+                                        </StackPanel>
                                         <TextBlock x:Name="LookingText" Text="Looking for USB drives…" Style="{StaticResource VoiceItem}" />
                                         <Grid x:Name="NoDriveNotice" ColumnSpacing="12">
                                             <Grid.ColumnDefinitions>

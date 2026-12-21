@@ -61,6 +61,12 @@ public sealed class FlashEvent
     // next
     public IReadOnlyList<string> Steps { get; init; } = Array.Empty<string>();
 
+    // macos (macos-info)
+    public bool Available { get; init; }
+    public long Download { get; init; }
+    /// <summary>The smallest drive that holds the copy.</summary>
+    public long DriveBytes { get; init; }
+
     // disk
     public Drive? Disk { get; init; }
 
@@ -96,6 +102,10 @@ public sealed class FlashEvent
                     return new FlashEvent { Kind = kind, Disk = ParseDrive(root) };
                 case "fetched":
                     return new FlashEvent { Kind = kind, Path = Str(root, "path"), Sha256 = Str(root, "sha256"), Version = Str(root, "version") };
+                case "macos":
+                    return new FlashEvent { Kind = kind, Available = Bool(root, "available"), Download = Num(root, "download"), DriveBytes = Num(root, "drive") };
+                case "macos-fetched":
+                    return new FlashEvent { Kind = kind, Path = Str(root, "path") };
                 case "next":
                     return new FlashEvent { Kind = kind, Steps = StrList(root, "steps") };
                 case "error":
