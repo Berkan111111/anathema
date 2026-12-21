@@ -116,6 +116,11 @@ static const char gated[] =
 	 * 181-185: who TCC asks, whose quarantine a download gets) */
 	"com.apple.private.responsibility.\0"
 	/* task ports */
+	/* another process's task port: read and write its memory, run code in it (task_for_pid). get-task-allow is not
+	 * here: it is the target's own "I may be debugged", Apple gives it to ad-hoc builds, and without these keys it
+	 * reaches no further than the uid and developer-mode checks */
+	"task_for_pid-allow\0"
+	"com.apple.system-task-ports\0"
 	/* amfi */
 	/* rootless */
 	/* security */

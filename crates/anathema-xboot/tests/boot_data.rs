@@ -422,6 +422,12 @@ mod entitlements {
         // family stays as declared.
         let families: &[(&str, bool)] = &[
             // task ports
+            ("task_for_pid-allow", true),
+            ("com.apple.system-task-ports", true),
+            ("com.apple.system-task-ports.name.safe", true),
+            ("com.apple.system-task-ports.control", true),
+            ("com.apple.security.get-task-allow", false),
+            ("task_for_pid", false),
             // amfi
             // rootless
             // security
