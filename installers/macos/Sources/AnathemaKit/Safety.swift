@@ -40,6 +40,19 @@ public enum Safety {
         return trimmed(Double(bytes) / 1_000_000) + " MB"
     }
 
+    /// A download as "about X" wants it: whole gigabytes, or the plain size below one.
+    public static func roundSize(_ bytes: Int) -> String {
+        bytes < 1_000_000_000 ? formatSize(bytes) : "\(Int((Double(bytes) / 1_000_000_000).rounded())) GB"
+    }
+
+    /// The size on the box of the smallest drive that holds `bytes`. Drives hold a little less than they say
+    /// (a "16 GB" one about 15.5).
+    public static func soldSize(_ bytes: Int) -> String {
+        let sizes = [4, 8, 16, 32, 64, 128, 256, 512]
+        guard let gb = sizes.first(where: { bytes <= $0 * 968_750_000 }) else { return formatSize(bytes) }
+        return "\(gb) GB"
+    }
+
     private static func trimmed(_ v: Double) -> String {
         let s = String(format: "%.1f", v)
         return s.hasSuffix(".0") ? String(s.dropLast(2)) : s

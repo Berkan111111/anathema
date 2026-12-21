@@ -39,9 +39,10 @@ public enum Elevation {
         return ["-e", script]
     }
 
-    /// The arguments of `anathema-flash write`.
-    public static func writeArguments(image: String, sha256: String, drive: Drive) -> [String] {
+    /// The arguments of `anathema-flash write`. `macOS` is the copy to put on the drive too.
+    public static func writeArguments(image: String, sha256: String, drive: Drive, macOS: String? = nil) -> [String] {
         ["write", "--json", "--image", image, "--sha256", sha256, "--disk", drive.id, "--model", drive.model,
          "--size", String(drive.size), "--confirm", Safety.confirmationName(for: drive)]
+            + (macOS.map { ["--macos", $0] } ?? [])
     }
 }
