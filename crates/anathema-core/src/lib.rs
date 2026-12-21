@@ -16,6 +16,8 @@ mod importcheck;
 mod inputs;
 mod direct;
 mod kc;
+mod media;
+mod media_manifest;
 mod payload;
 mod report;
 mod root;
@@ -30,7 +32,7 @@ use std::path::PathBuf;
 const USAGE: &str = "usage: anathema-core <command>
   check
   disks
-  fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy]
+  fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy] [--media PATH]
   build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--target PARTITION [--target-reserve BYTES]]
   write-stick --disk ID --confirm ID --out DIR [--allow-fixed]
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
@@ -133,6 +135,8 @@ fn run(argv: &[String]) -> Result<i32> {
         "build" => build::run(&a)?,
         "write-stick" => stick::run(&a)?,
         "report" => report::run(&a)?,
+        // maintainers: writes crates/anathema-mediapack/data/macos.txt
+        "media-manifest" => media_manifest::run(&a)?,
         // development: the volume from the entry lists against the host tree (compare.rs)
         "compare-direct" => compare::run(&a)?,
         _ => bail!("{USAGE}"),
