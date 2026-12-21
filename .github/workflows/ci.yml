@@ -111,6 +111,10 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: tools/m27/kext/AnathemaPS2
         run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/ps2-test" && "$RUNNER_TEMP/ps2-test"
+      - name: Test the framebuffer driver's probe policy
+        if: runner.os == 'Linux'
+        working-directory: tools/m27/kext/AnathemaFB
+        run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/fb-test" && "$RUNNER_TEMP/fb-test"
       - name: Updater (signed ESP updates)
         if: runner.os != 'Windows'
         run: cargo test --locked -p anathema-update

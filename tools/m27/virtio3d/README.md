@@ -27,7 +27,7 @@ The step-1 QEMU: QEMU with `--enable-virglrenderer --enable-opengl`, virglrender
     -object memory-backend-memfd,id=mem,size=...,share=on -machine q35,memory-backend=mem
     -device virtio-vga-gl,blob=true,venus=on,hostmem=4G -display egl-headless,rendernode=/dev/dri/renderD128
 
-and `VK_DRIVER_FILES` in QEMU's environment to pick the host GPU. The stick needs AnathemaFB with `anfb=1 anvgpu3d=1` (`M27_VULKAN=venus`).
+and `VK_DRIVER_FILES` in QEMU's environment to pick the host GPU. The stick needs AnathemaFB (it takes a virtio-gpu without `anfb`; `anfb=0` turns it off) and `anvgpu3d=1` (`M27_VULKAN=venus`).
 
 ## Kernel
 
