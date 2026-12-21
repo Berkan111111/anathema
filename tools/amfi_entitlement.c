@@ -125,6 +125,8 @@ static const char gated[] =
 	/* AMFI's own: which code it trusts and whose task ports it hands out (can-load-cdhash, can-execute-cdhash, ...) */
 	"com.apple.private.amfi.\0"
 	/* rootless */
+	/* SIP: write protected locations and storage, pass the protection on to children (install.heritable, storage.*) */
+	"com.apple.rootless.\0"
 	/* security */
 	"";
 

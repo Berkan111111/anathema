@@ -434,6 +434,10 @@ mod entitlements {
             ("com.apple.private.amfi.can-allow-task-for-pid", true),
             ("com.apple.private.amfiX", false),
             // rootless
+            ("com.apple.rootless.install", true),
+            ("com.apple.rootless.install.heritable", true),
+            ("com.apple.rootless.storage.TCC", true),
+            ("com.apple.rootlessX", false),
             // security
         ];
         let decl: String = families.iter().map(|(k, _)| format!("<key>{k}</key><true/>")).collect();
