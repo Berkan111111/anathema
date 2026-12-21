@@ -45,6 +45,47 @@ Photos show the desktop, Dock, Terminal, and System Settings > Displays with "Od
 
 There is **no graphics acceleration**. WindowServer draws in software.
 
+## Blackwell (branch agent/nvclean-blackwell, not run yet)
+
+Blackwell GB20x support builds, passes the host checks, and has **not run on a card**. What it adds, all from NVIDIA's
+open modules 620.70.06 (details in [docs/DESIGN.md](docs/DESIGN.md), "Card families" and "Large BAR1"):
+
+- GB20x cards are told by `PMC_BOOT_42` (Turing still by device ID). They use `gsp_ga10x.bin` + `ucodes_ga10x.bin`,
+  pinned by SHA-256, read from `/private/var/db/nvclean/` because they do not fit in the kext collection (README).
+- RM boots GSP through FSP on Blackwell (`kgspBootstrap_GH100`); nothing in the OS layer changes for it.
+- The registers the driver touches itself have a Blackwell table: BAR1 bind at 0xB80F60/64, PRAMIN window at 0x10FD40,
+  page-table format 3. Turing's table is the old values, checked by `tools/hostcheck.c`.
+- Large BAR1: RM is limited to the first 256 MB of a larger BAR1, with static BAR1 off; the CPU-reachable part of BAR1
+  is worked out from the root port window and the address width. `nvc_bar1mb` changes it.
+- Ampere and Ada would use the same firmware and Turing's registers: refused unless `nvc_untested=1`.
+
+- `nvc_mock=1`: a test hook for a mock NVIDIA device in QEMU (no GSP, no display engine). NVIDIA's code is not run;
+  NVClean's own BAR1 test (every power of two up to the BAR size, read back and through PRAMIN) and a display start at
+  the boot mode with the real hand-over run instead, as numbered steps (`nvc_pause`, `nvc_stop`), with
+  `nvc_mock_fail=` / `nvc_mock_hang=` (stages `start`, `bar1test`, `surface`, `pattern`, `modeset`). Off by default.
+- Found with the mock: macOS 27.3's PCI configurator gives a BAR1 of 2 GiB or more an unusable address, so NVClean
+  leaves the card alone. Large resizable BARs may need the loader to shrink BAR1 to 256 MiB before macOS starts
+  (BLACKWELL-TESTS.md); until then, resizable BAR off.
+
+Test plan for the first card: [docs/BLACKWELL-TESTS.md](docs/BLACKWELL-TESTS.md).
+
+Smoke test for a GTX 1650 (TU116) before anything of this branch merges: [docs/TU116-SMOKE.md](docs/TU116-SMOKE.md).
+
+### Provenance: notes from a team that read another driver were used
+
+This branch and destinal's later NVClean branches **did use** facts-only notes (nv-cleanroom/spec 01-04 on destinal's
+side) written by a separate team that had read NullMoth's driver. No code, names or structure of that driver are in
+NVClean, and nobody who wrote NVClean code read it; but the notes did inform facts and some design choices, and they
+were released to the writers before NVClean's owner had agreed to such notes. The conditions agreed on hub #1833:
+
+1. Every fact taken from the notes names the line in NVIDIA's open modules 620.70.06 (or another public source) that
+   confirms it; that is the source of record. Facts without one are removed. For this branch:
+   [docs/SOURCES.md](docs/SOURCES.md).
+2. Every design choice the notes influenced is listed for review: [docs/NOTES-INFLUENCE.md](docs/NOTES-INFLUENCE.md).
+3. This section, and the README, say so.
+4. `4033433` on `agent/nvclean` (build `8487728b4d03`) stays as it is; nothing here rewrites it.
+5. Nothing merges into `agent/nvclean` until that exact build has booted to the desktop on the GTX 1650 again.
+
 ## What you need
 
 | You have | You can |
@@ -57,7 +98,9 @@ Also: a PC that already boots Anathema 27.3, a USB stick, and Linux (Debian or W
 
 ## The clean-room rule
 
-This driver is MIT because nobody writing it has used NullMoth's driver, which is under PolyForm Noncommercial.
+This driver is MIT. NullMoth's driver is under PolyForm Noncommercial: none of its code, names or structure may come
+in. Nobody who wrote NVClean code has read it, but facts-only notes from a team that had read it were used on
+destinal's branches (see "Provenance" above); each such fact now has a public source of record.
 **If you have read NullMoth's source, please don't write code here.** You can still test and report. Don't copy its code,
 names or details into issues, commits or prompts for an AI agent.
 
