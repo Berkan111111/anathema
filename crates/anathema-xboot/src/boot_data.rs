@@ -184,6 +184,60 @@ pub fn write_amfi_validation_category(buf: &mut [u8], va: u64, csblob_get_platfo
     buf[AMFI_VALIDATION_CAT_SLOT..AMFI_VALIDATION_CAT_SLOT + 8].copy_from_slice(&cat_va.to_le_bytes());
 }
 
+/// Kernel addresses the team id rule (`tools/amfi_teamid.c`) calls, one set per kernel build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeamIdSyms {
+    pub csblob_get_platform_binary: u64,
+    /// `csblob_get_addr`: the blob's superblob (`csb_mem_kaddr`)
+    pub csblob_get_addr: u64,
+    /// `csblob_get_size`: its size (`csb_mem_size`)
+    pub csblob_get_size: u64,
+    /// `csblob_get_code_directory`: the CodeDirectory the kernel reads the team id from (`csb_cd`)
+    pub csblob_get_code_directory: u64,
+}
+
+/// The 27.3 kernel's (26C62, KDK 26C60) addresses for the team id rule, from the KDK symbol table.
+pub const TEAMID_SYMS: TeamIdSyms = TeamIdSyms {
+    csblob_get_platform_binary: CSBLOB_GET_PLATFORM_BINARY,
+    csblob_get_addr: 0xffffff80007bf240,
+    csblob_get_size: 0xffffff80007bf230,
+    csblob_get_code_directory: 0xffffff80007bf680,
+};
+
+/// `tools/amfi_teamid.c` built by `NAME=amfi_teamid tools/mkamfi.sh`: offsets of the entry and of the address table.
+const AMFI_TEAMID_BLOB: &[u8] = include_bytes!("amfi_teamid.bin");
+/// Where in the runtime-services stub page (`write_runtime_stub`: table at 0, code at 0x100, the commpage store at
+/// 0x800, loadkexts at 0x900) the team id rule goes: that page's 0x400..0x800 is otherwise unused, and the AMFI page has
+/// no room left.
+pub const AMFI_TEAMID_RT_OFF: usize = 0x400;
+pub const AMFI_TEAMID_ROOM: usize = 0x400;
+
+/// Puts the team id rule in front of slot 0x1a8 of the AMFI stand-in page `amfi`: from then on a signature with no CMS
+/// blob of content (ad hoc, linker-signed) that is not platform code keeps no team id in the kernel, so csops
+/// CS_OPS_TEAMID and SecTaskCopyTeamIdentifier find none (ENOENT), as on a Mac (sec-cleanroom spec 12, 1.2). It then
+/// calls what the slot held before (the validation category setter) and returns its answer. Platform code is left
+/// alone (the kernel keeps no team id for it), so are signatures with a CMS blob: the stand-in verifies no certificate,
+/// so Developer ID programs keep the team id they name. `code` (`AMFI_TEAMID_ROOM` bytes at `code_va`) gets the code.
+/// Only use it while the platform mark is on (`platform_mark`), like the validation category. TIGHTENS a check.
+pub fn write_amfi_team_id_rule(amfi: &mut [u8], code: &mut [u8], code_va: u64, syms: &TeamIdSyms) {
+    assert!(amfi.len() >= 0x1000 && code.len() >= AMFI_TEAMID_BLOB.len() && AMFI_TEAMID_BLOB.len() <= AMFI_TEAMID_ROOM);
+    let next = crate::macho::rd64(amfi, AMFI_VALIDATION_CAT_SLOT);
+    code[..AMFI_TEAMID_BLOB.len()].copy_from_slice(AMFI_TEAMID_BLOB);
+    let at = rd32(AMFI_TEAMID_BLOB, 4) as usize;
+    let addrs = [
+        syms.csblob_get_platform_binary,
+        syms.csblob_get_addr,
+        syms.csblob_get_size,
+        syms.csblob_get_code_directory,
+        next,
+    ];
+    for (i, a) in addrs.iter().enumerate() {
+        code[at + i * 8..at + i * 8 + 8].copy_from_slice(&a.to_le_bytes());
+    }
+    let entry = code_va + rd32(AMFI_TEAMID_BLOB, 0) as u64;
+    amfi[AMFI_VALIDATION_CAT_SLOT..AMFI_VALIDATION_CAT_SLOT + 8].copy_from_slice(&entry.to_le_bytes());
+}
+
 /// Whether AnathemaAMFI's trust cache platform mark is on this boot, and why not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlatformMark {

@@ -24,7 +24,8 @@ mod uefi_app {
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
-        write_amfi_validation_category, platform_mark, CSBLOB_GET_PLATFORM_BINARY,
+        write_amfi_validation_category, platform_mark, CSBLOB_GET_PLATFORM_BINARY, write_amfi_team_id_rule, TEAMID_SYMS,
+        AMFI_TEAMID_RT_OFF, AMFI_TEAMID_ROOM,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS,
         DEFAULT_ARGS,
     };
@@ -1091,6 +1092,14 @@ mod uefi_app {
                 amfi_va,
                 CSBLOB_GET_PLATFORM_BINARY,
             );
+            // the team id rule goes in front of that setter, in the runtime stub page's unused half
+            let code_va = rt_va + AMFI_TEAMID_RT_OFF as u64;
+            write_amfi_team_id_rule(
+                core::slice::from_raw_parts_mut((amfi_va - KBASE) as *mut u8, 0x1000),
+                core::slice::from_raw_parts_mut((code_va - KBASE) as *mut u8, AMFI_TEAMID_ROOM),
+                code_va,
+                &TEAMID_SYMS,
+            );
         }
         core::ptr::copy_nonoverlapping(amfi_va.to_le_bytes().as_ptr(), AMFI_GLOBAL_PA as *mut u8, 8);
         com1("anathema-xboot: kext block installed\n");
@@ -2084,6 +2093,18 @@ mod uefi_app {
         println!("amfi validation category: {}: {}", valcat_why, tc_mark.why());
         com1("anathema-xboot: amfi validation category: ");
         com1(valcat_why);
+        com1(": ");
+        com1(tc_mark.why());
+        com1("\n");
+        // and the team id: none for a signature no CMS backs (ad hoc, linker-signed), as on a Mac. TIGHTENS.
+        let teamid_why = if valcat_platform_only {
+            "none for ad-hoc and linker-signed code, CMS-signed code keeps its own (not verified)"
+        } else {
+            "every signature keeps the one it names (unchanged)"
+        };
+        println!("amfi team id: {}: {}", teamid_why, tc_mark.why());
+        com1("anathema-xboot: amfi team id: ");
+        com1(teamid_why);
         com1(": ");
         com1(tc_mark.why());
         com1("\n");

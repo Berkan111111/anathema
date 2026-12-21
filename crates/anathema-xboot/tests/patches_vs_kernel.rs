@@ -102,6 +102,9 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
     (0x851900, "_ubc_cs_blob_get", 0x0),
     (0x7bf8d0, "_csproc_get_platform_binary", 0x0),
     (0x7bf250, "_csblob_get_platform_binary", 0x0),
+    (0x7bf240, "_csblob_get_addr", 0x0),
+    (0x7bf230, "_csblob_get_size", 0x0),
+    (0x7bf680, "_csblob_get_code_directory", 0x0),
     (0x8a9ee9, "_shared_region_map_and_slide_2_np", 0x2059),
     (0x96c060, "__ZN15OSMetaClassBase12safeMetaCastEPKS_PK11OSMetaClass", 0x0),
     (0x9731a0, "__ZNK12OSDictionary9getObjectEPKc", 0x0),
@@ -166,6 +169,8 @@ fn addresses_in_use() -> Vec<u64> {
     let s = anathema_xboot::boot_data::AMFI_SYMS;
     va.extend([s.kalloc_data, s.kfree_data, s.ubc_cs_blob_get, s.os_unserialize_xml, s.safe_meta_cast, s.osdict_metaclass, s.osdict_get_object, s.csproc_get_platform_binary]);
     va.push(anathema_xboot::boot_data::CSBLOB_GET_PLATFORM_BINARY);
+    let t = anathema_xboot::boot_data::TEAMID_SYMS;
+    va.extend([t.csblob_get_platform_binary, t.csblob_get_addr, t.csblob_get_size, t.csblob_get_code_directory]);
     va.push(DEBUG_BUF_INIT_VA);
     for f in ["commpage_stub.c", "commpage_enter.c", "loadkexts.c"] {
         let path = format!("{}/../../tools/xcp/{f}", env!("CARGO_MANIFEST_DIR"));
@@ -394,6 +399,9 @@ fn amfi_stub_symbols_are_functions_of_this_kernel() {
         ("OSDictionary::getObject", s.osdict_get_object),
         ("csproc_get_platform_binary", s.csproc_get_platform_binary),
         ("csblob_get_platform_binary", anathema_xboot::boot_data::CSBLOB_GET_PLATFORM_BINARY),
+        ("csblob_get_addr", anathema_xboot::boot_data::TEAMID_SYMS.csblob_get_addr),
+        ("csblob_get_size", anathema_xboot::boot_data::TEAMID_SYMS.csblob_get_size),
+        ("csblob_get_code_directory", anathema_xboot::boot_data::TEAMID_SYMS.csblob_get_code_directory),
     ] {
         let pa = (va - KBASE) as usize;
         assert_eq!(&img[pa..pa + 4], &[0x55, 0x48, 0x89, 0xe5], "{name} at {va:#x}");

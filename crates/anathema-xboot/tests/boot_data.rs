@@ -2,7 +2,8 @@ use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
     prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin, AmfiSyms,
     write_amfi_validation_category, platform_mark, PlatformMark, CS_VALIDATION_CATEGORY_NONE, CS_VALIDATION_CATEGORY_PLATFORM,
-    write_identity_tables_and_gdt, write_runtime_stub,
+    write_identity_tables_and_gdt, write_runtime_stub, write_amfi_team_id_rule, TeamIdSyms, AMFI_TEAMID_RT_OFF,
+    AMFI_TEAMID_ROOM,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
 
@@ -497,6 +498,178 @@ mod entitlements {
         let held: extern "sysv64" fn(*const Proc, *const c_char) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1c8)) };
         let (p, _keep) = process(Some(XML));
         assert_eq!(held(&*p, CString::new("yes").unwrap().as_ptr()), 0);
+    }
+}
+
+/// Runs the team id rule (tools/amfi_teamid.c) where the loader puts it, in front of the validation category setter, on
+/// made-up blobs: the cs_blob is 0x100 bytes whose accessors below read the test's own fields, the signature is built
+/// here, and `kernel_team_id` reads the team id the way _ubc_cs_blob_add does right after the slot returns.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+mod team_id {
+    use super::*;
+    use std::ffi::c_void;
+
+    // the test's cs_blob: platform byte at 0x20 (as the validation category test), size 0x40, superblob 0x50, CD 0xa0;
+    // the category setter writes 0xe0
+    extern "sysv64" fn platform(b: *const u8) -> i32 {
+        unsafe { (*b.add(0x20) != 0) as i32 }
+    }
+    extern "sysv64" fn size(b: *const u8) -> u64 {
+        unsafe { (b.add(0x40) as *const u64).read_unaligned() }
+    }
+    extern "sysv64" fn addr(b: *const u8) -> u64 {
+        unsafe { (b.add(0x50) as *const u64).read_unaligned() }
+    }
+    extern "sysv64" fn code_directory(b: *const u8) -> u64 {
+        unsafe { (b.add(0xa0) as *const u64).read_unaligned() }
+    }
+
+    const TEAM: &str = "ANXTEST001";
+    const CMS_SLOT: u32 = 0x10000;
+
+    /// An embedded signature: one CodeDirectory (version 0x20400, team id `team`), then, if `cms` is given, the CMS
+    /// slot with that many bytes of content (0: the empty wrapper of an ad-hoc signature). Returns it and the CD's
+    /// offset.
+    fn signature(team: Option<&str>, cms: Option<usize>, version: u32) -> (Vec<u8>, usize) {
+        let be = |v: &mut Vec<u8>, o: usize, x: u32| v[o..o + 4].copy_from_slice(&x.to_be_bytes());
+        let mut cd = vec![0u8; 0x58];
+        be(&mut cd, 0, 0xfade0c02);
+        be(&mut cd, 8, version);
+        be(&mut cd, 0xc, 2); // CS_ADHOC, as the program says of itself
+        be(&mut cd, 0x14, 0x58);
+        cd.extend(b"com.anathema.csprobe\0");
+        if let Some(t) = team {
+            let at = cd.len() as u32;
+            be(&mut cd, 0x30, at);
+            cd.extend(t.as_bytes());
+            cd.push(0);
+        }
+        let n = cd.len() as u32;
+        be(&mut cd, 4, n);
+        let count = 1 + cms.is_some() as usize;
+        let mut sb = vec![0u8; 12 + 8 * count];
+        be(&mut sb, 0, 0xfade0cc0);
+        be(&mut sb, 8, count as u32);
+        let cd_at = sb.len();
+        be(&mut sb, 12 + 4, cd_at as u32);
+        sb.extend(&cd);
+        if let Some(c) = cms {
+            let at = sb.len() as u32;
+            be(&mut sb, 20, CMS_SLOT);
+            be(&mut sb, 24, at);
+            sb.extend(0xfade0b01u32.to_be_bytes());
+            sb.extend(((8 + c) as u32).to_be_bytes());
+            sb.extend(vec![0x30u8; c]);
+        }
+        let n = sb.len() as u32;
+        be(&mut sb, 4, n);
+        (sb, cd_at)
+    }
+
+    /// what the kernel keeps as the blob's team id after the slot (xnu-12377 csblob_parse_teamid; none for platform)
+    fn kernel_team_id(cd: &[u8], platform: bool) -> Option<String> {
+        let be = |o: usize| u32::from_be_bytes(cd[o..o + 4].try_into().unwrap()) as usize;
+        if platform || cd.len() < 0x34 || be(8) < 0x20200 || be(0x30) == 0 {
+            return None;
+        }
+        let s = &cd[be(0x30)..];
+        Some(String::from_utf8(s[..s.iter().position(|&b| b == 0).unwrap()].to_vec()).unwrap())
+    }
+
+    fn rwx_page() -> &'static mut [u8] {
+        extern "C" {
+            fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
+        }
+        unsafe {
+            let m = mmap(std::ptr::null_mut(), 0x1000, 7, 0x22, -1, 0); // rwx, private, anonymous
+            assert!(m as isize != -1);
+            std::slice::from_raw_parts_mut(m as *mut u8, 0x1000)
+        }
+    }
+
+    /// Calls slot 0x1a8 of `page` on a blob of `sig` (`size` bytes of it readable, the CD at `cd_at`):
+    /// (rc, the team id the kernel then keeps, validation category, the signature afterwards).
+    fn attach(page: &[u8], sig: &[u8], cd_at: usize, size: usize, plat: bool) -> (i32, Option<String>, u32, Vec<u8>) {
+        let slot: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1a8)) };
+        let mut sig = sig.to_vec();
+        let mut blob = [0u8; 0x100];
+        blob[0x20] = plat as u8;
+        blob[0x40..0x48].copy_from_slice(&(size as u64).to_le_bytes());
+        blob[0x50..0x58].copy_from_slice(&(sig.as_mut_ptr() as u64).to_le_bytes());
+        blob[0xa0..0xa8].copy_from_slice(&(sig.as_mut_ptr() as u64 + cd_at as u64).to_le_bytes());
+        let rc = slot(0, blob.as_mut_ptr());
+        let team = kernel_team_id(&sig[cd_at..], plat);
+        (rc, team, rd32(&blob, 0xe0), sig)
+    }
+
+    #[test]
+    fn signatures_without_cms_keep_no_team_id_while_the_platform_mark_is_on() {
+        let syms = AmfiSyms {
+            kalloc_data: 0,
+            kfree_data: 0,
+            ubc_cs_blob_get: 0,
+            os_unserialize_xml: 0,
+            safe_meta_cast: 0,
+            osdict_metaclass: 0,
+            osdict_get_object: 0,
+            csproc_get_platform_binary: 0,
+        };
+        let tsyms = TeamIdSyms {
+            csblob_get_platform_binary: platform as *const () as u64,
+            csblob_get_addr: addr as *const () as u64,
+            csblob_get_size: size as *const () as u64,
+            csblob_get_code_directory: code_directory as *const () as u64,
+        };
+        let page = rwx_page();
+        let va = page.as_ptr() as u64;
+        let rt = rwx_page();
+        let code_va = rt.as_ptr() as u64 + AMFI_TEAMID_RT_OFF as u64;
+        let team = Some(TEAM.to_string());
+        let adhoc = signature(Some(TEAM), Some(0), 0x20400);
+        let linker = signature(Some(TEAM), None, 0x20400);
+        let cms = signature(Some(TEAM), Some(0x400), 0x20400);
+
+        // mark off: the loader writes the stand-in alone, and an ad-hoc program keeps the team id it wrote
+        write_amfi_standin(page, va, Some(&syms));
+        assert_eq!(attach(page, &adhoc.0, adhoc.1, adhoc.0.len(), false), (0, team.clone(), 1, adhoc.0.clone()));
+
+        // mark on: validation category, then the team id rule in front of it
+        write_amfi_validation_category(page, va, platform as *const () as u64);
+        write_amfi_team_id_rule(page, &mut rt[AMFI_TEAMID_RT_OFF..AMFI_TEAMID_RT_OFF + AMFI_TEAMID_ROOM], code_va, &tsyms);
+
+        // ad hoc and linker-signed: no team id; only the CD's teamOffset changed, and the category is still stamped
+        for (sig, cd_at) in [&adhoc, &linker] {
+            let (rc, t, cat, after) = attach(page, sig, *cd_at, sig.len(), false);
+            assert_eq!((rc, t, cat), (0, None, CS_VALIDATION_CATEGORY_NONE));
+            let changed: Vec<usize> = (0..sig.len()).filter(|&i| sig[i] != after[i]).collect();
+            assert_eq!(changed, [cd_at + 0x33], "only the low byte of teamOffset was nonzero");
+        }
+        // a CMS signature keeps its team id (not verified: the stand-in has no certificate check)
+        assert_eq!(attach(page, &cms.0, cms.1, cms.0.len(), false), (0, team.clone(), 10, cms.0.clone()));
+        // platform code: the kernel itself keeps none, and the rule does not touch the signature
+        assert_eq!(attach(page, &adhoc.0, adhoc.1, adhoc.0.len(), true), (0, None, 1, adhoc.0.clone()));
+        // no team id to begin with, or a CD too old to have one: nothing to change
+        for sig in [signature(None, Some(0), 0x20400), signature(Some(TEAM), Some(0), 0x20100)] {
+            let r = attach(page, &sig.0, sig.1, sig.0.len(), false);
+            assert_eq!((r.0, r.1, r.3), (0, None, sig.0.clone()));
+        }
+        // what it cannot read it leaves alone: a superblob longer than the blob, a CD outside it, damaged magics
+        for n in 0..adhoc.0.len() {
+            assert_eq!(attach(page, &adhoc.0, adhoc.1, n, false).3, adhoc.0, "size {n}");
+        }
+        assert_eq!(attach(page, &adhoc.0, adhoc.0.len() - 8, adhoc.0.len(), false).3, adhoc.0);
+        for at in [0, adhoc.1] {
+            let mut bad = adhoc.0.clone();
+            bad[at] ^= 1;
+            assert_eq!(attach(page, &bad, adhoc.1, bad.len(), false).3, bad);
+        }
+        let slot: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1a8)) };
+        assert_eq!(slot(0, std::ptr::null_mut()), 0);
+        // only slot 0x1a8 moved; the code stays in its room
+        assert_ne!(rd64(page, 0x1a8), va + 0x810);
+        let filled: Vec<usize> = (0..256).filter(|&i| rd64(page, i * 8) != va + 0x800).map(|i| i * 8).collect();
+        assert_eq!(filled, [0x1a8, 0x1c8, 0x1d8, 0x1e8]);
+        assert!(rt[..AMFI_TEAMID_RT_OFF].iter().chain(&rt[AMFI_TEAMID_RT_OFF + AMFI_TEAMID_ROOM..]).all(|&b| b == 0));
     }
 }
 
