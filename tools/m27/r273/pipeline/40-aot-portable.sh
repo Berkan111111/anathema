@@ -41,11 +41,7 @@ bootlog_targets "$SRC_ROOT"
 SIGNING="keep_reqs=$M27AOT_KEEP_REQS"; OLD_SIGNING=$(cat "$O/.signing" 2>/dev/null || true); UNSTAMPED=0
 [ -z "$OLD_SIGNING" ] || [ "$OLD_SIGNING" = "$SIGNING" ] || log "aot: outputs were signed with $OLD_SIGNING, now $SIGNING: rebuilding them"
 : > "$O/list.tsv.tmp"
-# the App cryptex (Safari) comes only from the core installer path; step 05 does not extract it (its patch is deflated),
-# so on this path its targets are skipped instead of failing the step
-APP_SKIP=0; [ -d "$SRC_ROOT/System/Volumes/Preboot/Cryptexes/App" ] || APP_SKIP=1
 for rel in "${TARGETS[@]}"; do
-	case $rel in System/Cryptexes/App/*) [ $APP_SKIP = 0 ] || { log "aot: skip $rel (no App cryptex in SRC_ROOT)"; continue; };; esac
 	n=$(printf %s "$rel" | tr -c 'A-Za-z0-9._-' _); src=$SRC_ROOT/$rel
 	[ -f "$src" ] || die "missing in SRC_ROOT: $src"
 	if [ -f "$O/$n.x86" ] && [ "$O/$n.x86" -nt "$AOT" ] && [ "$O/$n.x86" -nt "$src" ] && [ "$O/$n.x86" -nt "$AOT_RT_OBJS/rt.stamp" ] \
