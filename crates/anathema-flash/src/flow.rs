@@ -124,11 +124,11 @@ pub fn write_disk(env: &Env, req: &WriteRequest, out: &mut dyn Sink) -> Result<(
 /// up, so the gate knows how large the drive has to be.
 pub fn write_disk_macos(env: &Env, req: &WriteRequest, manifest: Manifest, pack: &Path, out: &mut dyn Sink) -> Result<(), Failure> {
     let image = write::check_image(req.image, req.sha256, out)?;
-    let copy = macos::Copy::check(manifest, pack, out)?;
+    let copy = macos::PackCopy::check(manifest, pack, out)?;
     gate_and_write(env, req, Some((image, copy)), out)
 }
 
-fn gate_and_write(env: &Env, req: &WriteRequest, mut with: Option<(write::Scan, macos::Copy)>, out: &mut dyn Sink) -> Result<(), Failure> {
+fn gate_and_write(env: &Env, req: &WriteRequest, mut with: Option<(write::Scan, macos::PackCopy)>, out: &mut dyn Sink) -> Result<(), Failure> {
     let mut policy = req.policy;
     if let Some((image, copy)) = &with {
         policy.image_len = copy.drive_len(image.raw_len);
@@ -171,9 +171,42 @@ pub fn write_file_macos(image: &Path, sha256: &str, to: &Path, manifest: Manifes
         return Err(Failure::new("io", "The file to write is one of the files to read. Nothing was written.", "Give another name."));
     }
     let scan = write::check_image(image, sha256, out)?;
-    let mut copy = macos::Copy::check(manifest, pack, out)?;
+    let mut copy = macos::PackCopy::check(manifest, pack, out)?;
     let dest = write::FileDest { path: to.to_path_buf() };
     write::write_with_macos(image, &scan, &mut copy, &dest, None, out)?;
     out.emit(Event::Done);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::Collect;
+    use sha2::{Digest, Sha256};
+
+    /// The gate's number comes from the image's unpacked length and the pack, not from the file's length. Handed to the
+    /// gate directly: an image past 2 GB, under which every drive is refused anyway, would take minutes to hash here.
+    #[test]
+    fn the_gate_asks_for_room_for_both() {
+        let data = [7u8; 5000];
+        let sha: String = Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
+        let m = Manifest::parse(&format!("build b\nproduct p\nfile 5000 plain 4096 n https://x\nblock 0 5000 {sha}\n")).unwrap();
+        let mut pack = vec![0u8; m.pack_len as usize];
+        pack[..anathema_mediapack::HEAD].copy_from_slice(&m.head());
+        pack[m.blocks[0].at as usize..][..5000].copy_from_slice(&data);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.pack");
+        std::fs::write(&path, pack).unwrap();
+
+        let raw_len = 3_000_000_000;
+        let need = anathema_mediapack::gpt::drive_len(raw_len, m.pack_len);
+        let disk = Disk { id: "sdb".into(), model: "Stick".into(), size: need - 512, sector: 512, removable: true, ..Default::default() };
+        let list = || Ok(vec![disk.clone()]);
+        let env = Env { list: &list, release: &|_| panic!("unmounted"), dest: &|_| panic!("opened") };
+        let req = WriteRequest { image: Path::new("unused"), sha256: "", picked: Picked::of(&disk), confirm: "Stick", policy: Policy { allow_fixed: false, image_len: 5 } };
+        let copy = macos::PackCopy::check(m, &path, &mut Collect::default()).unwrap();
+        let scan = write::Scan { file_sha: String::new(), raw_len, raw_sha: String::new() };
+        let e = gate_and_write(&env, &req, Some((scan, copy)), &mut Collect::default()).unwrap_err();
+        assert_eq!((e.code.as_str(), e.text), ("too-small", Refusal::TooSmall { need }.text()));
+    }
 }
