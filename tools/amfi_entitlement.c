@@ -11,7 +11,7 @@
  * One exception: the com.apple.private.responsibility.* keys count only for a platform process. They let the holder
  * choose which process the system blames for another's actions (Quarantine calls 181-185: who TCC asks, whose
  * quarantine a download gets), so a program that signs itself ad hoc with one must not get it. With the trust cache
- * marking on (AnathemaAMFI, anx_tc_platform=1) "platform" means the program's cdhash is in our build's list; without
+ * marking (AnathemaAMFI, on unless anx_tc_platform=0) "platform" means the program's cdhash is in our build's list; without
  * it no process is platform and nobody holds them.
  *
  * Built by tools/mkamfi.sh into one position-independent blob: a header with the three entry offsets and the offset
