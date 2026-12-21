@@ -107,6 +107,19 @@ fn fingerprint(p: &Path) -> String {
     }
 }
 
+/// What the kernel step is made from.
+fn kernel_params(assets: &Path, test_vm: bool) -> String {
+    format!("{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")))
+        + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&assets.join(k))).collect::<String>()
+}
+
+/// What the boot partition is made from. It holds a copy of the kernel collection, and the kernel step has its own
+/// stamps, so its parameters are here too. The volume uuid is part of the boot arguments: a new apfs volume needs a
+/// new esp.
+fn esp_params(assets: &Path, kernel_params: &str, vol_uuid: &str) -> String {
+    format!("{} {} {} {} {kernel_params}", fingerprint(&assets.join("BOOTX64.EFI")), fingerprint(&assets.join("anfb")), fingerprint(&assets.join("AnathemaFB.kext")), vol_uuid.trim())
+}
+
 /// Free space the live system gets in its volume (caches, logs, the account's first files).
 pub(crate) const HEADROOM: u64 = 3328 << 20; // 3.25 GiB: the stick keeps >= 1.5 GB free after install-to-disk (v6.4 gate: 2.3 GB used)
 
@@ -256,7 +269,8 @@ pub fn run(a: &Args) -> Result<()> {
     let password = password.trim_end_matches(['\r', '\n']);
     let user = a.opt("user").unwrap_or("anathema").to_string();
     let account = ctx.out.join("creds");
-    let account_stamp = match payload::credentials(&account, &user, password, a.flag("test-autologin")) {
+    // --full-name: what the login window and the system call the person ("Ada Lovelace"); default: the account name
+    let account_stamp = match payload::credentials(&account, &user, a.opt("full-name").unwrap_or(""), password, a.flag("test-autologin")) {
         Ok(s) => s,
         Err(e) => return fail("args", format!("{e:#}"), ""),
     };
@@ -326,12 +340,12 @@ pub fn run(a: &Args) -> Result<()> {
     let mut steps = Steps { done: ctx.out.join(".done"), key: env!("CARGO_PKG_VERSION").into() };
     // the kernel collection depends on the KDK and the kexts only: built beside the extraction and translation, with
     // its own stamp (it does not wait for, or redo after, the steps before it)
-    let kernel_job = {
+    let (kernel_job, kc_params) = {
         let (ctx, kernel) = (ctx.clone(), ctx.out.join("kernel"));
-        let kc_params = format!("{}{} {} {} {}", kc::stamp(), if ctx.test_vm { " test-vm" } else { "" }, fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
-            + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
+        let kc_params = kernel_params(&ctx.assets, ctx.test_vm);
+        let for_esp = kc_params.clone();
         let mut ksteps = Steps { done: ctx.out.join(".done"), key: format!("{} kernel", env!("CARGO_PKG_VERSION")) };
-        std::thread::spawn(move || ksteps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel)))
+        (std::thread::spawn(move || ksteps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))), for_esp)
     };
 
     let inputs = ctx.out.join("inputs");
@@ -459,8 +473,8 @@ pub fn run(a: &Args) -> Result<()> {
     if carry && !from_entries {
         return fail("args", "--carry-meta needs --image-from entries", "");
     }
-    // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values; 4: the disk installer; 5: the companion app
-    const ROOT_REV: u32 = 5;
+    // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values; 4: the disk installer; 5: the companion app; 6: the Bluetooth stub
+    const ROOT_REV: u32 = 6;
     let installer_stamp = if installed {
         "installed".to_string()
     } else {
@@ -616,10 +630,8 @@ pub fn run(a: &Args) -> Result<()> {
     kernel_job.join().map_err(|_| anyhow::anyhow!("the kernel step panicked"))??;
 
     let esp = ctx.out.join("esp");
-    // the volume uuid is part of the boot arguments, so a new apfs volume needs a new esp
     let vol_uuid_now = std::fs::read_to_string(&uuid_file).unwrap_or_default();
-    let esp_params = format!("{} {} {} {}", fingerprint(&ctx.assets.join("BOOTX64.EFI")), fingerprint(&ctx.assets.join("anfb")), fingerprint(&ctx.assets.join("AnathemaFB.kext")), vol_uuid_now.trim());
-    let esp_params = format!("{esp_params}{fma}");
+    let esp_params = format!("{}{fma}", esp_params(&ctx.assets, &kc_params, &vol_uuid_now));
     steps.run("esp", "Laying out the boot partition", &esp_params, || {
         let _ = std::fs::remove_dir_all(&esp);
         let uuid = std::fs::read_to_string(&uuid_file)?;
@@ -738,6 +750,32 @@ mod tests {
         let second = write("second.img");
         std::fs::remove_dir_all(&d).unwrap();
         assert!(first == second, "two default writes differ");
+    }
+
+    /// The kernel collection is copied onto the boot partition: a changed kext has to lay that out again.
+    #[test]
+    fn a_changed_kext_reruns_the_esp_step() {
+        let d = std::env::temp_dir().join(format!("anathema-esp-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("done")).unwrap();
+        std::fs::create_dir_all(d.join("assets/AnathemaAccel.kext")).unwrap();
+        let kext = d.join("assets/AnathemaAccel.kext/binary");
+        let esp_runs = || {
+            let assets = d.join("assets");
+            let params = esp_params(&assets, &kernel_params(&assets, false), "uuid");
+            let mut ran = false;
+            Steps { done: d.join("done"), key: "k".into() }.run("esp", "esp", &params, || {
+                ran = true;
+                Ok(())
+            }).unwrap();
+            ran
+        };
+        std::fs::write(&kext, b"one").unwrap();
+        assert!(esp_runs());
+        assert!(!esp_runs());
+        std::fs::write(&kext, b"two").unwrap();
+        assert!(esp_runs());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
