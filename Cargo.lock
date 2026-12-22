@@ -84,6 +84,7 @@ version = "0.1.0"
 dependencies = [
  "anathema-kc",
  "anathema-media",
+ "anathema-mediapack",
  "anathema-rootapply",
  "anathema-setup",
  "anyhow",

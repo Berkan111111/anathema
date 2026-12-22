@@ -841,3 +841,53 @@ fn a_pc_without_a_stick_finishes_all_the_same() {
     assert!(matches!(i.log_copy, Some(Err(_))));
     assert!(log_text(&st).contains("the log could not be copied to the installer's USB drive"));
 }
+
+/// The USB drive has a copy of macOS: a PC with no network at all installs from it.
+#[test]
+fn a_copy_on_the_usb_drive_installs_without_a_network() {
+    let mut st = stage("net=none,media,speed=900");
+    st.wait("the network attempt", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.scanning).unwrap();
+    assert!(st.click("Begin"));
+    assert_eq!(st.app.screen, Screen::Network);
+    assert!(st.widget(anathema_installer::screens::OFFLINE_OK).is_some());
+    assert!(st.widget("Next").unwrap().enabled);
+    assert!(st.click("Next"));
+    st.wait("the hardware check", |s| s.hw.done).unwrap();
+    assert!(st.click("Next"));
+    st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. })).unwrap();
+    assert!(st.click("Agree"));
+    st.wait("the disks", |s| s.disks_loaded).unwrap();
+    // the drive it started from is still no target
+    assert!(st.app.backend.state(|s| s.disks.iter().any(|d| d.refusal == Some(Refusal::BootMedium))));
+    confirm_and_fill_account(&mut st);
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    let i = st.app.backend.state(|s| s.install.clone());
+    assert_eq!(i.phase, Phase::Done, "{:?}", i.failure);
+    let log = log_text(&st);
+    // both fetches were given the drive: the licence preview and the installation's
+    assert_eq!(log.matches("fake core: taking macOS from /dev/sim-usb").count(), 2, "{log}");
+    assert!(log.contains("--accept-license --license-sha256") && log.contains("--media /dev/sim-usb"), "{log}");
+    assert!(log.contains("stage: Copying macOS from the USB drive…"), "{log}");
+    assert_eq!(i.stages.iter().find(|s| s.id == "download").unwrap().title, "Copying macOS from the USB drive…");
+}
+
+#[test]
+fn without_a_copy_the_network_is_still_needed() {
+    let mut st = stage("net=none,speed=900");
+    st.wait("the network attempt", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.scanning).unwrap();
+    assert!(st.click("Begin"));
+    assert_eq!(st.app.screen, Screen::Network);
+    assert!(st.widget(anathema_installer::screens::OFFLINE_OK).is_none());
+    assert!(!st.widget("Next").unwrap().enabled);
+}
+
+/// With a connection the network screen is passed over as ever, and the drive is used all the same.
+#[test]
+fn a_connected_pc_still_copies_from_the_drive() {
+    let mut st = stage("media,speed=900");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);
+    assert!(log_text(&st).contains("--media /dev/sim-usb"));
+}

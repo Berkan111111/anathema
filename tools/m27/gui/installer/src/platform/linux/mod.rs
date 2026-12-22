@@ -215,6 +215,12 @@ impl Platform for Linux {
     fn notes(&self) -> Vec<String> {
         std::mem::take(&mut *self.notes.lock().unwrap())
     }
+    fn media(&self) -> Option<PathBuf> {
+        // written by /etc/anathema/rc for a start from a USB drive; a netboot has no such file
+        let name = std::fs::read_to_string("/run/anathema/boot-disk").ok()?;
+        let drive = Path::new("/dev").join(name.trim());
+        has_pack(&drive, anathema_mediapack::Manifest::embedded()?).then_some(drive)
+    }
     fn wifi_pack(&self) -> WifiPack {
         let mounted = std::fs::read_to_string("/proc/mounts").unwrap_or_default().lines().any(|l| l.split(' ').nth(1) == Some("/run/anathema/fw"));
         match (mounted, cmdline("anathema.boot").as_deref()) {

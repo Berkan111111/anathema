@@ -136,6 +136,7 @@ pub struct Snap {
     pub translator: Translator,
     pub start_over: StartOver,
     pub written: Vec<DriveKey>,
+    pub media: Option<std::path::PathBuf>,
 }
 
 pub struct App {
@@ -389,6 +390,8 @@ impl App {
     /// Under a failed installation.
     pub fn failed_note(&self) -> &'static str {
         match self.written_beside() {
+            (true, true) if self.snap.media.is_some() => "The space set aside for macOS has no system in it yet. Everything else on the drive is as it was. What was copied and finished is kept.",
+            (true, false) if self.snap.media.is_some() => "The drive has been erased and has no system on it yet. What was copied and finished is kept.",
             (true, true) => "The space set aside for macOS has no system in it yet. Everything else on the drive is as it was. What was downloaded and finished is kept.",
             (true, false) => "The drive has been erased and has no system on it yet. What was downloaded and finished is kept.",
             (false, _) => "Nothing on the drive was changed.",
@@ -407,9 +410,10 @@ impl App {
     /// Before a stop.
     pub fn stop_question(&self) -> String {
         let drive = self.snap.install.disk.as_ref().map(|d| format!("your {}", d.friendly())).unwrap_or_else(|| "the drive".to_string());
+        let fetched = if self.snap.media.is_some() { "copying" } else { "download" };
         match self.written_beside() {
-            (true, true) => format!("If you stop now, the space on {drive} that was set aside for macOS is left empty and unusable until you install again. Everything else on it is as it was. To install later you start again from the beginning, download included."),
-            (true, false) => format!("If you stop now, {drive} is left unusable: it has already been erased and has no system on it. Nothing else in this PC is touched. To install later you start again from the beginning, download included."),
+            (true, true) => format!("If you stop now, the space on {drive} that was set aside for macOS is left empty and unusable until you install again. Everything else on it is as it was. To install later you start again from the beginning, {fetched} included."),
+            (true, false) => format!("If you stop now, {drive} is left unusable: it has already been erased and has no system on it. Nothing else in this PC is touched. To install later you start again from the beginning, {fetched} included."),
             (false, _) => format!("Nothing on {drive} has been changed so far. To install later you start again from the beginning."),
         }
     }
@@ -1173,7 +1177,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), written: s.written.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), written: s.written.clone(), media: s.media.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.
