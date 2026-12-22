@@ -6,32 +6,32 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-18.
+Updated 2026-12-21.
 
-Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 26C62 on 2026-12-15 (loader, kernel and desktop). The Dell, HP and Ryzen columns were last booted on the 27.3 release candidate (26C5056a) and have not been re-run on 26C62. ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
+Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 26C62 on 2026-12-15 (loader, kernel and desktop). The Dell column was re-run on 26C62 on 2026-12-20, installed by the graphical installer (test13). The HP and Ryzen columns were last booted on the 27.3 release candidate (26C5056a). ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
 
 | | QEMU | Dell OptiPlex 9020 (Haswell) | HP ProDesk 400 G5 (Coffee Lake) | Ryzen 5 5500 (A520MHP) |
 |---|---|---|---|---|
 | Loader and macOS 27 kernel | ✅ | ✅ | ✅ | ✅ |
 | Login window and password unlock | ✅ | ✅ | untested | untested |
 | Full desktop (menu bar, Finder, Dock) | ✅ | ✅ | untested | ✅ |
-| USB keyboard and mouse | ✅ | ✅ | ✅ | untested |
-| Ethernet and internet | ✅ | untested | ✅ | untested |
+| USB keyboard and mouse | ✅ | ✅ | ✅ | ✅ |
+| Ethernet and internet | ✅ | ✅ | ✅ | untested |
 | Audio | 🟡 | untested | untested | untested |
 | Sleep and wake (S3) | ✅ headless, or with AnathemaFB | untested | untested | untested |
-| Graphics acceleration (Metal) | ❌ | untested | 🟡 | untested |
-| Multi-core | 🟡 | untested | ✅ | 🟡 12 threads, one boot |
+| Graphics acceleration (Metal) | ❌ | ❌ software rendering | 🟡 | untested |
+| Multi-core | 🟡 | ✅ 4 cores, one install | ✅ | 🟡 12 threads, one boot |
 | Wi-Fi (Intel AX200, AX201, AX101, AX203, AX210, AX211, 9260, 9560, 9462) | 🟡 emulated cards | ➖ | untested | untested |
 | Wi-Fi (Qualcomm WCN6855, QCA6390) | 🟡 emulated cards | ➖ | untested | untested |
 | Wi-Fi (MediaTek MT7921, MT7922) | 🟡 emulated cards | ➖ | untested | untested |
 | Same hardware UUID on every boot | ❌ | ❌ | ❌ | untested |
-| Zero Tahoe (macOS 26) kexts | ✅ | ❌ | ❌ | untested |
-| Zero Tahoe userspace | ✅ | ❌ | ❌ | untested |
+| Zero Tahoe (macOS 26) kexts | ✅ | ✅ | ❌ | untested |
+| Zero Tahoe userspace | ✅ | ✅ | ❌ | untested |
 
 ### Reading the results
 
 - **QEMU** combines results from several runs. The [26C62 build](#2026-12-15) reached Finder, Dock and the menu bar clock with four CPUs. The single-CPU `full5` test used the earlier build with [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt). The last two rows describe image contents. Individual apps still have [known issues](tools/m27/aot/KNOWN-ISSUES.md), including missing menu-bar status items.
-- **Dell** results come from an older 27.3 image on internal SATA with `cpus=1` and software rendering. A tester entered a password, used a USB keyboard and mouse and saw the installer agreement. This leaves the new 27-only image and a complete native installation unverified.
+- **Dell** results come from a native 26C62 install by the graphical installer (test13, 2026-12-20), beside an existing Linux on internal SATA. Its first boot reached the login window and the desktop on all cores, with Finder, the Dock, System Settings and Safari online. The kernel paused for about two minutes early in that boot. A Dell XPS 8700 (i7-4790K) also reached the desktop login from a test10 install, without `cpus=1`.
 - **HP** results cover [Coffee Lake recovery (PR #57)](https://github.com/summythq/anathema/pull/57), including partial Metal on UHD 630. Desktop login and the 27-only build were outside that test.
 - **Ryzen A520MHP** reached the desktop on a locally repaired 26C5056a image installed on a 75 GB SATA partition. The USB loader used the console fallback from `4d5fa89` and first booted with `cpus=1`. Later boots reached the desktop with 2, 4 and all 12 threads, one boot each. See the [native test](#2026-12-17) for details.
 - **Ryzen B550** reached WindowServer for about 90 seconds on an earlier image. A separate beta1 USB boot stopped on a UEFI console write before kernel handoff. See [hardware reports](docs/hardware.md#tested-machines).
@@ -39,6 +39,11 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 ## Log
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
+
+### 2026-12-22
+
+- [#424](https://github.com/summythq/anathema/pull/424) + [#329](https://github.com/summythq/anathema/pull/329) merged after a combined check: the Metal layer now ships in core builds and the installer, and the Metal compositor stays opt-in through `build --gpu` (relaxes a security check: one shared-cache byte, the CoreDisplay vendor check, and the cache is ad-hoc re-signed). A fresh GUI install from the stack, then boot and reboot. Venus on an Intel UHD 630: icon glyphs drawn (Calculator, Dictionary, Font Book, Home, Image Capture), 0 linked-function failures (main's bundle: 682), 0 "No Metal renderer", Safari right. Lavapipe: software desktop, never black. No panics, crash reports no worse than main's bundle. #424 was rebased onto #421's per-pipe display pipe, so the held frame is kept per pipe.
+- [#329](https://github.com/summythq/anathema/pull/329) Every core build and the GUI installer now ship the Metal layer: `AnathemaMetal.bundle` in `/System/Library/Extensions` and the Vulkan package at `/` (`/Library/Anathema/Vulkan`, 69 MB, and the loader's manifests in `/usr/local/share/vulkan/icd.d`, where it looks), licence texts inside both. Before, nothing installed them, so a real GPU gave no app Metal (blank icons, Safari without text). `tools/m27/metal/assets.sh` builds both on Linux; the installer image grows by 26 MiB (171 MiB). Fresh GUI install, 26C62 QEMU: Venus on a UHD 630 gives every app a Metal device, icon store filled in 10 s (iconservicesagent 6 s CPU), Safari draws all 20 boxes of the test page; icon glyph layers still need #424. Host lavapipe: the gate turns Metal and the display pipes off for the boot, software desktop. std VGA: no Metal, as before. `build --gpu` (opt-in) also keeps IOPresentment on for the display pipes: **relaxes a security check**, the CoreDisplay vendor byte changes Apple's shared cache, which is signed again ad hoc.
 
 ### 2026-12-21
 
