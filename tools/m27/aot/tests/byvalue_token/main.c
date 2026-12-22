@@ -45,6 +45,17 @@ static int awf(short ev, char *msg, int err, u32 auid, u32 euid, u32 egid, u32 r
     a0 = (u64)(ev + err + auid + euid + egid + ruid + rgid); a1 = ((u64)(u32)pid << 32) | (u32)sid; a2 = (u64)tid; return 9;
 }
 
+/* ---- a lifted method that takes a token by value, called from x86 (an NSXPC-style delegate): x2 points at a copy */
+static u32 lifted_pid, lifted_ver;
+static u64 lifted_after;
+static void lifted_tok(cpu_t *c, u32 e) {
+    const tok_t *t = (const tok_t *)c->x[2];
+    lifted_pid = t->val[5], lifted_ver = t->val[7], lifted_after = c->x[3];
+}
+__attribute__((used)) static tentry t_tok = { lifted_tok, 0, "v56@0:8{?=[8I]}16q48", NULL };
+void n_tok(u64, u64, tok_t, long);
+__asm__(".intel_syntax noprefix\nn_tok: lea r11, [rip + t_tok]\n jmp _aot_enter_typed\n.att_syntax prefix\n");
+
 static cpu_t *arm(void) {
     cpu_t *c = aot_cpu();
     memset(mem, 0, sizeof mem);
@@ -84,5 +95,10 @@ int main(int argc, char **argv) {
     call(c, awf, argv[3]);
     check("audit_write_failure: pid and session id share a stack word, the pointer after them",
           a0 == 7 && a1 == ((4242ull << 32) | 100004) && a2 == 0x71d && c->x[0] == 9);
+    /* x86 -> arm: the copy on the x86 stack becomes an address in x2, the argument after it x3 */
+    aot_cpu()->sp = (u64)&armstack[2048];
+    n_tok(0x5e1f, 0, t, 0x7e57);
+    check("x86 caller: a lifted method gets the token's address, the next argument in place",
+          lifted_pid == 4242 && lifted_ver == 77 && lifted_after == 0x7e57);
     return failed;
 }
