@@ -54,6 +54,8 @@ struct Web {
     files: Vec<Vec<u8>>,
     mode: Serve,
     sent: usize,
+    /// counts `mode` calls: a connection from before the last one no longer counts
+    epoch: u32,
     /// (file, first byte, last byte) of every request
     asked: Vec<(usize, usize, usize)>,
 }
@@ -67,12 +69,13 @@ impl Server {
     fn start(files: Vec<Vec<u8>>) -> Server {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
-        let web = Arc::new(Mutex::new(Web { files, mode: Serve::Right, sent: 0, asked: Vec::new() }));
+        let web = Arc::new(Mutex::new(Web { files, mode: Serve::Right, sent: 0, epoch: 0, asked: Vec::new() }));
         let w = web.clone();
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
                 let w = w.clone();
-                std::thread::spawn(move || answer(s, w));
+                let epoch = w.lock().unwrap().epoch;
+                std::thread::spawn(move || answer(s, w, epoch));
             }
         });
         Server { base, web }
@@ -80,6 +83,7 @@ impl Server {
     fn mode(&self, m: Serve) {
         let mut w = self.web.lock().unwrap();
         w.mode = m;
+        w.epoch += 1;
         w.sent = 0;
         w.asked.clear();
     }
@@ -93,7 +97,7 @@ impl Server {
     }
 }
 
-fn answer(mut s: TcpStream, web: Arc<Mutex<Web>>) {
+fn answer(mut s: TcpStream, web: Arc<Mutex<Web>>, epoch: u32) {
     let mut lines = BufReader::new(s.try_clone().unwrap()).lines();
     let Some(Ok(first)) = lines.next() else { return };
     let file: usize = first.split_whitespace().nth(1).and_then(|p| p.trim_start_matches("/f").parse().ok()).unwrap();
@@ -109,6 +113,9 @@ fn answer(mut s: TcpStream, web: Arc<Mutex<Web>>) {
     }
     let (mut body, total, from, to, mode) = {
         let mut w = web.lock().unwrap();
+        if w.epoch != epoch {
+            return;
+        }
         let total = w.files[file].len();
         let (from, to) = range.unwrap_or((0, total - 1));
         w.asked.push((file, from, to));
@@ -130,6 +137,9 @@ fn answer(mut s: TcpStream, web: Arc<Mutex<Web>>) {
     for chunk in body.chunks(1000) {
         let n = {
             let mut w = web.lock().unwrap();
+            if w.epoch != epoch {
+                return;
+            }
             let n = match mode {
                 Serve::Cut(at) | Serve::Stall(at) => chunk.len().min(at.saturating_sub(w.sent)),
                 _ => chunk.len(),
