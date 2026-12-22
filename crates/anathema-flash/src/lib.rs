@@ -1,4 +1,4 @@
-//! Flashes the Anathema online installer (a ~1.5 GB live USB image) to a USB drive. This is the one implementation
+//! Flashes the Anathema online installer (a live USB image) to a USB drive. This is the one implementation
 //! behind the TUI (`anathema-flash`) and the three native apps (SwiftUI, GTK4, WinUI), which run the same binary and
 //! read its JSON-lines events (apps/shared/CONTRACT.md).
 //!

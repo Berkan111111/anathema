@@ -460,7 +460,7 @@ fn draw(f: &mut Frame, app: &mut App) {
         Screen::Welcome => para(f, body, vec![
             "This makes a USB drive that installs Anathema on a PC.".into(),
             "".into(),
-            "It downloads the installer (about 1.5 GB), checks that it is the real one, and writes it to a USB drive.".into(),
+            "It downloads the installer (about 150 MB), checks that it is the real one, and writes it to a USB drive.".into(),
             "Writing erases everything on that drive. Nothing on this computer is changed.".into(),
             "".into(),
             "Plug in the USB drive you want to use while the download runs.".into(),
