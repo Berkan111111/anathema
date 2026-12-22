@@ -101,6 +101,11 @@ pub fn stamp() -> String {
     format!("{} {} r{}", KDK_27.sha256, env!("CARGO_PKG_VERSION"), LINK_REV)
 }
 
+/// The Kernel Debug Kit `build` is made from, into the cache, ahead of the kernel step.
+pub fn fetch_kdk(ctx: &Ctx) -> Result<()> {
+    kdk(&ctx.cache, &KDK_27).map(|_| ())
+}
+
 /// Downloads and unpacks one pinned Kernel Debug Kit, reusing an earlier one.
 fn kdk(cache: &Path, k: &Kdk) -> Result<PathBuf> {
     let tree = cache.join("kdk").join(k.build);
