@@ -266,3 +266,326 @@ pub(crate) fn run(a: &Args, cache: &Path, media: Arc<Media>) -> Result<i32> {
     ev::emit(json!({"event": "fetched", "path": path.display().to_string(), "build": fetch::BUILD}));
     Ok(0)
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use anathema_mediapack::{hex, FIRST, HEAD};
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    use std::path::PathBuf;
+
+    const LICENSE_HTML: &str = "<html><head><title>x</title></head><body><h1>APPLE SOFTWARE</h1><p>Terms &amp; conditions.</p></body></html>";
+    const PKG_CHUNK: usize = 1000;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("anathema-media-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn cpio_entry(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut e = format!("070707{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:011o}{:06o}{:011o}", 0, 1, 0o100644, 0, 0, 1, 0, 0, name.len() + 1, data.len()).into_bytes();
+        e.extend(name.as_bytes());
+        e.push(0);
+        e.extend(data);
+        e
+    }
+
+    /// A package as the license step reads it (a xar with a pbzx `Payload`), followed by bytes it does not read.
+    fn package() -> Vec<u8> {
+        let mut cpio = cpio_entry("./Applications/Install.app/Contents/Resources/en.lproj/License.html", LICENSE_HTML.as_bytes());
+        cpio.extend(cpio_entry("TRAILER!!!", b""));
+        let mut payload = b"pbzx".to_vec();
+        payload.extend((1u64 << 24).to_be_bytes());
+        payload.extend((cpio.len() as u64).to_be_bytes());
+        payload.extend((cpio.len() as u64).to_be_bytes());
+        payload.extend(cpio);
+        let toc = format!("<?xml version=\"1.0\"?><xar><toc><file id=\"1\"><data><offset>0</offset><length>{}</length><encoding style=\"application/octet-stream\"/></data><name>Payload</name><type>file</type></file></toc></xar>", payload.len());
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(toc.as_bytes()).unwrap();
+        let z = z.finish().unwrap();
+        let mut pkg = b"xar!".to_vec();
+        pkg.extend(28u16.to_be_bytes());
+        pkg.extend(1u16.to_be_bytes());
+        pkg.extend((z.len() as u64).to_be_bytes());
+        pkg.extend((toc.len() as u64).to_be_bytes());
+        pkg.extend(1u32.to_be_bytes());
+        pkg.extend(z);
+        pkg.extend(payload);
+        let n = pkg.len().div_ceil(PKG_CHUNK) * PKG_CHUNK + 3 * PKG_CHUNK;
+        pkg.resize(n, 7);
+        pkg
+    }
+
+    struct Server {
+        url: String,
+        /// requests for bytes of files, the size probes included
+        hits: Arc<AtomicU64>,
+    }
+
+    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> Server {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let hits = Arc::new(AtomicU64::new(0));
+        let h = hits.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { return };
+                let mut req = Vec::new();
+                let mut b = [0u8; 1];
+                while !req.ends_with(b"\r\n\r\n") && c.read(&mut b).unwrap_or(0) == 1 {
+                    req.push(b[0]);
+                }
+                h.fetch_add(1, Ordering::SeqCst);
+                let req = String::from_utf8_lossy(&req).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                let Some((_, data)) = files.iter().find(|(n, _)| path == format!("/{n}")) else { continue };
+                let lower = req.to_lowercase();
+                let r = lower.lines().find_map(|l| l.strip_prefix("range: bytes=")).unwrap_or("0-0").trim().to_string();
+                let (a, z) = r.split_once('-').unwrap();
+                let (a, z): (usize, usize) = (a.parse().unwrap(), z.parse().unwrap());
+                let body = &data[a..=z.min(data.len() - 1)];
+                let head = format!("HTTP/1.1 206 Partial Content\r\ncontent-range: bytes {a}-{}/{}\r\netag: \"e1\"\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", a + body.len() - 1, data.len(), body.len());
+                let _ = c.write_all(head.as_bytes());
+                let _ = c.write_all(body);
+            }
+        });
+        Server { url, hits }
+    }
+
+    /// Nothing listens there.
+    const OFFLINE: &str = "http://127.0.0.1:1";
+
+    struct World {
+        pkg: Vec<u8>,
+        list: Vec<u8>,
+        chunks: Vec<(u32, [u8; 32])>,
+        kdk: Vec<u8>,
+        server: Server,
+        /// the manifest names the server, or nowhere
+        manifest: Manifest,
+        pack: Vec<u8>,
+    }
+
+    /// Made-up files, a manifest of the package's blocks but the last, and a finished pack of them.
+    fn world(online: bool) -> World {
+        let pkg = package();
+        let chunks: Vec<(u32, [u8; 32])> = pkg.chunks(PKG_CHUNK).map(|c| (c.len() as u32, Sha256::digest(c).into())).collect();
+        let mut list = b"CNKL".to_vec();
+        list.extend([36, 0, 0, 0, 1, 1, 2, 0]);
+        for n in [chunks.len() as u64, 36, 36] {
+            list.extend(n.to_le_bytes());
+        }
+        for (n, h) in &chunks {
+            list.extend(n.to_le_bytes());
+            list.extend(h);
+        }
+        let kdk: Vec<u8> = (0..6000u32).map(|i| (i % 241) as u8).collect();
+        let server = serve(vec![("list", list.clone()), ("pkg", pkg.clone()), ("kdk", kdk.clone())]);
+        let base = if online { server.url.clone() } else { OFFLINE.to_string() };
+        let sha = |d: &[u8]| hex(&Sha256::digest(d));
+        let mut text = format!("build {}\nproduct 000-1\nfile {} plain 4194304 {LIST_NAME} {base}/list\nblock 0 {} {}\n", fetch::BUILD, list.len(), list.len(), sha(&list));
+        text += &format!("file {} {} {} {base}/pkg\n", pkg.len(), blockstore::layout_id(Some(&chunks)), fetch::PKG_NAME);
+        for (i, c) in pkg.chunks(PKG_CHUNK).enumerate().take(chunks.len() - 1) {
+            text += &format!("block {} {} {}\n", i * PKG_CHUNK, c.len(), sha(c));
+        }
+        text += &format!("file {} {} {} {base}/kdk\nblock 0 {} {}\n", kdk.len(), blockstore::layout_id(None), KDK_NAME(), kdk.len(), sha(&kdk));
+        let manifest = Manifest::parse(&text).unwrap();
+        let mut pack = vec![0u8; manifest.pack_len as usize];
+        for b in &manifest.blocks {
+            let from = [&list, &pkg, &kdk][b.file];
+            pack[b.at as usize..][..b.len as usize].copy_from_slice(&from[b.offset as usize..][..b.len as usize]);
+        }
+        pack[..HEAD].copy_from_slice(&manifest.head());
+        World { pkg, list, chunks, kdk, server, manifest, pack }
+    }
+
+    impl World {
+        fn open(&self, dir: &Path, bytes: &[u8]) -> io::Result<Media> {
+            let p = dir.join("pack");
+            std::fs::write(&p, bytes).unwrap();
+            Media::open(&p, self.manifest.clone())
+        }
+
+        fn fetch(&self, dir: &Path, pack: &[u8], flags: &[&str]) -> Result<i32> {
+            let argv: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
+            let a = Args::parse(&argv, &["accept-license"]).unwrap();
+            let cache = dir.join("cache");
+            std::fs::create_dir_all(&cache).unwrap();
+            run(&a, &cache, Arc::new(self.open(dir, pack).unwrap()))
+        }
+
+        fn hits(&self) -> u64 {
+            self.server.hits.load(Ordering::SeqCst)
+        }
+
+        /// A byte of the pack's copy of block `offset` of file `name`, flipped.
+        fn damaged(&self, name: &str, offset: u64) -> Vec<u8> {
+            let file = self.manifest.file(name).unwrap();
+            let b = self.manifest.blocks_of(file).find(|b| b.offset == offset).unwrap();
+            let mut p = self.pack.clone();
+            p[b.at as usize] ^= 1;
+            p
+        }
+
+        /// Both stores hold every block of the manifest, with the right bytes.
+        fn assert_complete(&self, dir: &Path) {
+            let cache = dir.join("cache");
+            let pkg = Store::open_existing(&cache.join(fetch::STORE_NAME)).unwrap();
+            let end = (self.chunks.len() - 1) * PKG_CHUNK;
+            assert!(pkg.has(&[(0, end as u64)]));
+            assert_eq!(pkg.read_vec(0, end).unwrap(), &self.pkg[..end]);
+            let kdk = Store::open_existing(&cache.join("kdk").join(format!("{}.store", KDK_27.build))).unwrap();
+            assert!(kdk.has(&[(0, self.kdk.len() as u64)]));
+            assert_eq!(kdk.read_vec(0, self.kdk.len()).unwrap(), self.kdk);
+        }
+    }
+
+    #[test]
+    fn a_complete_pack_needs_no_network() {
+        let w = world(true);
+        let d = tmp("complete");
+        assert_eq!(w.fetch(&d, &w.pack, &["--accept-license"]).unwrap(), 0);
+        assert_eq!(w.hits(), 0);
+        w.assert_complete(&d);
+        assert!(std::fs::read_to_string(d.join("cache/license.txt")).unwrap().contains("Terms & conditions."));
+        assert!(std::fs::read_to_string(d.join("cache/license-accepted.txt")).unwrap().contains("product 000-1\n"));
+        // again: the stores are left alone, and nothing is asked for
+        let have = d.join("cache").join(fetch::STORE_NAME).join("have");
+        let before = std::fs::read_to_string(&have).unwrap();
+        assert_eq!(w.fetch(&d, &w.pack, &["--accept-license"]).unwrap(), 0);
+        assert_eq!((std::fs::read_to_string(&have).unwrap(), w.hits()), (before, 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_license_from_the_drive_is_the_one_from_apple() {
+        let w = world(true);
+        let d = tmp("license");
+        let online: Arc<dyn ReadAt + Send + Sync> = Arc::new(http::Remote::open(http::client().unwrap(), &format!("{}/pkg", w.server.url)).unwrap());
+        let online = fetch::license_text(online).unwrap();
+        let before = w.hits();
+        let media = Arc::new(w.open(&d, &w.pack).unwrap());
+        let offline = fetch::license_text(Arc::new(PackFile { media, file: 1, last: Mutex::default(), failed: Arc::default() })).unwrap();
+        assert_eq!(offline, online);
+        assert_eq!(w.hits(), before);
+        // shown, not accepted: exit code 3 and nothing else happens
+        assert_eq!(w.fetch(&d, &w.pack, &[]).unwrap(), 3);
+        assert!(!d.join("cache").join(fetch::STORE_NAME).exists() && !d.join("cache/license.txt").exists());
+        assert_eq!(w.hits(), before);
+        // another digest than the one that was shown is refused
+        let e = w.fetch(&d, &w.pack, &["--accept-license", "--license-sha256", "00"]).unwrap_err();
+        assert_eq!(e.downcast_ref::<crate::Fail>().unwrap().code, "license");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_damaged_block_comes_from_the_network() {
+        let w = world(true);
+        let d = tmp("damaged");
+        // one of the package's (past what the license reads) and the KDK's
+        let mut pack = w.damaged(fetch::PKG_NAME, ((w.chunks.len() - 2) * PKG_CHUNK) as u64);
+        let kdk = w.manifest.blocks.last().unwrap().at as usize;
+        pack[kdk] ^= 1;
+        assert_eq!(w.fetch(&d, &pack, &["--accept-license"]).unwrap(), 0);
+        assert!(w.hits() > 0);
+        w.assert_complete(&d);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_damaged_license_block_comes_from_the_network() {
+        let w = world(true);
+        let d = tmp("damaged-license");
+        assert_eq!(w.fetch(&d, &w.damaged(fetch::PKG_NAME, 0), &["--accept-license"]).unwrap(), 0);
+        w.assert_complete(&d);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_damaged_block_and_no_network_is_said_so() {
+        let w = world(false);
+        let d = tmp("offline");
+        for offset in [0, (w.chunks.len() - 2) * PKG_CHUNK] {
+            let e = w.fetch(&d, &w.damaged(fetch::PKG_NAME, offset as u64), &["--accept-license"]).unwrap_err();
+            let f = e.downcast_ref::<crate::Fail>().unwrap_or_else(|| panic!("{e:#}"));
+            assert_eq!(f.code, "media");
+            assert!(f.hint.contains("connect this PC to the internet"), "{}", f.hint);
+        }
+        // what was good is kept: with a good drive nothing more is needed
+        assert_eq!(w.fetch(&d, &w.pack, &["--accept-license"]).unwrap(), 0);
+        w.assert_complete(&d);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_damaged_chunk_list_comes_from_the_network() {
+        let w = world(true);
+        let d = tmp("list");
+        assert!(!w.list.is_empty());
+        assert_eq!(w.fetch(&d, &w.damaged(LIST_NAME, 0), &["--accept-license"]).unwrap(), 0);
+        w.assert_complete(&d);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_store_that_is_there_is_added_to_not_started_over() {
+        let w = world(true);
+        let d = tmp("existing");
+        let dir = d.join("cache").join(fetch::STORE_NAME);
+        // as an earlier download left it: two blocks, with the server's ETag
+        let s = Store::open(&dir, &format!("{}/pkg", w.server.url), Some(w.chunks.clone())).unwrap();
+        s.ensure(&[(0, 2 * PKG_CHUNK as u64)], 1, &mut |_, _| {}).unwrap();
+        drop(s);
+        let before = w.hits();
+        // the drive's copies of those two are bad: they are not looked at
+        let mut pack = w.damaged(fetch::PKG_NAME, PKG_CHUNK as u64);
+        let second = w.manifest.blocks_of(1).nth(1).unwrap().at as usize;
+        pack[second] = w.pkg[PKG_CHUNK];
+        let first = w.manifest.blocks_of(1).next().unwrap().at as usize;
+        pack[first] ^= 1;
+        let media = Arc::new(w.open(&d, &pack).unwrap());
+        let a = Args::parse(&["--accept-license".into()], &["accept-license"]).unwrap();
+        // (the license step reads the drive, so its damaged block 0 is taken from the server once)
+        assert_eq!(run(&a, &d.join("cache"), media).unwrap(), 0);
+        assert_eq!(w.hits(), before + 2, "a probe and block 0 for the license");
+        w.assert_complete(&d);
+        assert!(std::fs::read_to_string(dir.join("meta")).unwrap().contains("etag \"e1\""));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_a_finished_pack_for_this_manifest_opens() {
+        let w = world(false);
+        let d = tmp("open");
+        assert!(w.open(&d, &w.pack).is_ok());
+        let mut unfinished = w.pack.clone();
+        unfinished[..HEAD].fill(0);
+        assert!(w.open(&d, &unfinished).is_err());
+        let other = world(true).manifest;
+        assert!(Media::open(&d.join("pack"), other).is_err());
+        assert!(Media::open(&d.join("nothing"), w.manifest.clone()).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_whole_drive_is_looked_through_for_the_partition() {
+        let w = world(false);
+        let d = tmp("drive");
+        let start = 3 * FIRST;
+        let mut drive = vec![0u8; start as usize];
+        drive[512..520].copy_from_slice(b"EFI PART");
+        let e = 1024 + 128;
+        drive[e..e + 16].copy_from_slice(&gpt::TYPE);
+        drive[e + 32..e + 40].copy_from_slice(&(start / 512).to_le_bytes());
+        drive[e + 40..e + 48].copy_from_slice(&((start + w.manifest.pack_len) / 512 - 1).to_le_bytes());
+        drive.extend(&w.pack);
+        let media = w.open(&d, &drive).unwrap();
+        assert_eq!(media.block(&w.manifest.blocks[1]).unwrap(), &w.pkg[..PKG_CHUNK]);
+        assert_eq!(w.fetch(&d, &drive, &["--accept-license"]).unwrap(), 0);
+        w.assert_complete(&d);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
