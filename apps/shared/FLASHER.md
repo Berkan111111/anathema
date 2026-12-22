@@ -24,7 +24,6 @@ with none, show the exit code and the end of stderr.
 | download and check | `anathema-flash fetch --json --cache C` | none |
 | list drives | `anathema-flash disks --json` | none (listing needs no administrator) |
 | write and check | `anathema-flash write --json --image F --sha256 H --disk ID --model M --size N --identity I --confirm TEXT` | **administrator** |
-
 | is a copy of macOS offered | `anathema-flash macos-info --json` | none, no network |
 | download that copy too | `anathema-flash fetch --json --cache C --macos` | none |
 | write with the copy | `write` as above, then `--macos PATH` | **administrator** |
@@ -37,7 +36,7 @@ home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer th
 
 | event | fields | meaning |
 |---|---|---|
-| `step` | `id` (`sums` `download` `verify-image` `disks` `unmount` `write` `readback`), `title` | a new stage; `progress` belongs to the latest one |
+| `step` | `id` (`sums` `download` `verify-image` `disks` `unmount` `write` `readback`, and with macOS `macos` `write-macos` `readback-macos` `table`), `title` | a new stage; `progress` belongs to the latest one |
 | `progress` | `done`, `total`, `unit` (`bytes`) | `total` can be 0 while unknown |
 | `log`, `warn` | `text` | extra information, shown small |
 | `disk` | `id`, `model`, `size`, `bus`, `removable`, `system`, `ok`, `why`, `reason`, `volumes`, `partitions`, `serial`, `identity`, `confirm` | one drive. **Offer only `ok: true`**, and show those with `reason` `not-alone` with their `why`, a sentence in plain words. `identity` says which drive it is: hand it back unread. `confirm` is what the person types |
@@ -45,7 +44,7 @@ home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer th
 | `macos` | `available`, `build`, `download`, `drive` (bytes) | from `macos-info`. `drive` is the smallest drive that will do |
 | `macos-fetched` | `path`, `bytes` | the copy is downloaded; pass `path` to `write --macos` |
 | `next` | `steps` | the plain next steps; show them as a numbered list, unchanged, in order |
-| `error` | `code`, `text`, `hint` | why it stopped |
+| `error` | `code`, `text`, `hint` | why it stopped; decide by `code`, never by the latest step |
 | `done` | | finished |
 
 ## The flow
@@ -70,13 +69,18 @@ home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer th
 
 Only the drive name, never an internal disk, a system disk or one under 2 GB, reaches step 4. That is `write`'s rule too:
 it refuses anything else with an `error` (`system-disk`, `internal-disk`, `too-small`, `disk-gone`, `disk-changed`,
-`not-alone`, `disk-unknown`, `not-confirmed`) and touches nothing.
+`not-alone`, `disk-unknown`, `not-confirmed`, and with `--macos` also `sector-size`) and touches nothing.
 
 `write` checks the image first. Then, with nothing slow in between, it lists the drives, compares, unmounts and opens the
 drive, and asks the open handle which drive it is (serial number, model, size, and a number the system gives a drive each
 time it is plugged in) before anything on it is changed. The same handle is cleared, written and read back, so a drive
 that takes over the name at any moment is not touched. A drive without a serial number has to be the only removable one
 plugged in, and two drives with the same number are both refused.
+
+With `--macos` checking the copy takes minutes too, so `write` first lists the drives and takes hold of the picked one,
+then checks the image and the whole copy, and only then does the above. The handle it opens must also have 512-byte
+sectors and room for both before it is cleared. It gets the image, is read back, gets the copy and then the partition
+table that names it.
 
 ## macOS on the drive too (optional, off by default)
 
@@ -90,8 +94,16 @@ plugged in, and two drives with the same number are both refused.
   Try again, then goes on to Confirm. The helper carries on a partial download by itself.
 - `write` adds the steps `write-macos`, `readback-macos`, `table`. Titles: "Downloading macOS", "Copying macOS to the
   drive", "Checking the copy", "Finishing the drive".
-- A failure in those three steps comes after the installer was written and checked: show the helper's `text` and
-  `hint` as they are, and nothing saying the drive may be incomplete.
+- Error codes of the copy, on top of those above:
+
+| `code` | when | the drive |
+|---|---|---|
+| `macos-unavailable` | this build offers no copy | untouched |
+| `macos-fetch`, `macos-space` | `fetch --macos` could not download it, or there is no room for it (`macos-space` can come before any `macos` step) | untouched |
+| `macos-pack` | `write` found the downloaded copy unusable | untouched. The app forgets the path, so choosing the drive again fetches the copy again |
+| `sector-size` | the drive cannot take the copy | untouched |
+| `macos` | the copy could not be added | **still a good installer**: show `text` and `hint` as they are, and nothing saying the drive may be incomplete |
+| `macos-table` | the partition table could not be written or put back | **not** a good installer |
 
 ## Elevation
 
