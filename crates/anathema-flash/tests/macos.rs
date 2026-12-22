@@ -785,6 +785,25 @@ fn a_failure_after_the_image_leaves_a_plain_installer() {
 }
 
 #[test]
+fn a_bit_flipped_while_the_image_goes_on_stops_before_the_copy() {
+    let r = rig();
+    let clean = run(&r, &drive(), SIZE, 512);
+    let mut caught = 0;
+    for at in 0..clean.image_ops {
+        let mem = drive();
+        mem.lock().unwrap().fault = Some((at, Fault::Flip));
+        let ran = run(&r, &mem, SIZE, 512);
+        // harmless where the zeros that hold the first part's place were hit: it is written again
+        let Err(e) = ran.result else { continue };
+        assert_eq!(e.code, "readback", "at {at}: {}", e.text);
+        assert_eq!(steps(&ran.events).last(), Some(&"readback"), "at {at}");
+        assert_eq!(mem.lock().unwrap().data.get(gpt::pack_start(r.img.len() as u64), 4096), drive().lock().unwrap().data.get(gpt::pack_start(r.img.len() as u64), 4096), "at {at}");
+        caught += 1;
+    }
+    assert!(caught >= 3, "{caught}");
+}
+
+#[test]
 fn a_table_that_cannot_be_put_back_is_not_called_good() {
     let r = rig();
     let clean = run(&r, &drive(), SIZE, 512);

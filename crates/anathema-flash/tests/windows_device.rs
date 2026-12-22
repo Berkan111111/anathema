@@ -12,6 +12,7 @@ use device::{assert_written, changed_nothing, logged, say, skip, Files, DRIVE};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -363,6 +364,10 @@ fn changed_sectors(n: u32, img: &[u8]) -> Vec<usize> {
     now.chunks(512).zip(img.chunks(512)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect()
 }
 
+fn few(v: Vec<usize>) -> String {
+    format!("{} {:?}", v.len(), &v[..v.len().min(8)])
+}
+
 /// Something else asks Windows to look at the disk again between the write and the read back, as it does by itself on
 /// some computers. The write has to pass all the same.
 #[test]
@@ -382,19 +387,45 @@ fn windows_looking_at_the_disk_before_the_read_back_does_not_fail_it() {
             if !matches!(e, anathema_flash::Event::Step { id: "readback", .. }) {
                 return;
             }
-            say(format!("  sectors changed before: {:?}", changed_sectors(n, &files.img)));
+            say(format!("  sectors that differ before: {}", few(changed_sectors(n, &files.img))));
             match i {
                 0 => say(format!("  {}", powershell(&format!("Update-Disk -Number {n}; (Get-Partition -DiskNumber {n} -ErrorAction SilentlyContinue | Measure-Object).Count")))),
                 1 => diskpart(&dir, "rescan\n").unwrap(),
                 _ => platform::reread_table(&platform::open_for_write(Path::new(&raw(n)), true).unwrap()),
             }
             std::thread::sleep(Duration::from_secs(5));
-            say(format!("  sectors changed after: {:?}", changed_sectors(n, &files.img)));
+            say(format!("  sectors that differ after: {}", few(changed_sectors(n, &files.img))));
         });
-        say(format!("  sectors changed at the end: {:?}", changed_sectors(n, &files.img)));
+        say(format!("  sectors that differ at the end: {}", few(changed_sectors(n, &files.img))));
         if let Err(f) = result {
             failed.push(format!("{how}: {} - {}", f.code, f.text));
         }
+    }
+
+    say(" IOCTL_DISK_UPDATE_PROPERTIES over and over from before the write until after it");
+    let vhd = Vhd::create(&dir, "often.vhd");
+    let n = vhd.attach();
+    let only = [&vhd];
+    let list = listing(&only);
+    let env = env(&list);
+    let d = ours(&env, n);
+    let done = AtomicBool::new(false);
+    let result = std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                if let Ok(f) = platform::open_for_write(Path::new(&raw(n)), true) {
+                    platform::reread_table(&f);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let result = files.write(&env, &d, false, &mut |_| {}).0;
+        done.store(true, Ordering::Relaxed);
+        result
+    });
+    match result {
+        Ok(()) => files.check(&raw(n), DRIVE, false),
+        Err(f) => failed.push(format!("over and over: {} - {}", f.code, f.text)),
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }

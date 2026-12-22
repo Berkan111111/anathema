@@ -372,7 +372,7 @@ impl PackCopy {
         if let Err(why) = write_checked(d, size, 0, &front, "the partition table at the start of the drive") {
             let again = write_checked(d, size, 0, installer, "the installer's partition table");
             // what is on the drive decides, not whether the write said it worked
-            let back_as_it_was = d.to_start().and_then(|()| read_drive(d, size, 0, installer.len())).is_ok_and(|now| now == installer);
+            let back_as_it_was = d.to_start().and_then(|()| read_drive(d, size, 0, installer.len())).is_ok_and(|now| now == installer || crate::write::only_table_moved(installer, &now, size));
             return Err(if back_as_it_was {
                 plain(why)
             } else {
@@ -413,7 +413,7 @@ impl PackCopy {
         for b in &m.blocks {
             let data = read_drive(d, size, start + b.at, b.len as usize).map_err(|e| format!("reading back {}: {e}", name(b)))?;
             if !b.is_right(&data) {
-                return Err(format!("{} did not read back as written; the drive may be failing", name(b)));
+                return Err(format!("{} did not read back as written; it can be the stick, the USB port, or another program or Windows changing the drive", name(b)));
             }
             done += b.len as u64;
             if t.due() || done == total {
