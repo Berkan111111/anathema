@@ -193,8 +193,11 @@ static BOOL vulkanHardware(const char **why)
 
 // On a CPU device (or none the layer can use: no Vulkan package, no Vulkan 1.3 device) the kernel's default (Metal and display pipes on wherever the GPU has a 3D side) is wrong, and only
 // this side can tell: a WindowServer turned away while the pipes are there never draws. WindowServer (or root) asks
-// AnathemaVirtGPU to turn both off for the rest of the boot (ANVGPU_METAL_CPU); WindowServer's next start then
-// composites in software, and other processes no longer load this bundle at all.
+// AnathemaVirtGPU to turn both off for the rest of the boot (ANVGPU_METAL_CPU), and other processes no longer load
+// this bundle at all. CoreDisplay opens the display pipes before it asks for a Metal device, so the WindowServer that
+// finds the CPU device already holds pipes and would stay black: it exits once, right after the kernel turned them
+// off (never when they already were, so it cannot loop), and launchd starts a WindowServer that finds no pipes and no
+// plugin and composites in software exactly as with anametal=0.
 static void turnOffOnCPU(const char *found)
 {
 	if (getuid() != 0 && getuid() != 88)
@@ -203,13 +206,20 @@ static void turnOffOnCPU(const char *found)
 	if (!s)
 		return;
 	io_connect_t c = 0;
+	uint64_t now = 0;
 	kern_return_t kr = IOServiceOpen(s, mach_task_self(), 0, &c);
 	IOObjectRelease(s);
 	if (kr == KERN_SUCCESS) {
-		kr = IOConnectCallScalarMethod(c, 22 /* ANVGPU_METAL_CPU */, NULL, 0, NULL, NULL);
+		uint32_t n = 1;
+		kr = IOConnectCallScalarMethod(c, 22 /* ANVGPU_METAL_CPU */, NULL, 0, &now, &n);
 		IOServiceClose(c);
 	}
-	os_log(gateLog(), "%{public}s: Metal and display pipes turned off for this boot (%{public}s: 0x%x)", found, getprogname(), kr);
+	os_log(gateLog(), "%{public}s: Metal and display pipes turned off for this boot (%{public}s: 0x%x, now %llu)", found,
+	       getprogname(), kr, now);
+	if (kr == KERN_SUCCESS && now == 1 && !strcmp(getprogname(), "WindowServer")) {
+		os_log(gateLog(), "WindowServer restarts without display pipes (it opened them before the Metal device)");
+		_exit(75); // EX_TEMPFAIL; launchd keeps WindowServer alive
+	}
 }
 
 static BOOL optedIn(const char **why)
