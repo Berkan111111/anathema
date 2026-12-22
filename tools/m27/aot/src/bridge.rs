@@ -173,6 +173,20 @@ const CSIGS: &[(&str, &str)] = &[
     ("tcc_authorization_check_audit_token_with_indirect_object", "^v^vK^v^v"),
     ("sandbox_container_path_for_audit_token", "iK^v^v"),
     ("sandbox_query_user_intent_for_process_with_audit_token", "iK^vI^v^v"),
+    // libsandbox SPI with the token last, as WebKit declares them (Source/WTF/wtf/spi/darwin/SandboxSPI.h): arm64 hands
+    // the callee x3 (x1) pointing at the token, x86_64 reads a copy from its stack. Untyped, the extension that secinitd
+    // issues to an app for its container named pid 32764, the ones of logd, mds and mediaremoted pid 0, so
+    // AnathemaSandbox could not bind extensions to their process.
+    ("sandbox_extension_issue_file_to_process", "^v^c^cIK"), ("sandbox_extension_issue_mach_to_process", "^v^c^cIK"),
+    ("sandbox_extension_issue_iokit_registry_entry_class_to_process", "^v^c^cIK"), ("sandbox_enable_state_flag", "B^cK"),
+    // sandbox_proc_getprofilename(token, buffer, &size) (call 51, the profile name an exec's spawn attribute named): secinitd
+    // asks it for every sandboxed app, x0 pointing at a 32-byte copy and x1 at its 64-byte buffer (--dump-boundary-calls);
+    // untyped, the kernel was asked about pid 1 version 0 and answered ESRCH
+    ("sandbox_proc_getprofilename", "iK^v^Q"),
+    // bsm/libbsm.h: pid_t and au_asid_t are the 9th and 10th arguments, packed into one arm64 stack word; x86_64 gives
+    // each a slot, so untyped the session id came from the tid pointer (biometrickitd). The _success ones, with one
+    // argument less, line up word by word.
+    ("audit_write_failure", "is^ciIIIIIii^v"), ("audit_write_failure_ex", "is^ciIIIIIii^v"),
     // no "audit" in the name: launchd calls it when a network interface appears, and died (pid 1, so a
     // kernel panic) with its flags word taken for the sockaddr; x86 reads the token at 0x10(%rbp)
     ("sandbox_check_network", "iK^v^vi^v"),
@@ -1643,6 +1657,58 @@ mod bundle_csig_tests {
         assert_eq!(csig("TCCCreateIndirectObjectIdentityFromAuditToken").unwrap(), format!("^v{k}"));
         // main's entries win where both branches had one: the token first for the sandbox checks
         assert!(csig("sandbox_check_network").unwrap().starts_with(&format!("i{k}")));
+    }
+
+    /// secinitd's two token calls and the other extension issuers: typed, the token behind the scalars
+    #[test]
+    fn sandbox_token_last() {
+        let k = "{audit_token_t=[8I]}";
+        assert!(matches!(classify("_sandbox_proc_getprofilename"), Kind::Csig(e) if e == format!("i{k}^v^Q")));
+        for n in ["file", "mach", "iokit_registry_entry_class"] {
+            let n = format!("_sandbox_extension_issue_{n}_to_process");
+            assert!(matches!(classify(&n), Kind::Csig(e) if e == format!("^v^c^cI{k}")), "{n}");
+        }
+        assert!(matches!(classify("_sandbox_enable_state_flag"), Kind::Csig(e) if e == format!("B^c{k}")));
+        // 11 arguments: pid and session id share the first arm64 stack word
+        assert!(matches!(classify("_audit_write_failure"), Kind::Csig(e) if e == "is^ciIIIIIii^v"));
+    }
+}
+
+/// The entries for tokens and packed libbsm arguments, through the real rt/aot_abi.c and rt/aot_x86.s into native
+/// x86_64 functions of those shapes (tests/byvalue_token/main.c). Needs clang on an x86_64 Linux host.
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod token_marshal_tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    #[test]
+    fn tokens_by_value_reach_the_x86_callee() {
+        let encs: Vec<String> = ["sandbox_proc_getprofilename", "sandbox_extension_issue_file_to_process", "audit_write_failure"]
+            .iter()
+            .map(|n| super::csig(n).unwrap_or_else(|| panic!("{n}: no typed entry, the generic bridge passes a pointer")))
+            .collect();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cc = std::env::var("M27AOT_CC").unwrap_or_else(|_| "clang".into());
+        if Command::new(&cc).arg("--version").output().is_err() {
+            eprintln!("no {cc}: skipped");
+            return;
+        }
+        let bin = std::env::temp_dir().join(format!("m27aot-byvalue-token-{}", std::process::id()));
+        let o = Command::new(&cc)
+            .args(["--target=x86_64-linux-gnu", "-D_GNU_SOURCE", "-O1", "-w", "-rdynamic", "-no-pie", "-I"])
+            .arg(root.join("tests/linux_rt"))
+            .arg("-I")
+            .arg(root.join("rt"))
+            .args([root.join("tests/byvalue_token/main.c"), root.join("rt/aot_x86.s")])
+            .args(["-lm", "-o"])
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let o = Command::new(&bin).args(&encs).output().unwrap();
+        let _ = std::fs::remove_file(&bin);
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && !out.contains("FAIL"), "{out}{}", String::from_utf8_lossy(&o.stderr));
     }
 }
 

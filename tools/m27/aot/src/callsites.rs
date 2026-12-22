@@ -204,6 +204,115 @@ pub fn wide_calls(p: &Program, min: u32, swift: &dyn Fn(usize) -> bool) -> HashM
     out
 }
 
+/// What a call to an import shows about arguments the generic bridge's register-by-register mapping cannot carry. Only the
+/// callee's signature decides (bridge.rs CSIGS), so these are candidates for one, found at the call (`--dump-boundary-calls`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Boundary {
+    /// x`reg` holds the address of `size` (over 16) bytes the caller stored into its frame right before the call, from
+    /// registers that are not zero: how Apple arm64 passes an aggregate over 16 bytes by value (a copy, its address in a
+    /// register), where x86_64 wants the copy itself on the stack (MEMORY class: secinitd's audit_token_t for
+    /// sandbox_proc_getprofilename). A pointer to a struct the caller filled in looks the same.
+    Block { reg: u8, size: i64 },
+    /// outgoing stack arguments narrower than 8 bytes that share a word or sit off a word boundary: Apple arm64 packs
+    /// them at their natural alignment, x86_64 gives each an 8-byte slot (SkyLight's MenuBar.init, audit_write_failure)
+    Packed,
+}
+
+/// Every call of an import `untyped` says yes to, with what boundary_at finds there.
+pub fn boundary_calls(p: &Program, untyped: &dyn Fn(usize) -> bool) -> Vec<(u64, usize, Boundary)> {
+    let mut out = vec![];
+    for &a in p.insns.keys() {
+        if let Some(i) = callee(p, a).filter(|&i| untyped(i)) {
+            out.extend(boundary_at(p, a).into_iter().map(|b| (a, i, b)));
+        }
+    }
+    out
+}
+
+/// boundary_calls at one call: the instructions since the last call, branch or change of sp before it.
+pub fn boundary_at(p: &Program, call: u64) -> Vec<Boundary> {
+    // stores by base (sp or x29): (offset, bytes, from a zero register); the address each of x0..x7 holds, if it is one
+    // into the frame (base, offset), None once something else is known to have set it
+    let mut st: Vec<(u8, i64, i64, bool)> = vec![];
+    let mut regs: [Option<Option<(u8, i64)>>; 8] = [None; 8];
+    let mut a = call;
+    for _ in 0..400 {
+        a -= 4;
+        let Some((_, ins)) = p.insns.get(&a) else { break };
+        let fb = |rn: u8| rn == SP || rn == 29;
+        match *ins {
+            Insn::St { size, rt, rn, addr: Addr::Imm { off, mode: Mode::Offset } } if fb(rn) => st.push((rn, off, 1 << size, rt == ZR)),
+            Insn::VSt { size, rn, addr: Addr::Imm { off, mode: Mode::Offset }, .. } if fb(rn) => st.push((rn, off, 1 << size, false)),
+            Insn::Stp { sz, rt, rt2, rn, off, mode: Mode::Offset } if fb(rn) => {
+                st.push((rn, off, 1 << sz, rt == ZR));
+                st.push((rn, off + (1 << sz), 1 << sz, rt2 == ZR));
+            }
+            Insn::VStp { sz, rn, off, mode: Mode::Offset, .. } if fb(rn) => {
+                st.push((rn, off, 1 << sz, false));
+                st.push((rn, off + (1 << sz), 1 << sz, false));
+            }
+            Insn::Bl { .. } | Insn::Blr { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret => break,
+            _ => {}
+        }
+        let mut w = vec![];
+        writes(ins, &mut w);
+        for &r in &w {
+            if (r as usize) < 8 && regs[r as usize].is_none() {
+                regs[r as usize] = Some(match *ins {
+                    Insn::AddSubImm { sf: true, sub, set: false, rn, imm, .. } if fb(rn) => Some((rn, if sub { -(imm as i64) } else { imm as i64 })),
+                    _ => None,
+                });
+            }
+        }
+        if w.contains(&SP) && !matches!(ins, Insn::St { .. } | Insn::Stp { .. } | Insn::VSt { .. } | Insn::VStp { .. }) {
+            break;
+        }
+    }
+    let mut out = vec![];
+    let mut blocks: Vec<(u8, i64, i64)> = vec![];
+    for (k, r) in regs.iter().enumerate() {
+        let Some(Some((base, at))) = *r else { continue };
+        // the stores that cover [at, at + n) without a gap, none of them only zeros
+        let mut s: Vec<_> = st.iter().filter(|s| s.0 == base && s.1 >= at).collect();
+        s.sort_by_key(|s| s.1);
+        let (mut end, mut zero) = (at, true);
+        for x in s {
+            if x.1 > end {
+                break;
+            }
+            end = end.max(x.1 + x.2);
+            zero &= x.3;
+        }
+        if end - at > 16 && !zero {
+            out.push(Boundary::Block { reg: k as u8, size: end - at });
+            blocks.push((base, at, end));
+        }
+    }
+    // the outgoing area: sp-based stores from [sp] on, outside a block, with no word left out
+    let mut run: Vec<(i64, i64)> = st
+        .iter()
+        .filter(|s| s.0 == SP && !blocks.iter().any(|b| b.0 == SP && s.1 >= b.1 && s.1 < b.2))
+        .map(|s| (s.1, s.2))
+        .collect();
+    run.sort();
+    run.dedup();
+    let mut end = 0;
+    run.retain(|s| {
+        // one word may be missing (a nil's payload is not stored), as in stack_words
+        let k = s.0 >= 0 && s.0 < ((end + 7) & !7) + 8;
+        if k {
+            end = end.max(s.0 + s.1);
+        }
+        k
+    });
+    // a register that points into it makes it a local buffer (os_log's), not arguments
+    let pointed = regs.iter().any(|r| matches!(r, Some(Some((SP, o))) if *o >= 0 && *o < end));
+    if !pointed && run.first().is_some_and(|s| s.0 == 0) && run.iter().any(|s| s.0 % 8 != 0 || (s.1 < 8 && run.iter().any(|o| o != s && o.0 / 8 == s.0 / 8))) {
+        out.push(Boundary::Packed);
+    }
+    out
+}
+
 /// The import the instruction at `a` calls or jumps to.
 pub fn callee(p: &Program, a: u64) -> Option<usize> {
     match p.insns.get(&a)?.1 {
@@ -625,6 +734,33 @@ mod tests {
         Hint { va_list: Some(k), sret: false }
     }
     const SRET: Hint = Hint { va_list: None, sret: true };
+
+    fn boundaries(body: &[u32]) -> Vec<Boundary> {
+        // sub sp, sp, #64, the body, then a call of import 0 through x9
+        let m = image(&[&[0xd101_03ff], body, &[ADRP_X9, LDR_X9, BLR_X9, RET]].concat());
+        let p = Program::build(&m);
+        boundary_calls(&p, &|_| true).into_iter().map(|c| c.2).collect()
+    }
+
+    #[test]
+    fn by_value_copies_and_packed_stack_words() {
+        const LDP_Q0_Q1_X19: u32 = 0xad40_0660;
+        const STP_Q0_Q1_SP16: u32 = 0xad00_87e0;
+        const ADD_X2_SP16: u32 = 0x9100_43e2;
+        // a 32-byte copy (an audit_token_t) whose address goes in x2: by value on arm64
+        assert_eq!(boundaries(&[LDP_Q0_Q1_X19, STP_Q0_Q1_SP16, ADD_X2_SP16]), [Boundary::Block { reg: 2, size: 32 }]);
+        // the same through x29 (stur q0, [x29, #-32]; stur q1, [x29, #-16]; sub x3, x29, #32)
+        assert_eq!(boundaries(&[LDP_Q0_Q1_X19, 0x3c9e_03a0, 0x3c9f_03a1, 0xd100_83a3]), [Boundary::Block { reg: 3, size: 32 }]);
+        // zeroed (a struct the callee fills in), 16 bytes (registers on both sides), x2 set to something else after
+        assert_eq!(boundaries(&[0xa901_7fff, 0xa902_7fff, ADD_X2_SP16]), []);
+        assert_eq!(boundaries(&[0x3d80_07e0, ADD_X2_SP16]), []);
+        assert_eq!(boundaries(&[LDP_Q0_Q1_X19, STP_Q0_Q1_SP16, ADD_X2_SP16, 0xaa14_03e2]), []);
+        // str w8, [sp]; strb w9, [sp, #4]: two arguments in one arm64 stack word; whole words are not
+        assert_eq!(boundaries(&[0xb900_03e8, 0x3900_13e9]), [Boundary::Packed]);
+        assert_eq!(boundaries(&[0xf900_03e8, 0xf900_07e9]), []);
+        // a buffer at sp whose address is passed (os_log_impl's): not arguments
+        assert_eq!(boundaries(&[0xb900_03e8, 0x3900_13e9, 0x9100_03e4]), []);
+    }
 
     #[test]
     fn va_list_is_the_stack_pointer_at_entry() {

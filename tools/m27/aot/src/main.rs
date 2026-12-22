@@ -324,6 +324,25 @@ fn xlate_stamp(backend: &str, input: &[u8], rt: &str) -> Vec<u8> {
 /// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
 /// Signature inspection accepts thin x86_64 build outputs as well as the ARM input slice.
 /// The translator and CFG inspection still only accept ARM input.
+/// callsites::boundary_calls for the imports that get the generic bridge: import name -> (calls, first call, what it shows).
+/// A block in a register is no candidate for Swift and Objective-C, which pass what does not fit in registers by address
+/// on both sides.
+fn boundary_report(m: &macho::Macho, p: &cfg::Program) -> std::collections::BTreeMap<String, (usize, u64, callsites::Boundary)> {
+    // M27AOT_BOUNDARY_ALL=1: the typed ones too (to see that an entry covers what the call shows)
+    let all = std::env::var_os("M27AOT_BOUNDARY_ALL").is_some();
+    let gen: Vec<bool> = m.imports.iter().map(|im| all || matches!(bridge::classify(&im.name), bridge::Kind::Generic)).collect();
+    let mut out: std::collections::BTreeMap<String, (usize, u64, callsites::Boundary)> = Default::default();
+    for (a, i, b) in callsites::boundary_calls(p, &|i| gen[i]) {
+        let n = m.imports[i].name.trim_start_matches('_');
+        if matches!(b, callsites::Boundary::Block { .. }) && (n.starts_with("$s") || n.starts_with("objc_")) {
+            continue;
+        }
+        let e = out.entry(n.to_string()).or_insert((0, a, b));
+        e.0 += 1;
+    }
+    out
+}
+
 fn dump_info(what: &str, path: &str) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     if data.len() < 32 {
@@ -365,6 +384,18 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
             }
         }
         println!("entries {} maybe-async {maybe} more-than-8 {big}", p.entry_of.len());
+        return Ok(());
+    }
+    if what == "--dump-boundary-calls" {
+        // calls of imports without a typed bridge whose arguments look like more than the register mapping carries
+        // (callsites::Boundary): one line per import, the calls, the first one's address and what it shows
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let r = boundary_report(&m, &p);
+        for (n, (k, a, _)) in &r {
+            println!("{k}\t{n}\t{a:#x} {:?}", callsites::boundary_at(&p, *a));
+        }
+        println!("untyped imports called with by-value-looking blocks or packed stack arguments: {}", r.len());
         return Ok(());
     }
     if what == "--dump-resolved" {
@@ -556,7 +587,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-boundary-calls" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }
@@ -712,6 +743,16 @@ fn real_main() -> Result<(), String> {
     let mut lf = lift::Lifter::new(&m, &p);
     lf.hints = callsites::scan(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some());
     lf.wide = callsites::wide_calls(&p, bridge::STACK_WORDS, &|i| bridge::may_be_wide(&m.imports[i].name));
+    // the translator cannot tell these from plain pointers and word-sized arguments; a typed entry (bridge.rs) can
+    let bc = boundary_report(&m, &p);
+    if !bc.is_empty() {
+        let names: Vec<String> = bc.iter().take(12).map(|(n, (_, _, b))| format!("{n} {b:?}")).collect();
+        eprintln!(
+            "m27aot: warning: {} imports without a typed bridge are called with a block in a register that looks like a struct by value or packed stack arguments (--dump-boundary-calls): {}",
+            bc.len(),
+            names.join(", ")
+        );
+    }
     // M27AOT_SRET_LOG=1: which rule gave each call its struct-return hint
     if std::env::var_os("M27AOT_SRET_LOG").is_some() {
         for (a, i, why) in callsites::sret_reasons(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some()) {
