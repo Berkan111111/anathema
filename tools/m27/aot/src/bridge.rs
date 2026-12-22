@@ -187,6 +187,8 @@ const CSIGS: &[(&str, &str)] = &[
     // each a slot, so untyped the session id came from the tid pointer (biometrickitd). The _success ones, with one
     // argument less, line up word by word.
     ("audit_write_failure", "is^ciIIIIIii^v"), ("audit_write_failure_ex", "is^ciIIIIIii^v"),
+    // UIKit's (UIGeometry.h), for Catalyst apps (Freeform, Books' TemplateUI): the 48-byte transform by value
+    ("NSStringFromCGAffineTransform", "@A"),
     // no "audit" in the name: launchd calls it when a network interface appears, and died (pid 1, so a
     // kernel panic) with its flags word taken for the sockaddr; x86 reads the token at 0x10(%rbp)
     ("sandbox_check_network", "iK^v^vi^v"),
@@ -1671,6 +1673,7 @@ mod bundle_csig_tests {
         assert!(matches!(classify("_sandbox_enable_state_flag"), Kind::Csig(e) if e == format!("B^c{k}")));
         // 11 arguments: pid and session id share the first arm64 stack word
         assert!(matches!(classify("_audit_write_failure"), Kind::Csig(e) if e == "is^ciIIIIIii^v"));
+        assert!(matches!(classify("_NSStringFromCGAffineTransform"), Kind::Csig(e) if e == "@{CGAffineTransform=dddddd}"));
     }
 }
 
