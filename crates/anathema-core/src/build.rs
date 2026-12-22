@@ -719,6 +719,7 @@ mod tests {
             aot_backend: String::new(),
             aot_glue: String::new(),
             test_vm: false,
+            gpu: false,
         };
         let entry = |flags| tc::Entry { cdhash: [1; 20], hash_type: tc::HASH_SHA256, flags };
         let mut damaged = tc::encode(&[7; 16], &[entry(tc::FLAG_M27AOT)]).unwrap();
