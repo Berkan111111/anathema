@@ -336,6 +336,30 @@ pub fn test_vm(out: &Path, adbd: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The Metal layer every system ships when the assets have it: the Vulkan package (tools/m27/virtio3d/build-vulkan.sh's
+/// tarball: Venus, lavapipe, the Khronos loader, /Library/Anathema/Vulkan and the loader's manifests in
+/// /usr/local/share/vulkan) and the Metal bundle (tools/m27/metal/build-macos.sh). With a hardware Vulkan device the
+/// gate gives processes Metal; on a CPU device or none it turns Metal and the display pipes off for the boot.
+pub const GPU_VULKAN: &str = "anathema-vulkan-macos-x86_64.tar.gz";
+pub const GPU_METAL: &str = "AnathemaMetal.bundle";
+/// Whether the assets hold the Metal layer (both parts); a build without it still works, without Metal.
+pub fn has_metal_layer(assets: &Path) -> bool {
+    assets.join(GPU_VULKAN).is_file() && assets.join(GPU_METAL).join("Contents/Info.plist").is_file()
+}
+
+/// For root-apply: the Vulkan package, unpacked from its gzip into gpu/vulkan.tar, and the Metal bundle
+/// (gpu/AnathemaMetal.bundle).
+pub fn metal_layer(out: &Path, assets: &Path) -> Result<()> {
+    let g = out.join("gpu");
+    let _ = fs::remove_dir_all(&g);
+    fs::create_dir_all(&g)?;
+    let gz = fs::File::open(assets.join(GPU_VULKAN)).with_context(|| format!("assets/{GPU_VULKAN}"))?;
+    let mut tar = fs::File::create(g.join("vulkan.tar"))?;
+    std::io::copy(&mut flate2::read::GzDecoder::new(gz), &mut tar).with_context(|| format!("unpacking assets/{GPU_VULKAN}"))?;
+    copy_dir(&assets.join(GPU_METAL), &g.join(GPU_METAL))?;
+    Ok(())
+}
+
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
@@ -398,6 +422,29 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
 
 #[cfg(test)]
 mod tests {
+    /// The Metal layer goes into the payload only when the assets have both parts: the package as an uncompressed tar
+    /// for root-apply and the bundle as it is; no gpu/iop without --gpu.
+    #[test]
+    fn metal_layer_from_the_assets() {
+        use std::io::Write;
+        let d = std::env::temp_dir().join(format!("anathema-metal-layer-{}", std::process::id()));
+        let (assets, out) = (d.join("assets"), d.join("pay"));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(assets.join("AnathemaMetal.bundle/Contents/MacOS")).unwrap();
+        assert!(!super::has_metal_layer(&assets));
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(b"tar bytes").unwrap();
+        fs::write(assets.join(super::GPU_VULKAN), gz.finish().unwrap()).unwrap();
+        assert!(!super::has_metal_layer(&assets), "a bundle without Info.plist counted");
+        fs::write(assets.join("AnathemaMetal.bundle/Contents/Info.plist"), b"info").unwrap();
+        fs::write(assets.join("AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal"), b"gate").unwrap();
+        assert!(super::has_metal_layer(&assets));
+        super::metal_layer(&out, &assets).unwrap();
+        assert_eq!(fs::read(out.join("gpu/vulkan.tar")).unwrap(), b"tar bytes");
+        assert_eq!(fs::read(out.join("gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal")).unwrap(), b"gate");
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn no_autologin_unless_asked() {
         let d = std::env::temp_dir().join(format!("anathema-creds-{}", std::process::id()));

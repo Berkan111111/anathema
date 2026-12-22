@@ -428,6 +428,12 @@ pub fn run(a: &Args) -> Result<()> {
     let companion_build = crate::rt::commit(&ctx.assets.join("rt"));
     let companion_stamp = format!("{} {companion_build}", fingerprint(&companion));
     let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    // the Metal layer goes into every system whose assets have it (the installers' do); without it apps get no Metal
+    let metal = payload::has_metal_layer(&ctx.assets);
+    if !metal {
+        ev::log(&format!("no Metal layer in the assets (assets/{} and assets/{}): the system gets no Metal", payload::GPU_VULKAN, payload::GPU_METAL));
+    }
+    let root_params = if metal { format!("{root_params} metal {} {}", fingerprint(&ctx.assets.join(payload::GPU_VULKAN)), fingerprint(&ctx.assets.join(payload::GPU_METAL))) } else { root_params };
     if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
         return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
     }
@@ -440,6 +446,9 @@ pub fn run(a: &Args) -> Result<()> {
             if ctx.test_vm {
                 payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
             }
+            if metal {
+                payload::metal_layer(&pay, &ctx.assets)?;
+            }
             return Ok(());
         }
         let base = ctx.out.join("base.jsonl");
@@ -447,6 +456,9 @@ pub fn run(a: &Args) -> Result<()> {
         payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build)?;
         if ctx.test_vm {
             payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
+        }
+        if metal {
+            payload::metal_layer(&pay, &ctx.assets)?;
         }
         let applied = ctx.out.join("apply.jsonl");
         let mut t = anathema_rootapply::Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base)?);
