@@ -116,3 +116,4 @@ more than another entry.
 | CLS was wrong in the C backend | `main` | `difftest/cases/`: intops.c |
 | FJCVTZS (every JavaScript engine) was a trap | `main` | `difftest/cases/`: intops.c |
 | `brk`, `udf` and a call through NULL raised SIGABRT: now SIGTRAP, SIGILL and SIGSEGV | `main` | `difftest/cases/`: traps.c |
+| a program's own SIGILL handler got the traps of entries without room | `main` | `noroom_test.c` under difftest |
