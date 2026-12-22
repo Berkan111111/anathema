@@ -2,6 +2,10 @@
 //! new files onto the ESP and removes it once macOS is up. If it is still there after [`MAX_TRIES`] boots, the
 //! update never reached userspace, and the loader puts the `.prev` copies back.
 //!
+//! The `.prev` copies stay after a good update, and the helper then keeps the pending file as `\anathema\update-undo`:
+//! which files belong together. When the kext collection's list of system programs turns out damaged later on
+//! (trustlist.rs), the loader goes back to that set at once ([`undo_damaged`]).
+//!
 //! Every step is safe to lose power in: files are moved with a rename (no copy, no extra space), and the pending
 //! file goes last, so the next boot finishes the job. When anything is in doubt the boot goes on unchanged.
 
@@ -13,7 +17,12 @@ use core::fmt::Write;
 pub const PENDING: &str = "anathema/update-pending";
 /// Tells the helper that the loader undid the update.
 pub const ROLLED_BACK: &str = "anathema/update-rolled-back";
+/// The pending file of the last update that started fine: what its `.prev` copies are.
+pub const UNDO: &str = "anathema/update-undo";
+pub const KEXT_COLLECTION: &str = "anathema/xkc.bin";
 pub const MAX_TRIES: u32 = 3;
+/// In a pending file and in [`ROLLED_BACK`]: undone for a damaged kext collection, not for failing to start.
+const DAMAGED: &str = "reason=damaged\n";
 const LOADER: &str = "EFI/BOOT/BOOTX64.EFI";
 
 /// The ESP. Paths are relative, with `/`.
@@ -44,6 +53,7 @@ struct Pending<'a> {
     previous: &'a str,
     tries: u32,
     targets: Vec<&'a str>,
+    damaged: bool,
 }
 
 fn allowed(path: &str) -> bool {
@@ -53,7 +63,7 @@ fn allowed(path: &str) -> bool {
                 && n.len() <= 40
                 && n.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
                 && !n.bytes().all(|c| c == b'.')
-                && !["update-pending", "update-rolled-back"].contains(&n)
+                && !["update-pending", "update-rolled-back", "update-undo"].contains(&n)
                 && ![".prev", ".new", ".prev-absent"].iter().any(|s| n.ends_with(s))
         })
 }
@@ -75,7 +85,8 @@ fn parse(text: &str) -> Option<Pending<'_>> {
     if targets.is_empty() {
         return None;
     }
-    Some(Pending { version: version?, previous: previous?, tries: tries?, targets })
+    let damaged = body.lines().any(|l| l == DAMAGED.trim_end());
+    Some(Pending { version: version?, previous: previous?, tries: tries?, targets, damaged })
 }
 
 /// Run once per boot, before anything else is read from the ESP. `log` gets a line for the boot log.
@@ -109,8 +120,41 @@ pub fn recount(raw: &[u8], n: u32) -> Option<String> {
     parse(text).map(|_| with_tries(text, n))
 }
 
+/// The kext collection cannot be used (`usable` says so for a collection's bytes): puts the files from before the last
+/// update back, if their kext collection is still here and usable. The old set goes back as a whole, because the kernel,
+/// the loader and the collection belong together. `Nothing`: there is no such set, and nothing was changed.
+pub fn undo_damaged(esp: &mut impl Esp, usable: impl Fn(&[u8]) -> bool, log: &mut String) -> Outcome {
+    // an update that is still unconfirmed, else the last good one
+    let raw = [PENDING, UNDO].iter().find_map(|f| esp.read(f).filter(|r| core::str::from_utf8(r).is_ok_and(|t| parse(t).is_some())));
+    let Some(raw) = raw else { return Outcome::Nothing };
+    let Some(body) = core::str::from_utf8(&raw).ok().and_then(|t| t.strip_suffix("end\n")) else { return Outcome::Nothing };
+    let prev = format!("{KEXT_COLLECTION}.prev");
+    if !body.lines().any(|l| l.strip_prefix("target=") == Some(KEXT_COLLECTION)) || !esp.read(&prev).is_some_and(|kc| usable(&kc)) {
+        let _ = writeln!(log, "no usable earlier kext collection to go back to");
+        return Outcome::Nothing;
+    }
+    // as a pending file that is out of tries, so `check` finishes the job after a power cut
+    let mut text = with_tries(body, MAX_TRIES);
+    if !text.contains(DAMAGED) {
+        text.push_str(DAMAGED);
+    }
+    text.push_str("end\n");
+    if !esp.write(PENDING, text.as_bytes()) {
+        let _ = writeln!(log, "cannot write {PENDING}: nothing put back");
+        return Outcome::Failed;
+    }
+    match parse(&text) {
+        Some(p) => roll_back(esp, &p, log),
+        None => Outcome::Failed,
+    }
+}
+
 fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {
-    let _ = writeln!(log, "update {} did not start {MAX_TRIES} times: going back to {}", p.version, p.previous);
+    let _ = if p.damaged {
+        writeln!(log, "the kext collection of {} is damaged: going back to {}", p.version, p.previous)
+    } else {
+        writeln!(log, "update {} did not start {MAX_TRIES} times: going back to {}", p.version, p.previous)
+    };
     // the loader last: until it is swapped, this one is still here to finish after a power cut
     let mut targets = p.targets.clone();
     targets.sort_by_key(|t| *t == LOADER);
@@ -142,7 +186,7 @@ fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {
             false => Outcome::Failed,
         };
     }
-    let marker = format!("version={}\nprevious={}\n", p.version, p.previous);
+    let marker = format!("version={}\nprevious={}\n{}", p.version, p.previous, if p.damaged { DAMAGED } else { "" });
     if !esp.write(ROLLED_BACK, marker.as_bytes()) {
         return Outcome::Failed;
     }
@@ -163,6 +207,8 @@ fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {
 }
 
 fn clear(esp: &mut impl Esp) -> bool {
+    // the .prev copies are used up, so what described them goes first
+    esp.remove(UNDO);
     esp.remove(PENDING);
     esp.exists(PENDING) == Some(false)
 }
