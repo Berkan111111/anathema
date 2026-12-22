@@ -743,16 +743,6 @@ fn real_main() -> Result<(), String> {
     let mut lf = lift::Lifter::new(&m, &p);
     lf.hints = callsites::scan(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some());
     lf.wide = callsites::wide_calls(&p, bridge::STACK_WORDS, &|i| bridge::may_be_wide(&m.imports[i].name));
-    // the translator cannot tell these from plain pointers and word-sized arguments; a typed entry (bridge.rs) can
-    let bc = boundary_report(&m, &p);
-    if !bc.is_empty() {
-        let names: Vec<String> = bc.iter().take(12).map(|(n, (_, _, b))| format!("{n} {b:?}")).collect();
-        eprintln!(
-            "m27aot: warning: {} imports without a typed bridge are called with a block in a register that looks like a struct by value or packed stack arguments (--dump-boundary-calls): {}",
-            bc.len(),
-            names.join(", ")
-        );
-    }
     // M27AOT_SRET_LOG=1: which rule gave each call its struct-return hint
     if std::env::var_os("M27AOT_SRET_LOG").is_some() {
         for (a, i, why) in callsites::sret_reasons(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some()) {

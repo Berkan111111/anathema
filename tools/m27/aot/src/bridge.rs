@@ -174,8 +174,8 @@ const CSIGS: &[(&str, &str)] = &[
     ("sandbox_container_path_for_audit_token", "iK^v^v"),
     ("sandbox_query_user_intent_for_process_with_audit_token", "iK^vI^v^v"),
     // libsandbox SPI with the token last, as WebKit declares them (Source/WTF/wtf/spi/darwin/SandboxSPI.h): arm64 hands
-    // the callee x3 (x1) pointing at the token, x86_64 reads a copy from its stack. Untyped, the extension that secinitd
-    // issues to an app for its container named pid 32764, the ones of logd, mds and mediaremoted pid 0, so
+    // the callee x3 (x1) pointing at the token, x86_64 reads a copy from its stack. Untyped, the container extension
+    // secinitd issues to an app named pid 32764, logd's pid 0, 289 or 501, processes that did not exist, so
     // AnathemaSandbox could not bind extensions to their process.
     ("sandbox_extension_issue_file_to_process", "^v^c^cIK"), ("sandbox_extension_issue_mach_to_process", "^v^c^cIK"),
     ("sandbox_extension_issue_iokit_registry_entry_class_to_process", "^v^c^cIK"), ("sandbox_enable_state_flag", "B^cK"),

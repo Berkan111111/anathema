@@ -25,7 +25,7 @@ requests and the hub.
 | A8 | Arguments narrower than 8 bytes beyond the eighth register, in the arm64 packed layout, outside the calls in the tables | none known | open since #151 |
 | A9 | C++ constructors and destructors return `this` in x0 on arm64 and callers rely on it; the x86_64 ones return nothing (was B4) | Finder crashes when it goes to Documents (libc++ `std::regex`). 63 programs import such functions, 27 of them more than the standard exception classes (`CoreLocationAgent`, `apsd`, `say`, Music, TV, Freeform) | fixed in #172, not merged. Seen with a rebuilt Finder on 26C62; the other programs need a rebuild |
 | A10 | A compressed jump table whose base register is loaded outside the dispatch block is not resolved; the program aborts with "indirect branch ... is not a known function start" | found with a test program built with jump tables (2026-12-15); release Maccy (MIT, built from source) at start: `Sequence.first(where:)` in its Sauce library loads the table base before a loop and jumps inside it | the loop case fixed in #223: Maccy runs in a 26C62 guest (hotkey list, clipboard history), with a test of that shape |
-| A11 | Private C functions that take an `audit_token_t` (32 bytes) by value with other arguments before it had no bridge entry: arm64 passes the token's address in a register, x86_64 reads a copy from its stack, so the callee read stack garbage. `sandbox_proc_getprofilename(token, buffer, &size)` (secinitd asks it for every sandboxed app: call 51 reached the kernel with pid 1 version 0, ESRCH), `sandbox_extension_issue_{file,mach,iokit_registry_entry_class}_to_process` (the extension was bound to pid 32764 or 0: AnathemaSandbox had to switch pid binding off), `sandbox_enable_state_flag`. Same class, packed: `audit_write_failure(_ex)` (pid and session id in one arm64 stack word) | secinitd, logd, mds, mediaremoted, parsec-fbf; biometrickitd | fixed in the "pass large structs by value" PR, not merged; `--dump-boundary-calls` lists calls that look like either shape |
+| A11 | Private C functions that take an `audit_token_t` (32 bytes) by value with other arguments before it had no bridge entry: arm64 passes the token's address in a register, x86_64 reads a copy from its stack, so the callee read stack garbage. `sandbox_proc_getprofilename(token, buffer, &size)` (secinitd asks it for every sandboxed app: call 51 reached the kernel with pid 1 version 0, ESRCH), `sandbox_extension_issue_{file,mach,iokit_registry_entry_class}_to_process` (the extension was bound to a pid that did not exist, 32764 from secinitd: AnathemaSandbox had to switch pid binding off), `sandbox_enable_state_flag`. Same class, packed: `audit_write_failure(_ex)` (pid and session id in one arm64 stack word) | secinitd, logd, mds, mediaremoted, parsec-fbf; biometrickitd | fixed in the "pass large structs by value" PR, not merged; `--dump-boundary-calls` lists calls that look like either shape |
 
 ### Likely cause
 
@@ -34,7 +34,7 @@ requests and the hub.
 | B1 | icdd, signal 11 in `_LSGetVersionFromString` | a struct returned by value without a bridge entry **fixed in #177, not merged: icdd crashed before, not after** |
 | B2 | rapportd, signal 11 in CoreUtils' `NSErrorV` | a `va_list` that isn't converted (a private function) **fixed in #177, not merged: rapportd crashed before, not after** |
 | B3 | storeuid, signal 11 in `-[SSLogManager logLevel:inFunction:inFile:atLine:withFormat:]` | a private variadic method missing from the table **fixed in #178, not merged: its test program passes; storeuid's own crash was not reproduced** |
-| B4 | `--dump-boundary-calls` over the 27.3 arm64 system (2026-12-22), untyped imports passed a fresh copy of more than 16 bytes or packed stack words: `LSVersionNumberCompare` (Photos, ControlCenter: two 32-byte copies), DriverKit's `OSMetaClassBase::Dispatch(IORPC)` and the `*_Invoke(IORPC, ...)` family (24-byte IORPC in x1 in every dext: XboxGamepad, IOUserBluetoothSerialDriver, IOUserNetworkEthernet drivers), `AVCFPlayerItemSeekToTime*`/`AVCFAssetImageGenerator*` (CMTime, Music and TV), `MDPlistContainerCopyObject` and `SIDeserialize` (mds, 24 bytes), `DBLoggingStartWithController` (40 bytes), `IOHIDEventCreateDigitizerEvent` (packed, UniversalControl) | each a struct by value without a bridge entry; signatures not yet known from a public source |
+| B4 | Untyped imports that `--dump-boundary-calls` lists over the 27.3 arm64 system (2026-12-22); no failure seen, none checked at run time. By their names a struct over 16 bytes by value: DriverKit's `OSMetaClassBase::Dispatch(IORPC)` and the `*_Invoke(IORPC, ...)` family (24 bytes, in the dexts), `AVCFPlayerItemSeekToTime*` and `AVCFAssetImageGenerator*` (CMTime; Music, TV) | the same as A11. Only candidates, could be pointers: `LSVersionNumberCompare` (Photos, ControlCenter), `MDPlistContainerCopyObject` and `SIDeserialize` (mds), `DBLoggingStartWithController`; packed words: `IOHIDEventCreateDigitizerEvent` (UniversalControl) |
 
 ### No cause yet
 
@@ -88,9 +88,8 @@ Same on both (checked): `CGFloat`, `NSInteger`, `CFIndex`, `Boolean`, `wchar_t`,
 
 Tables are the weak spot: what isn't in them fails silently. Whatever makes the translator notice by itself is worth
 more than another entry. `m27aot --dump-boundary-calls BIN` lists the calls of untyped imports that pass a register pointing at a copy of
-more than 16 bytes the caller just made (an aggregate by value on arm64) or packed narrow stack words, and a translation
-prints a one-line warning with them. Both need the callee's signature, not a word mapping: candidates, not proof (a
-pointer to a struct the caller filled in looks the same).
+more than 16 bytes the caller just made (an aggregate by value on arm64) or packed narrow stack words. Candidates, not proof: a
+pointer to a struct the caller filled in looks the same, and most hits are that. The callee's signature decides.
 
 ## Fixed
 
