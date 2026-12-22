@@ -447,7 +447,7 @@ fn the_copy_of_macos_with_windows_looking_a_failing_copy_and_a_pulled_drive() {
         let done = files.write(&env, &d, true, &mut |e| {
             if matches!(e, anathema_flash::Event::Step { id: "write-macos" | "readback-macos" | "table", .. }) {
                 assert!(front(n)[..1024].iter().all(|b| *b == 0), "a table is on the drive during the copy");
-                powershell(&format!("Update-Disk -Number {n}; $null = Get-Partition -DiskNumber {n} -ErrorAction SilentlyContinue"));
+                powershell(&format!("Update-Disk -Number {n}; (Get-Partition -DiskNumber {n} -ErrorAction SilentlyContinue | Measure-Object).Count"));
                 platform::reread_table(&platform::open_for_write(Path::new(&raw(n)), true).unwrap());
                 looked += 1;
             }
