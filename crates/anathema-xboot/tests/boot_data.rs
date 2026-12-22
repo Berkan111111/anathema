@@ -637,10 +637,24 @@ mod team_id {
     /// Calls slot 0x1a8 of `page` on a blob of `sig` (`size` bytes of it readable, the CD at `cd_at`):
     /// (rc, the team id the kernel then keeps, validation category, the signature afterwards).
     fn attach(page: &[u8], sig: &[u8], cd_at: usize, size: usize, plat: bool) -> (i32, Option<String>, u32, Vec<u8>) {
+        attach_with_category(page, sig, cd_at, size, plat, 0)
+    }
+
+    /// The same on a blob AnathemaAMFI's vnode_check_signature already gave category `cat` (devid.c: 6 Developer ID,
+    /// 4 App Store), as _ubc_cs_blob_add's blob carries it when it calls the slot.
+    fn attach_with_category(
+        page: &[u8],
+        sig: &[u8],
+        cd_at: usize,
+        size: usize,
+        plat: bool,
+        cat: u32,
+    ) -> (i32, Option<String>, u32, Vec<u8>) {
         let slot: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1a8)) };
         let mut sig = sig.to_vec();
         let mut blob = [0u8; 0x100];
         blob[0x20] = plat as u8;
+        blob[0xe0..0xe4].copy_from_slice(&cat.to_le_bytes());
         blob[0x40..0x48].copy_from_slice(&(size as u64).to_le_bytes());
         blob[0x50..0x58].copy_from_slice(&(sig.as_mut_ptr() as u64).to_le_bytes());
         blob[0xa0..0xa8].copy_from_slice(&(sig.as_mut_ptr() as u64 + cd_at as u64).to_le_bytes());
@@ -693,6 +707,11 @@ mod team_id {
         }
         // a CMS signature keeps its team id (not verified: the stand-in has no certificate check)
         assert_eq!(attach(page, &cms.0, cms.1, cms.0.len(), false), (0, team.clone(), 10, cms.0.clone()));
+        // a CMS signature AnathemaAMFI verified keeps the category it gave and its team id (csops hands that out
+        // because the kext also set CS_SIGNED); one it did not verify is NONE as above
+        for cat in [4, 6] {
+            assert_eq!(attach_with_category(page, &cms.0, cms.1, cms.0.len(), false, cat), (0, team.clone(), cat, cms.0.clone()));
+        }
         // platform code: the kernel itself keeps none, and the rule does not touch the signature
         assert_eq!(attach(page, &adhoc.0, adhoc.1, adhoc.0.len(), true), (0, None, 1, adhoc.0.clone()));
         // no team id to begin with, or a CD too old to have one: nothing to change

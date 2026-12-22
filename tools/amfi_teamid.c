@@ -17,7 +17,8 @@
  * touched, so page validation is unchanged.
  *
  * Not touched: platform code (the kernel already keeps no team id for it), and any signature with a CMS blob of
- * content. The stand-in cannot verify a certificate, so a Developer ID program keeps the team id it names, as before.
+ * content: a Developer ID program keeps the team id it names, and csops hands it out only when AnathemaAMFI verified
+ * its chain (CS_SIGNED, kext/AnathemaAMFI/devid.c).
  * Whatever this cannot read (a superblob or CodeDirectory not of the expected shape) is left alone too.
  *
  * Then it hands on to the slot's previous function (the validation category setter), whose answer it returns.
@@ -50,6 +51,7 @@ __attribute__((section(".data"), used)) static volatile struct syms syms = { 0 }
 #define CSSLOT_SIGNATURESLOT 0x10000u
 #define CS_SUPPORTSTEAMID 0x20200u
 #define CD_TEAM_OFFSET 0x30 /* teamOffset in CS_CodeDirectory */
+#define CSB_VALIDATION_CATEGORY 0xe0 /* struct cs_blob, as the loader's category setter writes it */
 
 static u32 be32(const u8 *p)
 {
@@ -98,9 +100,15 @@ __attribute__((used)) int anx_drop_unbacked_team_id(const u8 *sb, u64 n, u8 *cd)
 /* slot 0x1a8: (entitlements object, the cs_blob being built) */
 __attribute__((used)) int amfi_adjust_context(void *ents, void *blob)
 {
-	if (blob && !K(csblob_get_platform_binary)(blob))
+	if (blob && !K(csblob_get_platform_binary)(blob)) {
 		anx_drop_unbacked_team_id(K(csblob_get_addr)(blob), K(csblob_get_size)(blob),
 					  K(csblob_get_code_directory)(blob));
+		/* a category AnathemaAMFI's vnode_check_signature already gave (Developer ID 6, App Store 4, for a CMS chain
+		 * it verified) stays: the setter only fills one in where none is, as AMFI sets the amfid one only while the
+		 * category is still 0 (spec 12, 2) */
+		if (*(volatile u32 *)((u8 *)blob + CSB_VALIDATION_CATEGORY))
+			return 0;
+	}
 	return K(next)(ents, blob);
 }
 
