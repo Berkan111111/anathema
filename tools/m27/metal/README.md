@@ -18,15 +18,24 @@ and the boot-arg `anametal` is set.
 ## Who gets the device
 
 Metal loads `AnathemaMetal.bundle` (in `/System/Library/Extensions`) in every process that asks for a device once
-the accelerator names it (`MetalPluginName`, set by AnathemaGA only with `anametal`). `+[AnathemaMetalDevice
-allocWithZone:]` then decides, and a process that is turned away gets no device, exactly as without the plugin:
+the accelerator names it (`MetalPluginName`). AnathemaGA names it by default wherever the GPU has a working 3D side
+(a service with `AnathemaGPU3D` under its PCI device: AnathemaVirtGPU with VIRGL and contexts today), with the
+display pipes on as well; `anametal=0` turns both off, `anaiop=0` only the pipes (`kext/AnathemaAccel/metal_policy.h`).
+`+[AnathemaMetalDevice allocWithZone:]` then decides, and a process that is turned away gets no device, exactly as
+without the plugin:
 
-- `anametal=1`: only processes that opt in (`ANATHEMA_METAL=1` in their environment, or their name in
-  `/Library/Preferences/net.summyt.anathema.metal.plist`, array `Processes`). The desktop's own processes never get it.
-- `anametal=2`: every process, except those named in that plist's array `Never` or started with `ANATHEMA_METAL=0`.
-- WindowServer, in both modes: only when the GPU display path is on (AnathemaGA has display pipes, which needs
-  virtio-gpu and `anaiop`, and CoreDisplay's `useIOP`/`useIOP_onIG` are not set to NO). Otherwise it gets no Metal
-  device of ours and composites in software, as before.
+- no `anametal` (the default): every process, except those named in
+  `/Library/Preferences/net.summyt.anathema.metal.plist`, array `Never`, or started with `ANATHEMA_METAL=0`, but only
+  when the Vulkan device the layer would draw on is hardware (Venus on a host GPU, NVK, ANV). On a CPU device (the
+  host's lavapipe through Venus), or none it can use, every process is turned away and WindowServer tells the kernel
+  (AnathemaVirtGPU selector `ANVGPU_METAL_CPU`) to take the plugin and the pipes off for the boot. CoreDisplay opens
+  the display pipes before it asks for a Metal device, so that first WindowServer exits once and launchd starts one
+  that finds neither: the desktop is composited in software, as with `anametal=0`.
+- `anametal=1`: only processes that opt in (`ANATHEMA_METAL=1` in their environment, or their name in that plist's
+  array `Processes`), on any Vulkan device, lavapipe included. The desktop's own processes never get it.
+- `anametal=2`: every process, on any Vulkan device, except those named under `Never` or started with `ANATHEMA_METAL=0`.
+- WindowServer, in every mode: only when the GPU display path is on (AnathemaGA has display pipes and CoreDisplay's
+  `useIOP`/`useIOP_onIG` are not set to NO). Otherwise it gets no Metal device of ours and composites in software.
 
 Processes that get the device load the implementation (`Contents/Frameworks/libanametal.dylib`: translator, LLVM's
 bitcode reader, the Vulkan runtime); the rest stay as light as before. Vulkan is found at run time
