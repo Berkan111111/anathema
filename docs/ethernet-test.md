@@ -6,15 +6,17 @@ The same steps help for any other wired card.
 
 You need a cable to a router, and about ten minutes. Open Terminal in macOS and paste each line.
 
-1. **Which driver took the card**
+1. **Which driver took the card.** Do this within a minute of logging in: the kernel's message buffer is small, and the
+   driver's first lines drop out of it soon after the desktop appears.
 
    ```sh
    sudo dmesg | grep -E "AnathemaRGE|rl::" | head -40
+   ioreg -r -c AnathemaRGE -l -w0 | grep -E "IOModel|IOLinkSpeed|IOLinkStatus"
    ```
 
-   Good: `AnathemaRGE: 10ec:8125 ... supported`, then `RTL8125B (rev 0x64100000), ..., MSI` and `link up, 2500 Mbit/s full duplex`
-   (your speed depends on the router). `rl::start(270): err 0xe00002c7` alone means only Apple's driver is there, which
-   refuses most RTL8125 chips: you need a newer build.
+   The second line works at any time. Good: `"IOModel" = "RTL8125B"` and `"IOLinkSpeed" = 2500000000` (your speed depends
+   on the router). No output from it means our driver isn't in your build or left the card alone. No lines from `dmesg`
+   mean nothing by themselves.
 
 2. **Address and speed**
 
