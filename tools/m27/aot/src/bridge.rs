@@ -395,14 +395,23 @@ pub enum Kind {
 
 /// Swift functions with narrow stack arguments whose parameters are known from the symbol's own name (swift-demangle) and
 /// the public definitions of the types in it, one letter per scalar: w a word (a pointer, half a String, a Color or Font,
-/// which hold one object each, or a value too big for registers, passed by address), b a Bool or the nil flag of an
-/// Optional, d a floating-point number on its own (CGFloat, Font.Weight). An Optional of a number goes as "wb".
+/// which hold one object each, or a value too big for registers, passed by address), i a 32-bit number (UInt32, Int32,
+/// a window ID), b a Bool, an Optional Bool or the nil flag of an Optional, d a floating-point number on its own (CGFloat,
+/// Font.Weight). An Optional of a number goes as "wb".
 const SWIFT_ARGS: &[(&str, &str)] = &[
     // WeatherUI.CurrentObservationViewAttributes.init: the four models, the location style, then from description on.
     // With the stack copied word by word, its Bools landed in pointers (swift_retain(0x101010000), every WeatherWidget).
     (
         "$s9WeatherUI32CurrentObservationViewAttributesV07currentD018todayDailyForecast11rainContent8location0M5Style11description11isDataDense29conditionGlyphForegroundColor05labelV00W4Font0oV00oX00sV00sX0011temperatureV00yX00yX6Weight019usesSoftTemperatureX0018highLowTemperatureV0018highLowTemperatureX00mV00mX00mxZ022showNumericOnlyHighLow15useVerticalText17showConditionText17showConditionIcon14symbolOverride019showSevereConditionT00M19DegreesSpacerHeight0M19NameTopSpacerHeight0S19IconTopSpacerHeight05valueX7Opacity16showOfflineLabelAcA0cdE5ModelV_AA0ijE5ModelVAA010RainInlinelE5ModelVSg0A4Core8LocationVAC08LocationN0OSSSb05SwiftB00V0VSgA25_A22_0X0VA25_A27_A25_A27_A25_A27_A27_0Z0VSgSbA25_A27_A25_A27_A29_S4bSSSgSb12CoreGraphics7CGFloatVA34_A34_A34_SbtcfC",
         "wwwww ww b wwwwwwwww wb b wwww d bbbb ww b dddd b",
+    ),
+    // SkyLight.SLSMenuBarAgentManager.MenuBars.MenuBar.init: frontmostAppConnectionID, spaceID, displayID, appearance,
+    // fullScreenSpace, active, selectedTitleBounds in x0..x7, appleLogoWidth and revealDuration in d0/d1, then imageWindowID
+    // (UInt32), revealed, hasHiddenUserMenuBar, the appearance Bool and rightToLeftLayout (Bool?) packed in one arm stack
+    // word. Copied as a word, WindowServer read revealed from the word behind it: MenuBarAgent's bar stayed hidden at y=-30.
+    (
+        "$s8SkyLight22SLSMenuBarAgentManagerC8MenuBarsV0gD0V24frontmostAppConnectionID05spaceL007displayL010appearance15fullScreenSpace6active19selectedTitleBounds14appleLogoWidth011imageWindowL08revealed14revealDuration013hasHiddenUserrD00pq16AppearanceOnUserR017rightToLeftLayoutAGs6UInt32V_s6UInt64VSSSo18SLSAppearanceThemeVS2bSaySo6CGRectVG12CoreGraphics7CGFloatVAWSbA5_S3bSgtcfC",
+        "w w ww w b b w d i b d b b b",
     ),
 ];
 
@@ -414,6 +423,7 @@ fn swift_stack(params: &str) -> Vec<(u16, u16, u16)> {
     for p in params.chars().filter(|c| *c != ' ') {
         let size = match p {
             'w' => 8,
+            'i' => 4,
             'b' => 1,
             'd' => {
                 fp += 1;
@@ -1382,6 +1392,10 @@ mod csig_db_tests {
         assert_eq!(super::swift_stack("ww ww ww ww ww bb w"), *pk);
         // a nil flag directly behind its value, a word aligned again after it, numbers in registers left out
         assert_eq!(super::swift_stack("wwwwwwww wb d b w"), [(2, 0, 8), (3, 8, 1), (4, 9, 1), (5, 16, 8)]);
+        // MenuBarAgent's MenuBar.init: a window ID and four Bools share the first arm stack word, one x86 slot each
+        let mb = "_$s8SkyLight22SLSMenuBarAgentManagerC8MenuBarsV0gD0V24frontmostAppConnectionID05spaceL007displayL010appearance15fullScreenSpace6active19selectedTitleBounds14appleLogoWidth011imageWindowL08revealed14revealDuration013hasHiddenUserrD00pq16AppearanceOnUserR017rightToLeftLayoutAGs6UInt32V_s6UInt64VSSSo18SLSAppearanceThemeVS2bSaySo6CGRectVG12CoreGraphics7CGFloatVAWSbA5_S3bSgtcfC";
+        let super::Kind::SwiftPk(pk) = super::classify(mb) else { panic!("MenuBar.init copied word by word") };
+        assert_eq!(pk, [(2, 0, 4), (3, 4, 1), (4, 5, 1), (5, 6, 1), (6, 7, 1)]);
         for (n, p) in super::SWIFT_ARGS {
             assert!(!crate::swiftpk_db::SWIFT_PK.iter().any(|e| e.0 == *n), "{n} is in both tables");
             let super::Kind::SwiftPk(pk) = super::classify(&format!("_{n}")) else { panic!("{n}") };
