@@ -53,6 +53,14 @@ picks lavapipe where both are there.
 
 Output: `out-macos/AnathemaMetal.bundle` (copy to `/System/Library/Extensions` in the guest) and the test programs.
 
+What ships: `tools/m27/metal/assets.sh DIR` runs both and puts `AnathemaMetal.bundle` and
+`anathema-vulkan-macos-x86_64.tar.gz` (about 12 MB and 23 MB, licence texts inside) into an assets folder.
+`anathema-core build` installs them in every system whose assets have them: the bundle in `/System/Library/Extensions`,
+the package at `/` (`/Library/Anathema/Vulkan`, and the loader's manifests in `/usr/local/share/vulkan`, where it looks).
+The GUI installer image takes them from its bundle or `tools/m27/gui/image/build.sh --metal DIR`. With a hardware Vulkan
+device processes get Metal; on a CPU device or none the gate turns Metal and the display pipes off for the boot
+(software desktop). WindowServer composites with Metal only in a `build --gpu` image (IOPresentment on).
+
 ## Tests
 
 Each harness file's header says how it runs. The AIR fixtures are made in a guest with `fixtures/regen.sh`.
