@@ -40,6 +40,10 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-22
+
+- [#329](https://github.com/summythq/anathema/pull/329) Every core build and the GUI installer now ship the Metal layer: `AnathemaMetal.bundle` in `/System/Library/Extensions` and the Vulkan package at `/` (`/Library/Anathema/Vulkan`, 69 MB, and the loader's manifests in `/usr/local/share/vulkan/icd.d`, where it looks), licence texts inside both. Before, nothing installed them, so a real GPU gave no app Metal (blank icons, Safari without text). `tools/m27/metal/assets.sh` builds both on Linux; the installer image grows by 26 MiB (171 MiB). Fresh GUI install, 26C62 QEMU: Venus on a UHD 630 gives every app a Metal device, icon store filled in 10 s (iconservicesagent 6 s CPU), Safari draws all 20 boxes of the test page; icon glyph layers still need #424. Host lavapipe: the gate turns Metal and the display pipes off for the boot, software desktop. std VGA: no Metal, as before. `build --gpu` (opt-in) also keeps IOPresentment on for the display pipes: **relaxes a security check**, the CoreDisplay vendor byte changes Apple's shared cache, which is signed again ad hoc.
+
 ### 2026-12-21
 
 - AnathemaFB takes QEMU's virtio-gpu without boot args (`anfb=0` turns it off) and turns its 3D side on when the device offers VIRGL (`anvgpu3d=0` turns it off); Intel, stdvga and other displays stay opt-in with `anfb`, NVIDIA stays with NVClean. 26C62 QEMU: Venus device with no args gave AnathemaFB, 3D published (capsets 1,2,4), `anvgpu-remap-test` PASS, desktop; `anfb=0` and stdvga stay on IONDRVFramebuffer; `anvgpu3d=0` and plain virtio-vga give display only; all reached the desktop. No macOS security check is relaxed; the 3D user client is now reachable by default on a virtio-gpu with 3D, behind the same root / WindowServer / console-user check.
