@@ -356,3 +356,45 @@ fn a_blank_disk_is_written() {
     files.check(&raw(n), DRIVE, true);
     say(" written, and still right after reattaching");
 }
+
+/// The sectors of the drive's first `img.len()` bytes that are not the image's.
+fn changed_sectors(n: u32, img: &[u8]) -> Vec<usize> {
+    let now = device::read_at(&mut std::fs::File::open(raw(n)).unwrap(), DRIVE, 0, img.len());
+    now.chunks(512).zip(img.chunks(512)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect()
+}
+
+/// Something else asks Windows to look at the disk again between the write and the read back, as it does by itself on
+/// some computers. The write has to pass all the same.
+#[test]
+fn windows_looking_at_the_disk_before_the_read_back_does_not_fail_it() {
+    let Some((_lock, _tmp, dir, files)) = setup() else { return };
+    say("WINDOWS 5: Windows looks at the disk again before the read back");
+    let mut failed = Vec::new();
+    for (i, how) in ["Update-Disk and Get-Partition in another process", "diskpart rescan", "IOCTL_DISK_UPDATE_PROPERTIES on another handle"].into_iter().enumerate() {
+        say(format!(" {how}"));
+        let vhd = Vhd::create(&dir, &format!("look{i}.vhd"));
+        let n = vhd.attach();
+        let only = [&vhd];
+        let list = listing(&only);
+        let env = env(&list);
+        let d = ours(&env, n);
+        let (result, _) = files.write(&env, &d, false, &mut |e| {
+            if !matches!(e, anathema_flash::Event::Step { id: "readback", .. }) {
+                return;
+            }
+            say(format!("  sectors changed before: {:?}", changed_sectors(n, &files.img)));
+            match i {
+                0 => say(format!("  {}", powershell(&format!("Update-Disk -Number {n}; (Get-Partition -DiskNumber {n} -ErrorAction SilentlyContinue | Measure-Object).Count")))),
+                1 => diskpart(&dir, "rescan\n").unwrap(),
+                _ => platform::reread_table(&platform::open_for_write(Path::new(&raw(n)), true).unwrap()),
+            }
+            std::thread::sleep(Duration::from_secs(5));
+            say(format!("  sectors changed after: {:?}", changed_sectors(n, &files.img)));
+        });
+        say(format!("  sectors changed at the end: {:?}", changed_sectors(n, &files.img)));
+        if let Err(f) = result {
+            failed.push(format!("{how}: {} - {}", f.code, f.text));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
