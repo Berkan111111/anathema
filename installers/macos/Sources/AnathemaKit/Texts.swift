@@ -21,7 +21,7 @@ public enum Texts {
     public static let beforeItems = [
         "A USB drive of 2 GB or bigger. Back it up first. Writing erases it.",
         "An administrator account. macOS asks for your password once, when the drive is written.",
-        "An internet connection. The installer is about 1.5 GB.",
+        "An internet connection. The installer is about 150 MB.",
     ]
     public static let earlyResearch = "Early research software. Graphics acceleration, Wi-Fi and sound are limited. Some PCs won\u{2019}t boot."
     public static let helperMissing = "A part of this app is missing. Download the installer again."
@@ -46,6 +46,19 @@ public enum Texts {
     public static let lookAgain = "Look again"
     public static let select = "Select"
     public static let driveChanged = "That drive changed. Pick it again."
+
+    // MARK: macOS on the drive too
+
+    public static let macTick = "Also put macOS on this drive"
+    /// Ends in the words of `appleLicense`, which is a link.
+    public static func macBody(download: String, drive: String) -> String {
+        "Downloads about \(download) more now. The PC you install on then doesn\u{2019}t have to download macOS. Needs a drive of \(drive) or more. By adding it you agree to"
+    }
+    public static let appleLicense = "Apple\u{2019}s software license."
+    public static let copyNote = "The download picks up where it stopped if you cancel."
+    public static func macTooSmall(drive: String) -> String { "Use a drive of \(drive) or larger to hold macOS too." }
+    public static func macTooSmallTodo(drive: String) -> String { "Choose a drive of \(drive) or more. Nothing was written." }
+    public static let unavailable = "Unavailable"
 
     // MARK: confirm
 
@@ -87,6 +100,10 @@ public enum Texts {
         "unmount": "Getting the USB drive ready\u{2026}",
         "write": "Writing the USB drive\u{2026}",
         "readback": "Reading the USB drive back\u{2026}",
+        "macos": "Downloading macOS\u{2026}",
+        "write-macos": "Copying macOS to the drive\u{2026}",
+        "readback-macos": "Checking the copy\u{2026}",
+        "table": "Finishing the drive\u{2026}",
     ]
     public static let working = "Working\u{2026}"
     public static func stepTitle(_ id: String) -> String { stepTitles[id] ?? working }
@@ -113,9 +130,11 @@ public enum Texts {
     public static let copyDetails = "Copy details"
 }
 
-/// The few pages the app opens in the browser. All on github.com.
+/// The few pages the app opens in the browser. All on github.com but Apple's license.
 public enum InstallerLinks {
     public static let faq = URL(string: "https://github.com/summythq/anathema/blob/main/FAQ.md")!
     public static let installGuide = URL(string: "https://github.com/summythq/anathema/blob/main/docs/install.md")!
     public static let downloads = URL(string: "https://github.com/summythq/anathema/releases")!
+    /// The one page not on github.com.
+    public static let appleLicense = URL(string: "https://www.apple.com/legal/sla/")!
 }

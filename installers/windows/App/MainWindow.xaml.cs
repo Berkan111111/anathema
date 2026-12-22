@@ -50,6 +50,7 @@ public sealed partial class MainWindow : Window
     private string _cardsSig = "\u0000";
     private string _nextSig = "\u0000";
     private Screen? _lastScreen;
+    private bool _lastCopying;
 
     public MainWindow(Controller controller)
     {
@@ -280,14 +281,17 @@ public sealed partial class MainWindow : Window
         var idx = Index(s);
         var changedScreen = _lastScreen != s;
         _lastScreen = s;
+        var copying = _c.CopyingFor is not null;
+        var changedCopy = _lastCopying != copying;
+        _lastCopying = copying;
 
         Headline.Text = Headlines[idx];
         CaptionText.Text = StepNames[idx];
         UpdateSteps(idx);
 
         WelcomePanel.Visibility = Vis(s == Screen.Welcome);
-        ProgressPanel.Visibility = Vis(s == Screen.Fetching || s == Screen.Writing);
-        ChoosePanel.Visibility = Vis(s == Screen.ChooseDrive);
+        ProgressPanel.Visibility = Vis(s == Screen.Fetching || s == Screen.Writing || copying);
+        ChoosePanel.Visibility = Vis(s == Screen.ChooseDrive && !copying);
         ConfirmPanel.Visibility = Vis(s == Screen.Confirm);
         DonePanel.Visibility = Vis(s == Screen.Done);
 
@@ -300,14 +304,14 @@ public sealed partial class MainWindow : Window
         RenderDetails(s, p);
         RenderButtons(s, p);
 
-        var awake = _c.IsFetching || _c.IsWriting;
+        var awake = _c.IsFetching || _c.IsWriting || _c.IsCopying;
         if (awake != _keepAwake)
         {
             _keepAwake = awake;
             Native.KeepAwake(awake);
         }
 
-        if (changedScreen)
+        if (changedScreen || changedCopy)
         {
             BodyScroll.ChangeView(null, 0, null, true);
         }
@@ -322,7 +326,7 @@ public sealed partial class MainWindow : Window
         }
         ProblemMessage.Text = p.Message;
         var hint = p.Hint;
-        if (s == Screen.Writing && !p.Declined)
+        if (s == Screen.Writing && !p.Declined && !_c.CopyWriteFailed)
         {
             hint = (hint.Length > 0 ? hint + " " : "") +
                    "If writing had started, the drive may be incomplete. Unplug it, plug it back in and pick it again.";
@@ -342,15 +346,17 @@ public sealed partial class MainWindow : Window
     {
         var fetching = s == Screen.Fetching;
         var writing = s == Screen.Writing;
-        if (!fetching && !writing)
+        var copy = _c.CopyingFor;
+        if (!fetching && !writing && copy is null)
         {
             _barTimer.Stop();
             return;
         }
         var failed = p is not null;
 
-        DriveLine.Visibility = Vis(writing && _c.Selected is not null);
-        if (writing && _c.Selected is { } d)
+        var drive = copy ?? (writing ? _c.Selected : null);
+        DriveLine.Visibility = Vis(drive is not null);
+        if (drive is { } d)
         {
             DriveLine.Text = d.DisplayName + "  /  " + Format.Bytes(d.Size) + "  /  " + d.SerialText;
         }
@@ -363,14 +369,14 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            StateText.Text = _c.StepTitle.Length > 0 ? _c.StepTitle : (fetching ? "Getting ready…" : "Writing…");
+            StateText.Text = _c.StepTitle.Length > 0 ? _c.StepTitle : (writing ? "Writing…" : "Getting ready…");
             StateSub.Text = fetching
                 ? "Plug in the USB drive while this runs, and keep this PC awake and plugged in."
                 : "";
         }
         ProgressNote.Text = fetching
             ? "Nothing is written to your USB drive during this step. If you cancel, what was downloaded is kept."
-            : "";
+            : copy is not null ? "The download picks up where it stopped if you cancel." : "";
 
         StateText.Visibility = Vis(!failed);
         StateSub.Visibility = Vis(!failed && StateSub.Text.Length > 0);
@@ -406,7 +412,7 @@ public sealed partial class MainWindow : Window
             _barTimer.Stop();
         }
 
-        AutomationProperties_SetName(BarTrack, (fetching ? "Download progress" : "Write progress") + ", " + _c.ProgressPercent + " percent");
+        AutomationProperties_SetName(BarTrack, (copy is not null ? "macOS download progress" : fetching ? "Download progress" : "Write progress") + ", " + _c.ProgressPercent + " percent");
     }
 
     private double BarInner() => Math.Max(0, BarTrack.ActualWidth - 8);
@@ -453,12 +459,20 @@ public sealed partial class MainWindow : Window
         NoDriveNotice.Visibility = Vis(_c.DriveListLoaded && _c.Drives.Count == 0 && _c.Alike.Count == 0);
         ChooseNotice.Visibility = Vis(_c.Notice.Length > 0);
         ChooseNoticeText.Text = _c.Notice;
+        MacOption.Visibility = Vis(_c.MacOs is not null);
+        if (_c.MacOs is { } m)
+        {
+            MacCheck.IsChecked = _c.WantsMacOs;
+            MacNoteText.Text = "Downloads about " + Format.RoundBytes(m.Download) +
+                               " more now. The PC you install on then doesn’t have to download macOS. Needs a drive of " +
+                               Format.SoldSize(m.Drive) + " or more. By adding it you agree to ";
+        }
         BuildCards();
     }
 
     private void BuildCards()
     {
-        var sig = DriveList.Signature(_c.Drives) + "\u001e" + DriveList.Signature(_c.Alike);
+        var sig = DriveList.Signature(_c.Drives) + "\u001e" + DriveList.Signature(_c.Alike) + (_c.WantsMacOs ? "|macos" : "");
         if (sig == _cardsSig)
         {
             return;
@@ -479,17 +493,21 @@ public sealed partial class MainWindow : Window
                 Text = DriveDetail(drive),
                 Style = (Style)Application.Current.Resources["SysLabelInk2"],
             });
-            if (!drive.Ok)
+            var small = _c.TooSmall(drive) && _c.MacOs is not null;
+            var why = !drive.Ok ? drive.Why
+                : small ? "Use a drive of " + Format.SoldSize(_c.MacOs!.Drive) + " or larger to hold macOS too."
+                : null;
+            if (why is not null)
             {
                 left.Children.Add(new TextBlock
                 {
-                    Text = drive.Why,
+                    Text = why,
                     Style = (Style)Application.Current.Resources["VoiceSmall"],
                 });
             }
             var right = new TextBlock
             {
-                Text = drive.Ok ? "Select" : "Unavailable",
+                Text = why is null ? "Select" : "Unavailable",
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(16, 0, 0, 0),
                 Style = (Style)Application.Current.Resources["SysBodyBold"],
@@ -502,6 +520,21 @@ public sealed partial class MainWindow : Window
             content.Children.Add(left);
             content.Children.Add(right);
 
+            if (small)
+            {
+                // not a button (DESIGN.md 5.11): the card says why it cannot be used
+                right.Foreground = Res("MutedBrush");
+                DriveCards.Children.Add(new Border
+                {
+                    Background = Res("PaperBrush"),
+                    BorderBrush = Res("LineBrush"),
+                    BorderThickness = new Thickness(2),
+                    Padding = new Thickness(14, 10, 14, 12),
+                    Child = content,
+                });
+                continue;
+            }
+
             var button = new Button
             {
                 Style = (Style)Application.Current.Resources["CardButton"],
@@ -509,7 +542,7 @@ public sealed partial class MainWindow : Window
                 IsEnabled = drive.Ok,
             };
             AutomationProperties_SetName(button, drive.DisplayName + ", " + DriveDetail(drive) + (drive.Ok ? ", not selected" : ", unavailable, " + drive.Why));
-            button.Click += (_, _) => _c.Select(drive);
+            button.Click += async (_, _) => await _c.ChooseAsync(drive);
             DriveCards.Children.Add(button);
         }
     }
@@ -620,14 +653,15 @@ public sealed partial class MainWindow : Window
 
     private void RenderDetails(Screen s, Problem? p)
     {
-        var notes = (s == Screen.Fetching || s == Screen.Writing) ? _c.Notes : Array.Empty<string>();
+        var working = s == Screen.Fetching || s == Screen.Writing || _c.CopyingFor is not null;
+        var notes = working ? _c.Notes : Array.Empty<string>();
         var text = new List<string>();
         if (p is not null && p.Details.Length > 0)
         {
             text.Add(p.Details);
         }
         text.AddRange(notes);
-        var has = text.Count > 0 && (s == Screen.Fetching || s == Screen.Writing);
+        var has = text.Count > 0 && working;
         DetailsArea.Visibility = Vis(has);
         if (!has)
         {
@@ -644,9 +678,11 @@ public sealed partial class MainWindow : Window
     private void RenderButtons(Screen s, Problem? p)
     {
         var failed = p is not null;
-        LookAgainButton.Visibility = Vis(s == Screen.ChooseDrive);
+        var copying = _c.CopyingFor is not null;
+        LookAgainButton.Visibility = Vis(s == Screen.ChooseDrive && !copying);
 
-        var cancelShown = s == Screen.Fetching && !failed;
+        // during the copy's download Cancel stays after a failure too: it is the way back to the drives
+        var cancelShown = (s == Screen.Fetching && !failed) || copying;
         CancelButton.Visibility = Vis(cancelShown);
         CancelButton.IsEnabled = !_c.Cancelling;
         CancelText.Text = _c.Cancelling ? "Stopping…" : "Cancel";
@@ -673,7 +709,19 @@ public sealed partial class MainWindow : Window
         await _c.BeginAsync();
     }
 
-    private void CancelButton_Click(object sender, RoutedEventArgs e) => _c.CancelFetch();
+    private void CancelButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_c.CopyingFor is not null)
+        {
+            _c.CancelCopy();
+        }
+        else
+        {
+            _c.CancelFetch();
+        }
+    }
+
+    private void MacCheck_Click(object sender, RoutedEventArgs e) => _c.SetWantsMacOs(MacCheck.IsChecked == true);
 
     private async void LookAgain_Click(object sender, RoutedEventArgs e)
     {

@@ -1,7 +1,7 @@
 # Flasher contract
 
 What the three native apps (WinUI 3, SwiftUI, GTK4) and the terminal app do. They are USB flashers: they put the
-Anathema **online installer** (a small live image, about 1.5 GB) on a USB drive. Nothing is built or downloaded from
+Anathema **online installer** (a small live image, about 150 MB) on a USB drive. Nothing is built or downloaded from
 Apple on this PC; the PC that boots the drive does that. This replaces `CONTRACT.md` (which drove `anathema-core`).
 
 Looks and words come from `DESIGN.md` (tokens, components, the "USB drive" vocabulary). This file is the behaviour.
@@ -25,6 +25,10 @@ with none, show the exit code and the end of stderr.
 | list drives | `anathema-flash disks --json` | none (listing needs no administrator) |
 | write and check | `anathema-flash write --json --image F --sha256 H --disk ID --model M --size N --identity I --confirm TEXT` | **administrator** |
 
+| is a copy of macOS offered | `anathema-flash macos-info --json` | none, no network |
+| download that copy too | `anathema-flash fetch --json --cache C --macos` | none |
+| write with the copy | `write` as above, then `--macos PATH` | **administrator** |
+
 `C` is `%LOCALAPPDATA%\Anathema\flash` on Windows, `~/Library/Caches/Anathema/flash` on macOS and
 `${XDG_CACHE_HOME:-~/.cache}/anathema/flash` on Linux, always passed explicitly because an elevated process has another
 home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer them in the UI.
@@ -38,6 +42,8 @@ home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer th
 | `log`, `warn` | `text` | extra information, shown small |
 | `disk` | `id`, `model`, `size`, `bus`, `removable`, `system`, `ok`, `why`, `reason`, `volumes`, `partitions`, `serial`, `identity`, `confirm` | one drive. **Offer only `ok: true`**, and show those with `reason` `not-alone` with their `why`, a sentence in plain words. `identity` says which drive it is: hand it back unread. `confirm` is what the person types |
 | `fetched` | `path`, `sha256`, `version` | the image is on disk and verified; pass `path` and `sha256` to `write` |
+| `macos` | `available`, `build`, `download`, `drive` (bytes) | from `macos-info`. `drive` is the smallest drive that will do |
+| `macos-fetched` | `path`, `bytes` | the copy is downloaded; pass `path` to `write --macos` |
 | `next` | `steps` | the plain next steps; show them as a numbered list, unchanged, in order |
 | `error` | `code`, `text`, `hint` | why it stopped |
 | `done` | | finished |
@@ -71,6 +77,21 @@ drive, and asks the open handle which drive it is (serial number, model, size, a
 time it is plugged in) before anything on it is changed. The same handle is cleared, written and read back, so a drive
 that takes over the name at any moment is not touched. A drive without a serial number has to be the only removable one
 plugged in, and two drives with the same number are both refused.
+
+## macOS on the drive too (optional, off by default)
+
+- On Choose a USB drive: the checkbox "Also put macOS on this drive", and below it, small: "Downloads about X GB more
+  now. The PC you install on then doesn't have to download macOS. Needs a drive of Y GB or more. By adding it you agree
+  to Apple's software license." The last words link to https://www.apple.com/legal/sla/. X is `download`; Y is the size
+  drives are sold in that holds `drive` (16 GB up to about 15.5). Not shown when `available` is false or `macos-info`
+  fails (an older helper). Unticked, every command is as without this feature.
+- Ticked, a drive smaller than `drive` is listed as unavailable with the reason.
+- Choosing a drive with the box ticked runs `fetch --macos` in place of the drive list (step `macos`), with Cancel and
+  Try again, then goes on to Confirm. The helper carries on a partial download by itself.
+- `write` adds the steps `write-macos`, `readback-macos`, `table`. Titles: "Downloading macOS", "Copying macOS to the
+  drive", "Checking the copy", "Finishing the drive".
+- A failure in those three steps comes after the installer was written and checked: show the helper's `text` and
+  `hint` as they are, and nothing saying the drive may be incomplete.
 
 ## Elevation
 

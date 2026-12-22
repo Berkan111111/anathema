@@ -1,6 +1,6 @@
 # Anathema USB installer for macOS
 
-A SwiftUI app that puts the Anathema online installer (a live image of about 1.5 GB) on a USB drive. It follows
+A SwiftUI app that puts the Anathema online installer (a live image of about 150 MB) on a USB drive. It follows
 `apps/shared/FLASHER.md` for behaviour and `apps/shared/DESIGN.md` for looks and words. Needs macOS 14 or newer, runs
 on Intel and Apple silicon, no dependencies.
 
@@ -8,6 +8,10 @@ The app does no downloading, checking or writing itself. It runs `anathema-flash
 child process and shows its events: `fetch` (download and verify the signed image), `disks`, and `write`, which is the
 only step run with administrator rights (`osascript` with an administrator prompt, events followed through a file in a
 private temporary folder).
+
+The Choose drive screen has "Also put macOS on this drive", off by default and shown only when
+`anathema-flash macos-info` says the copy is available. The copy is downloaded (`fetch --macos`) when a drive is chosen
+with the box ticked, and passed to `write` as `--macos PATH`.
 
 The helper is found at `Contents/MacOS/anathema-flash` next to the app, then `Contents/Helpers/anathema-flash`, then
 the path in `ANATHEMA_FLASH`.

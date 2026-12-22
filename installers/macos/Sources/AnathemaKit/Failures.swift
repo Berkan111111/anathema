@@ -64,6 +64,17 @@ public enum FailureMessages {
         "not-confirmed": ("What was typed doesn\u{2019}t match the USB drive, so nothing was written.", "Leave only the drive you want to erase plugged in, then confirm it again.", .goBack),
         "admin": ("Administrator access is needed to write the drive.", "Nothing was written. Try again and approve the prompt when macOS asks.", .tryAgain),
         "drive-changed": ("That drive changed.", "Pick it again.", .chooseAnotherDrive),
+        "sector-size": ("The copy of macOS can\u{2019}t be put on that drive.",
+                        "Nothing was written. Write the drive without the copy of macOS.", .goBack),
+        "macos-unavailable": ("This version can\u{2019}t put macOS on the drive.", "Leave the copy out.", .goBack),
+        "macos-fetch": ("macOS couldn\u{2019}t be downloaded.",
+                        "Check your internet connection, then try again. What was downloaded is kept.", .tryAgain),
+        "macos-space": ("There isn\u{2019}t room on this Mac to download macOS.", "Free some space and try again.", .tryAgain),
+        "macos-pack": ("The downloaded copy of macOS can\u{2019}t be used.",
+                       "Nothing was written. Choose the drive again to download it again, or leave the copy out.", .goBack),
+        "macos": ("The copy of macOS couldn\u{2019}t be added.", "The drive is still a good installer.", .tryAgain),
+        "macos-table": ("The USB drive couldn\u{2019}t be finished.",
+                        "Write the drive again without the copy of macOS. If it keeps failing, use another drive.", .goBack),
         "missing-helper": ("A part of this app is missing.", "Download the installer again.", .goBack),
     ]
 
