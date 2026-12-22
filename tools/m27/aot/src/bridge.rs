@@ -113,6 +113,11 @@ const CSIGS: &[(&str, &str)] = &[
     // three arguments of mach_vm_map (vm_prot_t, vm_prot_t, vm_inherit_t) are 4-byte ints packed on the arm64
     // stack, one 8-byte slot each on x86_64 (logd's firehose buffers failed to map with KERN_INVALID_ARGUMENT)
     ("mach_vm_map", "iI^QQQiIQiiiI"),
+    // CommonCrypto is not among gen_csig_db.py's headers either: CCCryptorCreateWithMode's 10th and 11th arguments
+    // (int numRounds, CCModeOptions options) share one 8-byte arm64 stack slot, then cryptorRef; x86_64 gives each its
+    // own slot. Through the generic bridge the x86 side read options as cryptorRef and stored to it (Music, SIGBUS
+    // in CCCryptorCreateWithMode at launch)
+    ("CCCryptorCreateWithMode", "iIIII^v^vQ^vQiI^v"),
     ("CGRectApplyAffineTransform", "RRA"), ("CGRectCreateDictionaryRepresentation", "^vR"),
     ("CGPointEqualToPoint", "CPP"), ("CGSizeEqualToSize", "CSS"),
     ("CGContextFillRect", "v^vR"), ("CGContextStrokeRect", "v^vR"), ("CGContextClearRect", "v^vR"),
@@ -222,6 +227,11 @@ const CSIGS: &[(&str, &str)] = &[
     ("SLSCopyBestManagedDisplayForRect", "^viR"), ("CGSCopyBestManagedDisplayForRect", "^viR"),
     ("SLSCopyBestManagedDisplayForPoint", "^viP"), ("CGSCopyBestManagedDisplayForPoint", "^viP"),
     ("SLSSetWindowTransform", "iiIA"), ("CGSSetWindowTransform", "iiIA"),
+    // Dock: SLSSetDockRectWithOrientation(cid, rect, orientation, reason). On arm64 the Dock's rect is in d0..d3;
+    // untyped, SkyLight's x86_64 body read it from the stack (x6, x7 and two stale arm stack words), so WindowServer
+    // kept (0, 0, 0, 3.8e20) as the Dock rect and NotificationCenter laid its panel out off screen (y < -2^44).
+    // The ints in that order: the matching getter hands back 5 and 2, what the Dock passes in x1 and x2.
+    ("SLSSetDockRectWithOrientation", "iiRii"),
     // DesktopServicesPriv (Finder: Cmd+N, "New Finder Window"): NodeCreateNewNodeQuery(name, attrs, int, array,
     // compare fn, NodeClientContext). The 24-byte context is by reference on arm64 (x5) but a by-value copy on the
     // x86_64 stack, which the generic bridge fills with x6, x7 and [sp] (stale pointers: a call through garbage).
@@ -334,6 +344,9 @@ pub enum Kind {
     /// pthread_get_stackaddr_np (0), pthread_get_stacksize_np (1): of its own thread, translated code is told the
     /// bounds of the arm stack it runs on (rt/aot_rt.c aot_pthread_stack)
     PthreadStack(u8),
+    /// gives the program a method's IMP (see classify): the runtime remembers the method's types for calls through it
+    /// (rt/aot_abi.c aot_get_imp; the `how` there)
+    GetImp(u8),
     /// a way to get executable memory (mmap, mprotect, vm_protect, mach_vm_protect, pthread_jit_write_protect_supported_np,
     /// SecTaskCopyValueForEntitlement): translated code cannot run what it writes, so the runtime refuses it
     /// (rt/aot_abi.c aot_jit_call; the `how` there)
@@ -375,7 +388,82 @@ pub enum Kind {
     /// a SecureTransport call with an `SSLCipherSuite` array or pointer: 16 bits wide on arm64, 32 on x86_64; the
     /// runtime (aot_ssl_cipher) converts through a buffer of the x86_64 width. The number: which arguments (see there)
     SslCipher(u8),
+    /// a GSS-API call that takes a `gss_OID`: the struct is packed on x86_64 only (see GSS_OID). The number: a bit for
+    /// each such argument (rt aot_gss_oid)
+    GssOid(u8),
 }
+
+/// Swift functions with narrow stack arguments whose parameters are known from the symbol's own name (swift-demangle) and
+/// the public definitions of the types in it, one letter per scalar: w a word (a pointer, half a String, a Color or Font,
+/// which hold one object each, or a value too big for registers, passed by address), i a 32-bit number (UInt32, Int32,
+/// a window ID), b a Bool, an Optional Bool or the nil flag of an Optional, d a floating-point number on its own (CGFloat,
+/// Font.Weight). An Optional of a number goes as "wb".
+const SWIFT_ARGS: &[(&str, &str)] = &[
+    // WeatherUI.CurrentObservationViewAttributes.init: the four models, the location style, then from description on.
+    // With the stack copied word by word, its Bools landed in pointers (swift_retain(0x101010000), every WeatherWidget).
+    (
+        "$s9WeatherUI32CurrentObservationViewAttributesV07currentD018todayDailyForecast11rainContent8location0M5Style11description11isDataDense29conditionGlyphForegroundColor05labelV00W4Font0oV00oX00sV00sX0011temperatureV00yX00yX6Weight019usesSoftTemperatureX0018highLowTemperatureV0018highLowTemperatureX00mV00mX00mxZ022showNumericOnlyHighLow15useVerticalText17showConditionText17showConditionIcon14symbolOverride019showSevereConditionT00M19DegreesSpacerHeight0M19NameTopSpacerHeight0S19IconTopSpacerHeight05valueX7Opacity16showOfflineLabelAcA0cdE5ModelV_AA0ijE5ModelVAA010RainInlinelE5ModelVSg0A4Core8LocationVAC08LocationN0OSSSb05SwiftB00V0VSgA25_A22_0X0VA25_A27_A25_A27_A25_A27_A27_0Z0VSgSbA25_A27_A25_A27_A29_S4bSSSgSb12CoreGraphics7CGFloatVA34_A34_A34_SbtcfC",
+        "wwwww ww b wwwwwwwww wb b wwww d bbbb ww b dddd b",
+    ),
+    // SkyLight.SLSMenuBarAgentManager.MenuBars.MenuBar.init: frontmostAppConnectionID, spaceID, displayID, appearance,
+    // fullScreenSpace, active, selectedTitleBounds in x0..x7, appleLogoWidth and revealDuration in d0/d1, then imageWindowID
+    // (UInt32), revealed, hasHiddenUserMenuBar, the appearance Bool and rightToLeftLayout (Bool?) packed in one arm stack
+    // word. Copied as a word, WindowServer read revealed from the word behind it: MenuBarAgent's bar stayed hidden at y=-30.
+    (
+        "$s8SkyLight22SLSMenuBarAgentManagerC8MenuBarsV0gD0V24frontmostAppConnectionID05spaceL007displayL010appearance15fullScreenSpace6active19selectedTitleBounds14appleLogoWidth011imageWindowL08revealed14revealDuration013hasHiddenUserrD00pq16AppearanceOnUserR017rightToLeftLayoutAGs6UInt32V_s6UInt64VSSSo18SLSAppearanceThemeVS2bSaySo6CGRectVG12CoreGraphics7CGFloatVAWSbA5_S3bSgtcfC",
+        "w w ww w b b w d i b d b b b",
+    ),
+];
+
+/// The stack arguments of such a function as SWIFT_PK lists them: (x86 stack slot, arm stack offset, size). Both sides take
+/// floating-point numbers in registers (at most 8 here) and whole numbers in x0..x7 or rdi..r9; what is left is packed at
+/// its natural alignment on arm64 and gets 8 bytes each on x86_64.
+fn swift_stack(params: &str) -> Vec<(u16, u16, u16)> {
+    let (mut out, mut off, mut n, mut fp) = (Vec::new(), 0u16, 0u16, 0);
+    for p in params.chars().filter(|c| *c != ' ') {
+        let size = match p {
+            'w' => 8,
+            'i' => 4,
+            'b' => 1,
+            'd' => {
+                fp += 1;
+                assert!(fp <= 8, "floating-point arguments on the stack: {params}");
+                continue;
+            }
+            _ => panic!("unknown letter {p} in {params}"),
+        };
+        if n >= 8 {
+            off = off.next_multiple_of(size);
+            out.push((n - 6, off, size));
+            off += size;
+        }
+        n += 1;
+    }
+    out
+}
+
+/// GSS-API functions that take a `gss_OID`, with a bit for each argument that is one (bit n: argument n).
+/// `gss_OID_desc` ({u32 length; void *elements}) is under `#pragma pack(2)` on x86_64 only (gssapi.h): the pointer is at
+/// offset 4 there and at 8 on arm64. sshd-auth crashed on every connection in gss_test_oid_set_member. Signatures from
+/// Apple's published Heimdal. Not covered: OID sets a program builds or walks itself, channel bindings, OIDs the
+/// library returns (KNOWN-ISSUES E7).
+const GSS_OID: &[(&str, u8)] = &[
+    ("gss_add_cred", 1 << 3),
+    ("gss_add_oid_set_member", 1 << 1),
+    ("gss_canonicalize_name", 1 << 2),
+    ("gss_display_status", 1 << 3),
+    ("gss_import_name", 1 << 2),
+    ("gss_init_sec_context", 1 << 4),
+    ("gss_inquire_cred_by_mech", 1 << 2),
+    ("gss_inquire_cred_by_oid", 1 << 2),
+    ("gss_inquire_names_for_mech", 1 << 1),
+    ("gss_inquire_sec_context_by_oid", 1 << 2),
+    ("gss_oid_equal", 1 << 0 | 1 << 1),
+    ("gss_oid_to_name", 1 << 0),
+    ("gss_oid_to_str", 1 << 1),
+    ("gss_set_sec_context_option", 1 << 2),
+    ("gss_test_oid_set_member", 1 << 1),
+];
 
 /// SecureTransport functions that pass `SSLCipherSuite` values by address (Security/CipherSuite.h: uint16_t on arm64
 /// macOS, uint32_t on x86_64), with how aot_ssl_cipher converts them. By value (sec_protocol_options_add_tls_ciphersuite,
@@ -433,6 +521,8 @@ const TAKES_VA_LIST: &[(&str, usize)] = &[
     ("_simple_vesprintf", 3),
     ("_simple_vsnprintf", 3),
     ("_simple_vsprintf", 2),
+    // the Swift overlay's os_signpost(..., format, args) (SwiftShims/OSOverlayShims.h): the Dock crashed in it
+    ("_swift_os_signpost_with_format", 7),
     ("asl_vlog", 4),
     ("os_log_with_args", 3),
     ("vasprintf", 2),
@@ -792,6 +882,10 @@ pub fn classify(name: &str) -> Kind {
     match b {
         "pthread_get_stackaddr_np" => return Kind::PthreadStack(0),
         "pthread_get_stacksize_np" => return Kind::PthreadStack(1),
+        "class_getMethodImplementation" => return Kind::GetImp(0),
+        "method_getImplementation" => return Kind::GetImp(1),
+        "method_setImplementation" => return Kind::GetImp(2),
+        "class_replaceMethod" => return Kind::GetImp(3),
         _ => {}
     }
     match b {
@@ -810,6 +904,9 @@ pub fn classify(name: &str) -> Kind {
     }
     if let Some(&(_, how)) = SSL_CIPHER.iter().find(|e| e.0 == b) {
         return Kind::SslCipher(how);
+    }
+    if let Some(&(_, args)) = GSS_OID.iter().find(|e| e.0 == b) {
+        return Kind::GssOid(args);
     }
     if returns_string(name) {
         return Kind::SretX8;
@@ -833,6 +930,10 @@ pub fn classify(name: &str) -> Kind {
     }
     if let Ok(i) = crate::swiftpk_db::SWIFT_PK.binary_search_by(|e| e.0.cmp(b)) {
         return Kind::SwiftPk(crate::swiftpk_db::SWIFT_PK[i].1);
+    }
+    if let Some(&(_, p)) = SWIFT_ARGS.iter().find(|e| e.0 == b) {
+        // one entry per name and the process ends with the program: nothing piles up
+        return Kind::SwiftPk(Box::leak(swift_stack(p).into_boxed_slice()));
     }
     if let Some(&(_, n, e)) = CSIG_VA.iter().find(|e| e.0 == b) {
         return Kind::CsigVa(expand(e), n);
@@ -894,6 +995,17 @@ pub fn may_sret(name: &str) -> bool {
         && !returns_string(name)
         && !["_Zdl", "_Zda", "_Znw", "_Zna", "Zdl", "Zda", "Znw", "Zna", "objc_", "str", "mem", "cxa_"].iter().any(|p| n.starts_with(p))
         && !matches!(name, "__tlv_bootstrap" | "__Unwind_Resume")
+}
+
+/// Stack argument words the generic bridge hands every callee (XSTACK_MIN in rt/aot_rt.c).
+pub const STACK_WORDS: u32 = 16;
+
+/// Whether import `name` may take more than STACK_WORDS: a Swift function, where a String alone is two words. Not the
+/// metadata accessors (`Ma`), which take a few registers and are called everywhere, and not those with a layout of their
+/// own (swiftpk_db.rs).
+pub fn may_be_wide(name: &str) -> bool {
+    let n = name.trim_start_matches('_');
+    (n.starts_with("$s") || n.starts_with("$S")) && !n.ends_with("Ma") && matches!(classify(name), Kind::Generic)
 }
 
 /// What a call site adds to the generic bridge (callsites.rs).
@@ -981,7 +1093,7 @@ pub(crate) fn icsig_entries() -> Vec<(&'static str, String)> {
 pub fn emit(imports: &[(usize, String)]) -> (String, String) {
     let mut s = String::from("\t.intel_syntax noprefix\n\t.text\n");
     let mut c = String::from(
-        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_valist(cpu_t *c, u64 target, u32 k, u32 flavor);\nvoid aot_call_vafmt(cpu_t *c, u64 fn, u32 n, u32 flavor);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_sret_callbacks(cpu_t *c);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));\nvoid aot_pthread_stack(cpu_t *c, u64 target, u32 how);\nvoid aot_jit_call(cpu_t *c, u64 target, u32 how);\nvoid aot_midi(cpu_t *c, u64 target, u32 how);\nvoid aot_tlv(cpu_t *c);\nvoid aot_ssl_cipher(cpu_t *c, u64 target, u32 how);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
+        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_valist(cpu_t *c, u64 target, u32 k, u32 flavor);\nvoid aot_call_vafmt(cpu_t *c, u64 fn, u32 n, u32 flavor);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_sret_callbacks(cpu_t *c);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));\nvoid aot_pthread_stack(cpu_t *c, u64 target, u32 how);\nvoid aot_get_imp(cpu_t *c, u64 target, u32 how);\nvoid aot_jit_call(cpu_t *c, u64 target, u32 how);\nvoid aot_midi(cpu_t *c, u64 target, u32 how);\nvoid aot_tlv(cpu_t *c);\nvoid aot_ssl_cipher(cpu_t *c, u64 target, u32 how);\nvoid aot_gss_oid(cpu_t *c, u64 target, u32 args);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
     );
     for (i, name) in imports {
         let kind = classify(name);
@@ -1016,6 +1128,9 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             Kind::SslCipher(how) => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_ssl_cipher(c, (u64)t_{i}, {how}); }}", quote(name));
             }
+            Kind::GssOid(args) => {
+                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_gss_oid(c, (u64)t_{i}, {args}); }}", quote(name));
+            }
             Kind::RegArg(r) => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ {} }}", regarg_call(&format!("f_{i}"), &r));
             }
@@ -1044,6 +1159,9 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             }
             Kind::PthreadStack(how) => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_pthread_stack(c, (u64)t_{i}, {how}); }}", quote(name));
+            }
+            Kind::GetImp(how) => {
+                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_get_imp(c, (u64)t_{i}, {how}); }}", quote(name));
             }
             Kind::Jit(how) => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_jit_call(c, (u64)t_{i}, {how}); }}", quote(name));
@@ -1233,6 +1351,14 @@ mod csig_db_tests {
         assert_eq!(super::csig("TCCAccessPreflightWithAuditToken"), Some(format!("i^v{tok}^v")));
     }
     #[test]
+    fn cccryptor_create_with_mode() {
+        // 12 arguments: numRounds (int) and options (uint32) are packed into one arm64 stack slot before cryptorRef
+        let want = "iIIII^v^vQ^vQiI^v";
+        assert_eq!(super::csig("CCCryptorCreateWithMode").as_deref(), Some(want));
+        assert!(matches!(super::classify("_CCCryptorCreateWithMode"), super::Kind::Csig(e) if e == want));
+        assert!(super::emit(&[(0, "_CCCryptorCreateWithMode".into())]).1.contains("aot_call_csig(c, (u64)t_0, &cs_0)"));
+    }
+    #[test]
     fn mach_vm_map() {
         // 11 arguments, the last three 4-byte ints: the typed bridge repacks them, the generic one copies whole words
         let want = "iI^QQQiIQiiiI";
@@ -1257,6 +1383,29 @@ mod csig_db_tests {
             assert!(pk.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 + w[0].2 <= w[1].1), "{n}");
             assert!(matches!(super::classify(&format!("_{n}")), super::Kind::SwiftPk(_)));
         }
+    }
+    #[test]
+    fn swift_args() {
+        // the same function twice: read from the callees (SWIFT_PK) and from its parameters
+        // (String, String?, String?, String?, String?, Bool, Bool, [SubOption])
+        let (_, pk) = crate::swiftpk_db::SWIFT_PK.iter().find(|e| e.0.contains("FilterBarOption")).unwrap();
+        assert_eq!(super::swift_stack("ww ww ww ww ww bb w"), *pk);
+        // a nil flag directly behind its value, a word aligned again after it, numbers in registers left out
+        assert_eq!(super::swift_stack("wwwwwwww wb d b w"), [(2, 0, 8), (3, 8, 1), (4, 9, 1), (5, 16, 8)]);
+        // MenuBarAgent's MenuBar.init: a window ID and four Bools share the first arm stack word, one x86 slot each
+        let mb = "_$s8SkyLight22SLSMenuBarAgentManagerC8MenuBarsV0gD0V24frontmostAppConnectionID05spaceL007displayL010appearance15fullScreenSpace6active19selectedTitleBounds14appleLogoWidth011imageWindowL08revealed14revealDuration013hasHiddenUserrD00pq16AppearanceOnUserR017rightToLeftLayoutAGs6UInt32V_s6UInt64VSSSo18SLSAppearanceThemeVS2bSaySo6CGRectVG12CoreGraphics7CGFloatVAWSbA5_S3bSgtcfC";
+        let super::Kind::SwiftPk(pk) = super::classify(mb) else { panic!("MenuBar.init copied word by word") };
+        assert_eq!(pk, [(2, 0, 4), (3, 4, 1), (4, 5, 1), (5, 6, 1), (6, 7, 1)]);
+        for (n, p) in super::SWIFT_ARGS {
+            assert!(!crate::swiftpk_db::SWIFT_PK.iter().any(|e| e.0 == *n), "{n} is in both tables");
+            let super::Kind::SwiftPk(pk) = super::classify(&format!("_{n}")) else { panic!("{n}") };
+            assert_eq!(pk, super::swift_stack(p));
+            assert!(pk.last().unwrap().0 < 64, "more than the runtime copies");
+        }
+        // WeatherWidget: Weight? as payload word + nil flag (72, 80), usesSoftTemperatureFont packed next to it (81),
+        // showOfflineLabel last at 145 behind showSevereConditionGlyph
+        let super::Kind::SwiftPk(w) = super::classify(&format!("_{}", super::SWIFT_ARGS[0].0)) else { panic!() };
+        assert_eq!((w.len(), w[0], w[9], w[10], w[11], w[12], w[23]), (24, (2, 0, 8), (11, 72, 8), (12, 80, 1), (13, 81, 1), (14, 88, 8), (25, 145, 1)));
     }
 }
 
@@ -1346,6 +1495,47 @@ mod sret_tests {
     }
 }
 
+/// Generated bridges compiled with the real runtime and run on Linux.
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod native_tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    // needs clang; tests/signpost_valist/main.c
+    #[test]
+    fn signpost_va_list() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cc = std::env::var("M27AOT_CC").unwrap_or_else(|_| "clang".into());
+        if Command::new(&cc).arg("--version").output().is_err() {
+            eprintln!("no {cc}: skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("m27aot-signpost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (_, c) = super::emit(&[(0, "__swift_os_signpost_with_format".into())]);
+        std::fs::write(dir.join("bridge.c"), c).unwrap();
+        let run = |c: &mut Command| {
+            let o = c.output().unwrap();
+            (o.status.success(), format!("{}\n{}{}", o.status, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+        };
+        let (ok, out) = run(Command::new(&cc)
+            .args(["--target=x86_64-linux-gnu", "-D_GNU_SOURCE", "-O1", "-w", "-Wno-error=incompatible-pointer-types", "-Wno-int-conversion"])
+            .args(["-no-pie", "-Wl,--unresolved-symbols=ignore-all", "-I"])
+            .arg(root.join("tests/linux_rt"))
+            .arg("-I")
+            .arg(root.join("rt"))
+            .arg("-I")
+            .arg(&dir)
+            .args([root.join("tests/signpost_valist/main.c"), dir.join("bridge.c"), root.join("rt/aot_x86.s")])
+            .args(["-lm", "-pthread", "-o"])
+            .arg(dir.join("t")));
+        assert!(ok, "{out}");
+        let (ok, out) = run(&mut Command::new(dir.join("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(ok, "{out}");
+    }
+}
+
 #[cfg(test)]
 mod va_tests {
     use super::*;
@@ -1376,6 +1566,7 @@ mod va_tests {
         assert!(matches!(classify("__simple_vesprintf"), Kind::TakesVaList(3)));
         assert!(matches!(classify("__simple_vsprintf"), Kind::TakesVaList(2)));
         assert!(matches!(classify("__simple_vdprintf"), Kind::TakesVaList(2)));
+        assert!(matches!(classify("__swift_os_signpost_with_format"), Kind::TakesVaList(7)));
         // the setjmp family goes to the runtime's own (the bridge of a setjmp only jumps there)
         assert!(matches!(classify("_setjmp"), Kind::SetJmp(0)));
         assert!(matches!(classify("__setjmp"), Kind::SetJmp(1)));
@@ -1388,6 +1579,9 @@ mod va_tests {
         // a thread's own stack bounds: the arm stack's
         assert!(matches!(classify("_pthread_get_stackaddr_np"), Kind::PthreadStack(0)));
         assert!(matches!(classify("_pthread_get_stacksize_np"), Kind::PthreadStack(1)));
+        for (i, n) in ["_class_getMethodImplementation", "_method_getImplementation", "_method_setImplementation", "_class_replaceMethod"].iter().enumerate() {
+            assert!(matches!(classify(n), Kind::GetImp(k) if k as usize == i), "{n}");
+        }
         // executable memory: refused to translated code
         assert!(matches!(classify("_mmap"), Kind::Jit(0)));
         assert!(matches!(classify("_mach_vm_protect"), Kind::Jit(2)));
@@ -1408,6 +1602,10 @@ mod va_tests {
         assert!(FMT_FAMILY.windows(2).all(|w| w[0].0 < w[1].0));
         // CoreMIDI packet lists: arm64 spaces the packets out to 4 bytes
         assert!(matches!(classify("_MIDISend"), Kind::Midi(0)));
+        assert!(matches!(classify("_gss_test_oid_set_member"), Kind::GssOid(0b10)));
+        assert!(matches!(classify("_gss_oid_equal"), Kind::GssOid(0b11)));
+        assert!(matches!(classify("_gss_init_sec_context"), Kind::GssOid(0b10000)));
+        assert!(!matches!(classify("_gss_indicate_mechs"), Kind::GssOid(_)));
         assert!(matches!(classify("_MIDIPacketListAdd"), Kind::Midi(2)));
         assert!(matches!(classify("_MIDIInputPortCreateWithBlock"), Kind::Midi(5)));
         assert!(matches!(classify("_MIDISendEventList"), Kind::Generic));
@@ -1503,6 +1701,7 @@ mod skylight_csig_tests {
             ("CGSCopyBestManagedDisplayForPoint", format!("^vi{PT}")),
             ("SLSSetWindowTransform", format!("iiI{a}")),
             ("CGSSetWindowTransform", format!("iiI{a}")),
+            ("SLSSetDockRectWithOrientation", format!("ii{RECT}ii")),
         ] {
             assert_eq!(csig(n).as_deref(), Some(e.as_str()), "{n}");
             assert!(matches!(classify(&format!("_{n}")), Kind::Csig(ref c) if *c == e), "{n}");

@@ -56,6 +56,19 @@ fn names(v: &Value, key: &str) -> Vec<String> {
     v.as_dictionary().unwrap().get(key).unwrap().as_array().unwrap().iter().map(|x| x.as_string().unwrap().to_string()).collect()
 }
 
+/// user services moved aside for every account, as in guest/apply.sh
+const USER_SERVICES_OFF: [&str; 9] = [
+    "com.apple.siriactionsd",
+    "com.apple.identityservicesd",
+    "com.apple.imagent",
+    "com.apple.findmy.findmylocateagent",
+    "com.apple.icloud.searchpartyuseragent",
+    "com.apple.SoftwareUpdateNotificationManager",
+    "com.apple.AirPlayUIAgent",
+    "com.apple.sirittsd",
+    "com.apple.mobilerepaird",
+];
+
 #[test]
 fn applies_like_apply_sh() {
     let work = tmpdir("t");
@@ -81,6 +94,10 @@ fn applies_like_apply_sh() {
         put(&tree, &format!("{ld}/com.apple.{j}.plist"), &bin(&dict(vec![("Label", Value::String(j.to_string()))])));
     }
     put(&tree, "System/Library/LaunchAgents/com.apple.ReportCrash.plist", b"x");
+    put(&tree, "System/Library/LaunchAgents/com.apple.cmfsyncagent.plist", b"x");
+    for j in USER_SERVICES_OFF {
+        put(&tree, &format!("System/Library/LaunchAgents/{j}.plist"), b"x");
+    }
     put(&tree, "System/Library/Audio/Plug-Ins/HAL/MacAudio.driver/Contents/Info.plist", b"x");
 
     put(&pay, "cache/System/Library/dyld/dyld_shared_cache_x86_64", b"patched");
@@ -118,6 +135,17 @@ fn applies_like_apply_sh() {
     // renames, removals
     assert!(tree.join(format!("{ld}/com.apple.bluetoothd.plist.off")).exists());
     assert!(!tree.join(format!("{ld}/com.apple.bluetoothd.plist")).exists());
+    // the stub holds bluetoothd's name: an x86_64 program, the name launchd gives it is the one it listens on, not root
+    let stub = fs::read(tree.join("usr/local/sbin/anathema-btstub")).unwrap();
+    assert_eq!(stub[..8], [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
+    let job = Value::from_file(tree.join(format!("{ld}/com.anathema.btstub.plist"))).unwrap();
+    let job = job.as_dictionary().unwrap();
+    assert_eq!(job["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/usr/local/sbin/anathema-btstub"));
+    assert_eq!(job["UserName"].as_string(), Some("nobody"));
+    let services: Vec<&String> = job["MachServices"].as_dictionary().unwrap().keys().collect();
+    assert_eq!(services, ["com.apple.server.bluetooth.general.xpc"]);
+    let c = [services[0].as_bytes(), b"\0"].concat();
+    assert!(stub.windows(c.len()).any(|w| w == c));
     assert!(!tree.join("private/var/db/.AppleSetupDone").exists());
     assert!(!tree.join("System/Library/dyld/dyld_shared_cache_x86_64.03").exists());
     assert_eq!(fs::read(tree.join("System/Library/dyld/dyld_shared_cache_x86_64")).unwrap(), b"patched");
@@ -129,6 +157,17 @@ fn applies_like_apply_sh() {
     assert!(tree.join(format!("{ld}/com.apple.ReportCrash.Root.plist")).exists());
     assert!(tree.join(format!("{ld}/com.apple.osanalytics.osanalyticshelper.plist")).exists());
     assert!(tree.join("System/Library/LaunchAgents/com.apple.ReportCrash.plist").exists());
+    // left on, it stops the menu bar clock
+    assert!(tree.join("System/Library/LaunchAgents/com.apple.cmfsyncagent.plist.off").exists());
+    assert!(!tree.join("System/Library/LaunchAgents/com.apple.cmfsyncagent.plist").exists());
+    // off for every account (siriactionsd stops an account's Control Center at its first login), nothing kept per user
+    for j in USER_SERVICES_OFF {
+        assert!(tree.join(format!("System/Library/LaunchAgents/{j}.plist.off")).exists(), "{j}");
+        assert!(!tree.join(format!("System/Library/LaunchAgents/{j}.plist")).exists(), "{j}");
+        let sh = include_str!("../../../tools/m27/r273/pipeline/guest/apply.sh");
+        assert!(sh.contains(j), "{j} is not in guest/apply.sh");
+    }
+    assert!(!tree.join("private/var/db/com.apple.xpc.launchd/disabled.501.plist").exists());
     assert!(tree.join("System/Library/Audio/Plug-Ins/HAL/MacAudio.driver.disabled-by-anathema/Contents/Info.plist").exists());
     assert!(!tree.join("System/Library/Audio/Plug-Ins/HAL/MacAudio.driver").exists());
     let sh = fs::read_to_string(tree.join("usr/local/sbin/anathema-bootfix")).unwrap();
@@ -140,11 +179,11 @@ fn applies_like_apply_sh() {
     assert!(b);
     assert_eq!(keys(&v), ["Label", "Z"]);
 
-    // WindowServer stays XML with the five variables
+    // WindowServer stays XML with its one variable
     let (v, b) = load(&tree.join(format!("{ld}/com.apple.WindowServer.plist")));
     assert!(!b);
     let env = v.as_dictionary().unwrap().get("EnvironmentVariables").unwrap().as_dictionary().unwrap();
-    assert_eq!(env.keys().cloned().collect::<Vec<_>>(), ["CA_DISABLE_DIRTY_REGIONS", "CA_DISABLE_BACKDROP_CACHE", "CA_DISABLE_WINDOW_FLATTENING", "CA_DISABLE_OCCLUSION_CULLING", "CA_ALWAYS_RENDER"]);
+    assert_eq!(env.keys().cloned().collect::<Vec<_>>(), ["CA_DISABLE_OCCLUSION_CULLING"]);
     assert_eq!(keys(&v), ["Label", "EnvironmentVariables"]);
 
     // user record
@@ -171,7 +210,8 @@ fn applies_like_apply_sh() {
     // other outputs
     // the aot step installs the 27.3 build first, then fix273c moves it to .real behind the wrapper
     assert_eq!(fs::read(tree.join("usr/libexec/init_featureflags.real")).unwrap(), b"aot 27.3");
-    assert!(fs::read_to_string(tree.join("usr/libexec/init_featureflags")).unwrap().ends_with("exit 0\n"));
+    let ff = fs::read_to_string(tree.join("usr/libexec/init_featureflags")).unwrap();
+    assert!(ff.contains("/usr/local/sbin/anathema-datavol early\n") && ff.ends_with("exit 0\n"));
     assert_eq!(fs::read(tree.join("usr/local/aot/foo")).unwrap(), b"aot");
     assert!(tree.join("System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist").exists());
     assert!(tree.join("Users/alice/Library/Application Support/com.apple.wallpaper/Store/Index.plist").exists());
@@ -182,6 +222,9 @@ fn applies_like_apply_sh() {
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUserScreenLocked").unwrap().as_boolean(), Some(false));
     assert_eq!(fs::read(tree.join("private/etc/kcpassword")).unwrap(), b"kc");
     assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.necp.plist")).unwrap().contains("net.necp.drop_management_level=0"));
+    let da = Value::from_file(tree.join("Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist")).unwrap();
+    assert_eq!(da.as_dictionary().unwrap().get("DADisableUnreadableNotification").unwrap().as_boolean(), Some(true));
+    assert!(fs::read_to_string(tree.join("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist")).unwrap().contains("<key>enable_skybridge</key>"));
     let moved = tree.join("System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle/Contents/file");
     assert!(moved.exists());
     assert!(!tree.join("System/Library/CoreServices/UAUPlugins/ScreenTimeUAU.bundle").exists());
@@ -212,6 +255,7 @@ fn applies_like_apply_sh() {
     assert_eq!(m["/Library/Preferences"].1, 80, "new dirs take the parent's group from the base manifest");
     assert_eq!(m["/usr/libexec/init_featureflags"], (0, 0, 0o755));
     assert_eq!(m["/usr/local/sbin/anathema-bootfix"], (0, 0, 0o755));
+    assert_eq!(m["/usr/local/sbin/anathema-datavol"], (0, 0, 0o755));
     assert_eq!(m["/Library/LaunchDaemons/com.anathema.bootfix.plist"], (0, 0, 0o644));
     assert_eq!(m["/private/etc/kcpassword"], (0, 0, 0o600));
     assert_eq!(m["/System/Library/dyld/dyld_shared_cache_x86_64"], (0, 0, 0o755));
@@ -219,6 +263,8 @@ fn applies_like_apply_sh() {
     assert!(m.contains_key("/System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle/Contents/file"));
     assert!(!m.contains_key("/System/Library/CoreServices/UAUPlugins/ScreenTimeUAU.bundle"));
     assert!(m.contains_key("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off"));
+    assert_eq!(m["/usr/local/sbin/anathema-btstub"], (0, 0, 0o755));
+    assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.btstub.plist"], (0, 0, 0o644));
     assert!(!m.contains_key("/private/var/db/.AppleSetupDone"));
     assert_eq!(m["/System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist"].0, 0);
     let _ = uuid;
@@ -277,5 +323,73 @@ fn no_autologin_without_kcpassword() {
     assert!(v.as_dictionary().unwrap().get("autoLoginUser").is_none());
     assert!(v.as_dictionary().unwrap().get("autoLoginUserScreenLocked").is_none());
     assert!(!tree2.join("private/etc/kcpassword").exists());
+    let _ = fs::remove_dir_all(&work);
+}
+
+/// Every build with the Metal layer in its assets: the Vulkan package at / (its /Library/Anathema/Vulkan part and the
+/// loader's manifests in /usr/local/share/vulkan) and the Metal bundle, root-owned, with IOPresentment still off (fix39)
+/// unless the payload is a --gpu one (gpu/iop). Folders the system already has keep their owner and mode.
+#[test]
+fn metal_layer_in_every_build_fix39_only_without_gpu() {
+    let work = tmpdir("metal");
+    let (pkg, pay) = (work.join("pkg"), work.join("pay"));
+    put(&pkg, "Library/Anathema/Vulkan/lib/libvulkan.1.dylib", b"loader");
+    put(&pkg, "Library/Anathema/Vulkan/LICENSES/mesa-license.rst", b"mit");
+    put(&pkg, "usr/local/share/vulkan/icd.d/anathema_venus_icd.x86_64.json", b"{}");
+    fs::create_dir_all(pkg.join("usr/local/lib")).unwrap();
+    std::os::unix::fs::symlink("/Library/Anathema/Vulkan/lib/libvulkan.1.dylib", pkg.join("usr/local/lib/libvulkan.dylib")).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(pkg.join("Library/Anathema/Vulkan/lib/libvulkan.1.dylib"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(pkg.join("Library"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::create_dir_all(pay.join("gpu")).unwrap();
+    // build-vulkan.sh's own tar line (GNU tar), uncompressed as payload::metal_layer leaves it
+    let st = std::process::Command::new("tar").args(["-C", pkg.to_str().unwrap(), "--owner=0", "--group=0", "--numeric-owner", "-cf"]).arg(pay.join("gpu/vulkan.tar")).arg(".").status().unwrap();
+    assert!(st.success());
+    put(&pay, "gpu/AnathemaMetal.bundle/Contents/Info.plist", b"info");
+    put(&pay, "gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal", b"gate");
+    put(&pay, "aot/list.tsv", b"");
+    put(&pay, "aot/MenuBarAgent.app/Contents/Info.plist", b"info");
+    put(&pay, "creds/user", b"alice\n");
+    put(&pay, "creds/shd.b64", b"AQID\nBA==\n");
+    put(&pay, "Index.plist", b"idx");
+
+    let cd = "Library/Preferences/com.apple.CoreDisplay.plist";
+    for gpu in [false, true] {
+        if gpu {
+            put(&pay, "gpu/iop", b"");
+        }
+        let tree = work.join(format!("tree-{gpu}"));
+        fs::create_dir_all(tree.join("Library")).unwrap();
+        let base = work.join("base.jsonl");
+        fs::write(&base, "{\"path\":\"/Library\",\"uid\":0,\"gid\":80,\"mode\":493,\"flags\":0,\"extra\":1}\n").unwrap();
+        let mf = work.join(format!("out-{gpu}.jsonl"));
+        let args: Vec<String> = [tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", mf.to_str().unwrap(), "--base-manifest", base.to_str().unwrap()].iter().map(|s| s.to_string()).collect();
+        anathema_rootapply::run(&args).unwrap();
+
+        assert_eq!(fs::read(tree.join("Library/Anathema/Vulkan/lib/libvulkan.1.dylib")).unwrap(), b"loader");
+        assert_eq!(fs::read(tree.join("usr/local/share/vulkan/icd.d/anathema_venus_icd.x86_64.json")).unwrap(), b"{}");
+        assert_eq!(fs::read_link(tree.join("usr/local/lib/libvulkan.dylib")).unwrap(), Path::new("/Library/Anathema/Vulkan/lib/libvulkan.1.dylib"));
+        assert_eq!(fs::read(tree.join("System/Library/Extensions/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal")).unwrap(), b"gate");
+        let m: HashMap<String, serde_json::Value> = fs::read_to_string(&mf).unwrap().lines().map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            (v["path"].as_str().unwrap().to_string(), v)
+        }).collect();
+        let e = |p: &str| m.get(p).unwrap_or_else(|| panic!("{p} not in the manifest"));
+        assert_eq!((e("/Library/Anathema/Vulkan/lib/libvulkan.1.dylib")["uid"].as_u64(), e("/Library/Anathema/Vulkan/lib/libvulkan.1.dylib")["mode"].as_u64().map(|m| m & 0o7777)), (Some(0), Some(0o755)));
+        assert_eq!(e("/usr/local/share/vulkan/icd.d/anathema_venus_icd.x86_64.json")["uid"].as_u64(), Some(0));
+        assert_eq!(e("/System/Library/Extensions/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal")["mode"].as_u64().map(|m| m & 0o7777), Some(0o755));
+        // the package's own /Library entry (0700 here) does not change the system's folder
+        if let Some(l) = m.get("/Library") {
+            assert_eq!((l["gid"].as_u64(), l["mode"].as_u64().map(|m| m & 0o7777)), (Some(80), Some(0o755)), "/Library changed: {l}");
+        }
+        if gpu {
+            assert!(!tree.join(cd).exists(), "--gpu: fix39 written");
+        } else {
+            let (v, _) = load(&tree.join(cd));
+            assert_eq!(v.as_dictionary().unwrap().get("useIOP").and_then(|v| v.as_boolean()), Some(false), "fix39 left out without --gpu");
+        }
+    }
     let _ = fs::remove_dir_all(&work);
 }

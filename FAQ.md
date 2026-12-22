@@ -54,7 +54,7 @@ No. Stela is a separate project. Anathema looked at it only for ideas, contains 
 
 ### Can I try it on my PC?
 
-Use a spare machine and disks you can erase. The [tester guide](docs/install.md) explains how to stop at a boot test. The Windows setup tool on `main` needs a separate desktop root. The [installer candidates](docs/install.md#experimental-installers) use different builders.
+Use a spare machine and disks you can erase. The [tester guide](docs/install.md) explains how to stop at a boot test. The [installer candidates](docs/install.md#experimental-installers) use different builders.
 
 ### Is there a download?
 
@@ -63,6 +63,10 @@ The repository contains source and build tools. The [Linux pipeline](docs/m27-li
 ### Can I build it on a Mac?
 
 You can [cross-compile the UEFI loader and run host tests](README.md#build-and-test) on a Mac. Assembling a root from a running Mac requires the matching 27.3 build.
+
+### Why did Anathema stop and say that two drives are copies?
+
+macOS cannot tell an exact copy of its drive from the original and may change either one. Disconnect one of them. See [copied drives](docs/copied-drive.md).
 
 ## Hardware
 
