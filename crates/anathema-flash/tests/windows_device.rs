@@ -429,3 +429,75 @@ fn windows_looking_at_the_disk_before_the_read_back_does_not_fail_it() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// With the copy of macOS the drive has no table until the copy is on it, so looking at it again meanwhile finds
+/// nothing to change; a copy that fails leaves the plain installer, and a drive pulled out has no table.
+#[test]
+fn the_copy_of_macos_with_windows_looking_a_failing_copy_and_a_pulled_drive() {
+    let Some((_lock, _tmp, dir, files)) = setup() else { return };
+    say("WINDOWS 6a: Update-Disk during the copy of macOS");
+    let vhd = Vhd::create(&dir, "rescan.vhd");
+    let n = vhd.attach();
+    {
+        let only = [&vhd];
+        let list = listing(&only);
+        let env = env(&list);
+        let d = ours(&env, n);
+        let mut looked = 0;
+        let done = files.write(&env, &d, true, &mut |e| {
+            if matches!(e, anathema_flash::Event::Step { id: "write-macos" | "readback-macos" | "table", .. }) {
+                assert!(front(n)[..1024].iter().all(|b| *b == 0), "a table is on the drive during the copy");
+                powershell(&format!("Update-Disk -Number {n}; $null = Get-Partition -DiskNumber {n} -ErrorAction SilentlyContinue"));
+                platform::reread_table(&platform::open_for_write(Path::new(&raw(n)), true).unwrap());
+                looked += 1;
+            }
+        });
+        assert_eq!(looked, 3);
+        assert_written(&done, true);
+        files.check(&raw(n), DRIVE, true);
+    }
+    vhd.detach();
+
+    say("WINDOWS 6b: the copy fails while the drive still answers");
+    let vhd = Vhd::create(&dir, "failing.vhd");
+    let n = vhd.attach();
+    {
+        let only = [&vhd];
+        let list = listing(&only);
+        let env = env(&list);
+        let d = ours(&env, n);
+        let was = std::fs::read(&files.pack).unwrap();
+        let (result, _) = files.write(&env, &d, true, &mut |e| {
+            if matches!(e, anathema_flash::Event::Step { id: "write-macos", .. }) {
+                std::fs::OpenOptions::new().write(true).open(&files.pack).unwrap().set_len(8192).unwrap();
+            }
+        });
+        std::fs::write(&files.pack, was).unwrap();
+        assert_eq!(result.unwrap_err().code, "macos");
+        files.check(&raw(n), DRIVE, false);
+    }
+    vhd.detach();
+    let n = vhd.attach();
+    files.check(&raw(n), DRIVE, false);
+    say("  still a plain installer after reattaching");
+    vhd.detach();
+
+    say("WINDOWS 6c: the drive is pulled during the copy");
+    let vhd = Vhd::create(&dir, "pulled.vhd");
+    let n = vhd.attach();
+    {
+        let only = [&vhd];
+        let list = listing(&only);
+        let env = env(&list);
+        let d = ours(&env, n);
+        let (result, _) = files.write(&env, &d, true, &mut |e| {
+            if matches!(e, anathema_flash::Event::Step { id: "readback-macos", .. }) {
+                vhd.detach();
+            }
+        });
+        assert_eq!(result.unwrap_err().code, "macos-table");
+    }
+    let n = vhd.attach();
+    assert!(front(n)[..1024].iter().all(|b| *b == 0), "a drive pulled during the copy has a table");
+    say("  no table on it");
+}

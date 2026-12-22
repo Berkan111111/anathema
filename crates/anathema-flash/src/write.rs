@@ -3,8 +3,9 @@
 //! all three agree is the drive reported as written.
 //!
 //! The image's first part, up to its first partition and so with its partition table, goes last: zeros until everything
-//! behind it was read back. Windows sees a new table while a drive is being written and changes the drive under the
-//! writer (it moves the second table to the drive's end and says so in the first header).
+//! behind it was read back, and with the copy of macOS until that is on the drive and read back too. Windows sees a new
+//! table while a drive is being written and changes the drive under the writer (it moves the second table to the drive's
+//! end and says so in the first header).
 
 use crate::disks::Disk;
 use crate::event::{Event, Failure, Sink};
@@ -436,6 +437,8 @@ pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Targe
 
     out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
     verify(image, w.as_mut(), sc, dest, &written, out)?;
+    write_first(w.as_mut(), dest.is_device(), &written.head, out)?;
+    out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
     w.finish();
     out.emit(Event::Log(format!("{len} bytes written to {} and read back identical", dest.name())));
     Ok(())
@@ -450,12 +453,13 @@ pub fn write_open_with_copy(image: &Path, sc: &Scan, copy: &mut macos::PackCopy,
 
     out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
     verify(image, w.as_mut(), sc, dest, &written, out)?;
-    out.emit(Event::Log(format!("{len} bytes written to {} and read back identical", dest.name())));
 
-    // the image's own table, as it went on the drive
-    let installer = &written.head[..written.head.len().min(gpt::FRONT)];
-    let added = copy.add_to(w.as_mut(), size, len, installer, out);
-    // also after a failure: the installer is on the drive. What `clear` holds is let go with `w`, after the table.
+    // the image's first part stays zeros through the copy: the table is written once, with the copy in it
+    let added = copy.add_to(w.as_mut(), dest.is_device(), size, len, &written.head, out);
+    if added.is_ok() {
+        out.emit(Event::Log(format!("{len} bytes written to {} and read back identical", dest.name())));
+    }
+    // also after a failure: the installer may be on the drive. What `clear` holds is let go with `w`, after the table.
     w.finish();
     added
 }
@@ -515,8 +519,7 @@ fn read_at(w: &mut dyn Target, device: bool, at: u64, len: usize, buf: &mut [u8]
     })
 }
 
-/// The image read from the drive again, through the same handle, and compared: everything behind the first part, and
-/// when all of it is right the first part is written and read back.
+/// The image read from the drive again, through the same handle, and compared: everything behind the first part.
 fn verify(image: &Path, w: &mut dyn Target, sc: &Scan, dest: &dyn Dest, written: &Written, out: &mut dyn Sink) -> Result<(), Failure> {
     let (len, device) = (sc.raw_len, dest.is_device());
     let head = written.head.as_slice();
@@ -553,17 +556,22 @@ fn verify(image: &Path, w: &mut dyn Target, sc: &Scan, dest: &dyn Dest, written:
         }
         return Err(differs());
     }
+    Ok(())
+}
 
+/// Writes the first part of the drive, which holds its partition table, and reads it back: the last thing written.
+pub(crate) fn write_first(w: &mut dyn Target, device: bool, head: &[u8], out: &mut dyn Sink) -> Result<(), Failure> {
     let padded = if device { head.len().next_multiple_of(SECTOR) } else { head.len() };
     let mut first = head.to_vec();
     first.resize(padded, 0);
-    let writing = |e| io_failure(&format!("writing to {}", dest.name()), e);
+    let writing = |e| io_failure("writing the partition table", e);
     w.seek(SeekFrom::Start(0)).map_err(writing)?;
     w.write_all(&first).map_err(writing)?;
     w.flush().map_err(|e| io_failure("finishing the write", e))?;
     w.sync().map_err(|e| io_failure("flushing the drive", e))?;
-    w.to_start().map_err(|e| io_failure(&format!("going back to the start of {}", dest.name()), e))?;
-    read_at(w, device, 0, head.len(), &mut buf).map_err(reading)?;
+    w.to_start().map_err(|e| io_failure("going back to the start of the drive", e))?;
+    let mut buf = vec![0u8; padded];
+    read_at(w, device, 0, head.len(), &mut buf).map_err(|e| io_failure("reading back the partition table", e))?;
     let now = &buf[..head.len()];
     if now != head {
         if !w.geometry().is_ok_and(|(size, _)| only_table_moved(head, now, size)) {
@@ -571,16 +579,15 @@ fn verify(image: &Path, w: &mut dyn Target, sc: &Scan, dest: &dyn Dest, written:
             report(out, 0, head, now, wrong);
             return Err(differs());
         }
-        out.emit(Event::Log("the system moved the second partition table to the end of the drive; every other byte is the image's".into()));
+        out.emit(Event::Log("the system moved the second partition table to the end of the drive; every other byte is as written".into()));
     }
-    out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
     Ok(())
 }
 
 /// Is `now` the first part of the image as `wrote` has it, but for what Windows does to a partition table on a drive
 /// larger than its image: the first header names the drive's last sector as the place of the second table, and what is
 /// usable up to it. Both headers must carry their right checksum.
-pub(crate) fn only_table_moved(wrote: &[u8], now: &[u8], size: u64) -> bool {
+fn only_table_moved(wrote: &[u8], now: &[u8], size: u64) -> bool {
     if wrote.len() < 1024 || now.len() != wrote.len() || size % 512 != 0 {
         return false;
     }
