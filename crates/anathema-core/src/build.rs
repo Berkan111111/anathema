@@ -485,11 +485,10 @@ pub fn run(a: &Args) -> Result<()> {
             ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
             t
         };
-        // before the files are compressed. A failure is not the end of the install: the volume is good without a list,
-        // only nothing on it counts as Apple's
-        if let Err(e) = trust_cache(&ctx, &inputs, &aot_dir, &t, &volume_opts(&account_stamp, deterministic, 0).vol_uuid) {
-            ev::warn(format!("no trust cache, no program will be marked as part of the system: {e:#}"));
-        }
+        // before the files are compressed. Without a list nothing on the volume is a platform program, so Apple's own
+        // daemons would lose the keys AnathemaAMFI keeps for platform code: no list, no install
+        trust_cache(&ctx, &inputs, &aot_dir, &t, &volume_opts(&account_stamp, deterministic, 0).vol_uuid)
+            .context("the trust cache (the list of the system's programs) could not be made")?;
         let spill = ctx.out.join("compress.spill");
         if compress {
             let t0 = std::time::Instant::now();

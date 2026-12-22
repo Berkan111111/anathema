@@ -329,9 +329,9 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
-    if let Err(e) = put_trust_cache(&ctx.out.join(crate::build::TRUST_CACHE), &accel.join("AnathemaAMFI.kext/Contents/MacOS/AnathemaAMFI")) {
-        ev::warn(format!("AnathemaAMFI goes in without a trust cache, no program will be marked as part of the system: {e:#}"));
-    }
+    // without its list AnathemaAMFI marks nothing as a platform program: a kernel collection without one is not made
+    put_trust_cache(&ctx.out.join(crate::build::TRUST_CACHE), &accel.join("AnathemaAMFI.kext/Contents/MacOS/AnathemaAMFI"))
+        .context("AnathemaAMFI would go in without the trust cache")?;
     let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
     for (k, _) in &have {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
@@ -402,10 +402,19 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The list of this install's programs goes into the copy of AnathemaAMFI that is linked. Without one (or with a bad
-/// one) the kext stays as it was built: no list, nothing marked.
+/// The list of this install's programs goes into the copy of AnathemaAMFI that is linked. Without one, or with a bad
+/// one, it fails: the caller does not link a collection whose AnathemaAMFI would mark nothing.
 fn put_trust_cache(list: &Path, kext: &Path) -> Result<()> {
+    use anathema_media::trustcache as tc;
     let list = fs::read(list).with_context(|| format!("reading {}", list.display()))?;
+    // a list that decodes but would mark nothing is as bad as none: AnathemaAMFI checks the same kinds
+    let marks = tc::decode(&list)
+        .context("the trust cache")?
+        .1
+        .iter()
+        .filter(|e| e.flags & tc::FLAG_NO_PLATFORM == 0 && e.flags & (tc::FLAG_M27AOT | tc::FLAG_APPLE | tc::FLAG_APPLE_PATCHED) != 0)
+        .count();
+    ensure!(marks > 0, "the trust cache lists no program that would be marked as part of the system");
     let mut exe = fs::read(kext).with_context(|| format!("reading {}", kext.display()))?;
     anathema_media::trustcache::embed(&mut exe, &list)?;
     fs::write(kext, exe)?;
@@ -459,6 +468,42 @@ mod tests {
         let mut bad = ok.to_vec();
         bad.push(format!("   {AKS_ENTITLEMENT_QUERY} ['com.apple.driver.AppleKeyStore']"));
         assert!(keystore_answered(&bad).is_err());
+    }
+
+    /// a kernel collection is not made with an AnathemaAMFI that would mark nothing: no list, a damaged one, or one
+    /// with no program it would mark is an error, not a warning
+    #[test]
+    fn amfi_needs_a_usable_trust_cache() {
+        use anathema_media::trustcache as tc;
+        let d = std::env::temp_dir().join(format!("anathema-kc-tc-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let (list, kext) = (d.join("trustcache.bin"), d.join("AnathemaAMFI"));
+        let mut image = b"code".to_vec();
+        image.extend_from_slice(b"AnathemaTCSlot1\0");
+        image.extend_from_slice(&4096u32.to_le_bytes());
+        image.extend_from_slice(&0u32.to_le_bytes());
+        image.extend(std::iter::repeat(0).take(4096));
+        let entry = |b: u8, flags| tc::Entry { cdhash: [b; 20], hash_type: tc::HASH_SHA256, flags };
+        let put = |entries: Option<&[tc::Entry]>| {
+            fs::write(&kext, &image).unwrap();
+            let _ = fs::remove_file(&list);
+            if let Some(e) = entries {
+                fs::write(&list, tc::encode(&[7; 16], e).unwrap()).unwrap();
+            }
+            put_trust_cache(&list, &kext)
+        };
+        assert!(put(None).is_err(), "no list");
+        assert!(put(Some(&[])).is_err(), "an empty list");
+        assert!(put(Some(&[entry(1, tc::FLAG_APPLE | tc::FLAG_NO_PLATFORM), entry(2, 0)])).is_err(), "nothing it would mark");
+        let mut bad = tc::encode(&[7; 16], &[entry(1, tc::FLAG_M27AOT)]).unwrap();
+        let last = bad.len() - 1;
+        bad[last] ^= 1;
+        fs::write(&kext, &image).unwrap();
+        fs::write(&list, &bad).unwrap();
+        assert!(put_trust_cache(&list, &kext).is_err(), "a damaged list");
+        assert!(put(Some(&[entry(1, tc::FLAG_M27AOT), entry(2, tc::FLAG_NO_PLATFORM)])).is_ok());
+        assert_ne!(fs::read(&kext).unwrap(), image, "the list went in");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard
