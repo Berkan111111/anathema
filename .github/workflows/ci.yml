@@ -170,6 +170,9 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: tools/m27/kext/AnathemaFB
         run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/fb-test" && "$RUNNER_TEMP/fb-test"
+      - name: The display pipe contract's two copies are the same (AnathemaFB is built from its folder alone)
+        if: runner.os == 'Linux'
+        run: cmp tools/m27/kext/AnathemaAccel/AnaScanout.h tools/m27/kext/AnathemaFB/AnaScanout.h
       - name: Test the accelerator's Metal and display pipe policy
         if: runner.os == 'Linux'
         working-directory: tools/m27/kext/AnathemaAccel
