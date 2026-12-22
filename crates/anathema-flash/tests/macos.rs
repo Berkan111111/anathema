@@ -502,7 +502,7 @@ struct Memory {
     fault: Option<(usize, Fault)>,
     /// and so does every one after it: the drive was pulled
     gone: bool,
-    /// the drive as it was after half of each write, and after all of it
+    /// the drive as it could be found when pulled during each write, and after it
     pulled: Option<Vec<Sparse>>,
 }
 
@@ -562,9 +562,16 @@ impl Write for Handle {
             }
             None => {
                 if m.pulled.is_some() {
-                    let mut half = m.data.clone();
-                    half.put(at, &b[..b.len() / 1024 * 512]);
-                    m.pulled.as_mut().unwrap().push(half);
+                    // only some of its sectors arrived: the first ones, or the last ones. Every such split of a small
+                    // write (the tables are), the middle of a large one
+                    let sectors = b.len() / 512;
+                    let splits: Vec<usize> = if sectors <= 48 { (1..sectors).collect() } else { vec![sectors / 2] };
+                    for n in splits.into_iter().map(|n| n * 512) {
+                        let (mut first, mut last) = (m.data.clone(), m.data.clone());
+                        first.put(at, &b[..n]);
+                        last.put(at + n as u64, &b[n..]);
+                        m.pulled.as_mut().unwrap().extend([first, last]);
+                    }
                 }
                 m.data.put(at, b);
                 if m.pulled.is_some() {
