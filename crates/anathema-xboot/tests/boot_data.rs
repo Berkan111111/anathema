@@ -777,3 +777,71 @@ fn validation_category_follows_the_trust_cache_platform_mark() {
     assert_eq!(platform_mark(args, &two), PlatformMark::OffNoList);
     assert!(PlatformMark::On.on() && !PlatformMark::OffNoList.on());
 }
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+mod amfi_trace {
+    use anathema_xboot::boot_data::{write_amfi_standin, write_amfi_trace, AMFI_TRACE_ENTS, AMFI_TRACE_ENTS_OFF, AMFI_TRACE_HDR_OFF, AMFI_TRACE_SIZE};
+    use anathema_xboot::macho::{rd32, rd64};
+    use std::ffi::c_void;
+
+    extern "C" {
+        fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
+    }
+
+    // eight arguments: six in registers, two on the stack, and rax as a varargs caller leaves it
+    extern "sysv64" fn eight(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> u64 {
+        a ^ b.rotate_left(8) ^ c.rotate_left(16) ^ d.rotate_left(24) ^ e.rotate_left(32) ^ f.rotate_left(40) ^ g.rotate_left(48) ^ h.rotate_left(56)
+    }
+
+    #[inline(never)]
+    fn call8(f: u64, x: u64) -> u64 {
+        let f: extern "sysv64" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(f) };
+        f(x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7)
+    }
+
+    /// The call log hands every call on unchanged (all argument registers and stack arguments, the stand-in's answer),
+    /// and counts each (slot, caller) before and after AnathemaAMFI marks itself started. Without the thunks' argument
+    /// saving the eight-argument answer differs; without `started` every call counts as "before".
+    #[test]
+    fn the_call_log_changes_no_answer_and_counts_before_and_after_the_kext() {
+        let (page, region) = unsafe {
+            let m = mmap(std::ptr::null_mut(), 0x1000 + AMFI_TRACE_SIZE, 7, 0x22, -1, 0); // rwx, private, anonymous
+            assert!(m as isize != -1);
+            let all = std::slice::from_raw_parts_mut(m as *mut u8, 0x1000 + AMFI_TRACE_SIZE);
+            all.split_at_mut(0x1000)
+        };
+        let va = page.as_ptr() as u64;
+        write_amfi_standin(page, va, None);
+        page[0x40..0x48].copy_from_slice(&(eight as *const () as u64).to_le_bytes());
+        let rva = region.as_ptr() as u64;
+        let table = write_amfi_trace(region, rva, va);
+        assert_eq!(table, rva);
+        let (s8, s39) = (rd64(region, 8 * 8), rd64(region, 0x1c8));
+        let slot = |i: usize| if i == 8 { s8 } else { assert_eq!(i, 0x39); s39 };
+
+        let x = 0x1122_3344_5566_7788u64;
+        assert_eq!(call8(slot(8), x), eight(x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7));
+        assert_eq!(call8(slot(8), 5), eight(5, 6, 7, 8, 9, 10, 11, 12));
+        let zero: extern "sysv64" fn(u64) -> u64 = unsafe { std::mem::transmute(slot(0x1c8 / 8)) };
+        assert_eq!(zero(7), 0);
+
+        // the kext's start: started = 1
+        let h = AMFI_TRACE_HDR_OFF;
+        region[h + 36] = 1;
+        assert_eq!(call8(slot(8), 9), eight(9, 10, 11, 12, 13, 14, 15, 16));
+
+        let ents: Vec<(u64, u32, u32, u64)> = (0..AMFI_TRACE_ENTS)
+            .map(|i| AMFI_TRACE_ENTS_OFF + i * 32)
+            .filter(|&o| rd64(region, o) != 0)
+            .map(|o| (rd64(region, o), rd32(region, o + 8), rd32(region, o + 12), rd64(region, o + 16)))
+            .collect();
+        let slots: Vec<(u64, u32, u32)> = ents.iter().map(|&(k, b, a, _)| ((k >> 48) & 0x7fff, b, a)).collect();
+        assert_eq!(ents.len(), 2, "{ents:x?}");
+        assert!(slots.contains(&(8, 2, 1)) && slots.contains(&(0x39, 1, 0)), "{slots:?}");
+        // every caller's return address is inside call8 or this test, the first sequence numbers 0 and 2
+        let mut seqs: Vec<u64> = ents.iter().map(|e| e.3).collect();
+        seqs.sort();
+        assert_eq!(seqs, [0, 2]);
+        assert_eq!(rd64(region, h + 40), 4);
+    }
+}

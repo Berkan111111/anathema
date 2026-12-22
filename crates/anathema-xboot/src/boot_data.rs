@@ -362,6 +362,45 @@ pub fn write_amfi_standin(buf: &mut [u8], va: u64, ext: Option<&AmfiSyms>) {
     }
 }
 
+/// The AMFI interface call log (`tools/amfi_trace.c`): header at 0, thunk entry at 0x80.
+const AMFI_TRACE_BLOB: &[u8] = include_bytes!("amfi_trace.bin");
+/// Size of the call log region `write_amfi_trace` fills: the table `amfi` points at (0), the log's code and header
+/// (0x800), one 16-byte thunk per slot (0x1000), the entries (0x2000).
+pub const AMFI_TRACE_SIZE: usize = 0x4000;
+pub const AMFI_TRACE_HDR_OFF: usize = 0x800;
+pub const AMFI_TRACE_ENTS_OFF: usize = 0x2000;
+pub const AMFI_TRACE_ENTS: usize = 256;
+pub const AMFI_TRACE_MAGIC: &[u8; 16] = b"ANXAMFITRACE1\0\0\0";
+
+/// Writes the AMFI interface call log into `buf` (`AMFI_TRACE_SIZE` bytes, kernel-executable and writable at `va`) and
+/// returns the address of its table: point the kernel's `amfi` global there instead of at `table_va` (the stand-in
+/// page). Every one of the 256 slots then records (slot, return address, before or after AnathemaAMFI started) and
+/// jumps on to what `table_va` holds for that slot, so every answer stays the stand-in's. Diagnostic only (boot arg
+/// anx_amfi_trace=1); it changes no answer.
+pub fn write_amfi_trace(buf: &mut [u8], va: u64, table_va: u64) -> u64 {
+    assert!(buf.len() >= AMFI_TRACE_SIZE && AMFI_TRACE_BLOB.len() <= 0x800);
+    buf[..AMFI_TRACE_SIZE].fill(0);
+    let h = AMFI_TRACE_HDR_OFF;
+    buf[h..h + AMFI_TRACE_BLOB.len()].copy_from_slice(AMFI_TRACE_BLOB);
+    assert_eq!(&buf[h..h + 16], AMFI_TRACE_MAGIC);
+    buf[h + 16..h + 24].copy_from_slice(&table_va.to_le_bytes());
+    buf[h + 24..h + 32].copy_from_slice(&(va + AMFI_TRACE_ENTS_OFF as u64).to_le_bytes());
+    buf[h + 32..h + 36].copy_from_slice(&(AMFI_TRACE_ENTS as u32).to_le_bytes());
+    let entry = va + h as u64 + 0x80;
+    for i in 0..256usize {
+        let t = 0x1000 + i * 16;
+        let rel = (entry as i64 - (va + t as u64 + 15) as i64) as i32;
+        // sub rsp, 8; push rax; mov eax, slot; jmp entry
+        buf[t..t + 6].copy_from_slice(&[0x48, 0x83, 0xec, 0x08, 0x50, 0xb8]);
+        buf[t + 6..t + 10].copy_from_slice(&(i as u32).to_le_bytes());
+        buf[t + 10] = 0xe9;
+        buf[t + 11..t + 15].copy_from_slice(&rel.to_le_bytes());
+        buf[t + 15] = 0xcc;
+        buf[i * 8..i * 8 + 8].copy_from_slice(&(va + t as u64).to_le_bytes());
+    }
+    va
+}
+
 /// Builds a copy of the UEFI system table with `RuntimeServices` replaced by `rt_va` and updated CRC-32.
 pub fn build_fake_system_table(
     src_st: &[u8],

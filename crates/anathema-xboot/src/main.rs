@@ -25,7 +25,7 @@ mod uefi_app {
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
         write_amfi_validation_category, platform_mark, CSBLOB_GET_PLATFORM_BINARY, write_amfi_team_id_rule, TEAMID_SYMS,
-        AMFI_TEAMID_RT_OFF, AMFI_TEAMID_ROOM,
+        AMFI_TEAMID_RT_OFF, AMFI_TEAMID_ROOM, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS,
         DEFAULT_ARGS,
     };
@@ -1088,7 +1088,7 @@ mod uefi_app {
     static mut FB_STRIDE: u64 = 0;
     static mut SBX_VA: u64 = 0;
 
-    unsafe fn install_kc(blob: &[u8], valcat_platform_only: bool) {
+    unsafe fn install_kc(blob: &[u8], valcat_platform_only: bool, amfi_trace: bool) {
         let base_va = rd64(blob, 8);
         let total = rd64(blob, 16);
         let blen = rd64(blob, 56) as usize;
@@ -1129,7 +1129,25 @@ mod uefi_app {
                 &TEAMID_SYMS,
             );
         }
-        core::ptr::copy_nonoverlapping(amfi_va.to_le_bytes().as_ptr(), AMFI_GLOBAL_PA as *mut u8, 8);
+        let mut amfi_table = amfi_va;
+        // anx_amfi_trace=1: the call log goes in the plist reserve's unused tail, just below the sandbox tables, when the
+        // plist leaves room for it; `amfi` then points at the log's table, which hands every call on to the stand-in
+        let trace_va = SBX_VA - AMFI_TRACE_SIZE as u64;
+        if amfi_trace && base_va + rd64(blob, 24) + rd64(blob, 32) <= trace_va {
+            amfi_table = write_amfi_trace(
+                core::slice::from_raw_parts_mut((trace_va - KBASE) as *mut u8, AMFI_TRACE_SIZE),
+                trace_va,
+                amfi_va,
+            );
+            com1("anathema-xboot: amfi trace: table at pa ");
+            com1_hex(trace_va - KBASE);
+            com1(", entries at pa ");
+            com1_hex(trace_va - KBASE + AMFI_TRACE_ENTS_OFF as u64);
+            com1("\n");
+        } else if amfi_trace {
+            com1("anathema-xboot: amfi trace: no room after the plist, not installed\n");
+        }
+        core::ptr::copy_nonoverlapping(amfi_table.to_le_bytes().as_ptr(), AMFI_GLOBAL_PA as *mut u8, 8);
         com1("anathema-xboot: kext block installed\n");
     }
 
@@ -2113,6 +2131,8 @@ mod uefi_app {
         // mark is on; without the mark nothing is platform, so every signature keeps PLATFORM as before. TIGHTENS.
         let tc_mark = platform_mark(&args, &kext_blob);
         let valcat_platform_only = tc_mark.on();
+        // diagnostic: log every call the kernel makes through the AMFI interface (tools/amfi_trace.c); no answer changes
+        let amfi_trace = args.split_whitespace().any(|a| a == "anx_amfi_trace=1");
         let valcat_why = if valcat_platform_only {
             "PLATFORM for platform code only, NONE for every other signature"
         } else {
@@ -2979,7 +2999,7 @@ mod uefi_app {
             paint_band(28, 0x0000_ff00); // green: kernel segments copied
             probe(2);
             if have_kext {
-                install_kc(&kext_blob, valcat_platform_only);
+                install_kc(&kext_blob, valcat_platform_only, amfi_trace);
             }
             paint_band(40, 0x00ff_ff00); // yellow: kext block installed
             if (want_amd_patch && is_amd) || want_intel_spoof {
