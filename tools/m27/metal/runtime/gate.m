@@ -48,10 +48,6 @@ static const char *const kNever[] = {"loginwindow", "SecurityAgent", "Dock", "Sy
 	"UserNotificationCenter", "CoreServicesUIAgent", "Spotlight", "TextInputMenuAgent", "screencaptureui",
 	"AXVisualSupportAgent", "talagentd", "chronod", "WindowManager", NULL};
 
-// Never in the default mode, besides the plist's Never: processes known to break with a device of ours.
-//   modelmanagerd: see the PR that added it (SIGSEGV at 0 in ModelManagerServices' Swift code with Metal on).
-static const char *const kNeverByDefault[] = {NULL};
-
 // the value of the boot-arg anametal: -1 when absent (the default mode)
 static int bootMode(void)
 {
@@ -195,6 +191,27 @@ static BOOL vulkanHardware(const char **why)
 	return hw;
 }
 
+// On a CPU device (or none the layer can use: no Vulkan package, no Vulkan 1.3 device) the kernel's default (Metal and display pipes on wherever the GPU has a 3D side) is wrong, and only
+// this side can tell: a WindowServer turned away while the pipes are there never draws. WindowServer (or root) asks
+// AnathemaVirtGPU to turn both off for the rest of the boot (ANVGPU_METAL_CPU); WindowServer's next start then
+// composites in software, and other processes no longer load this bundle at all.
+static void turnOffOnCPU(const char *found)
+{
+	if (getuid() != 0 && getuid() != 88)
+		return;
+	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaVirtGPU"));
+	if (!s)
+		return;
+	io_connect_t c = 0;
+	kern_return_t kr = IOServiceOpen(s, mach_task_self(), 0, &c);
+	IOObjectRelease(s);
+	if (kr == KERN_SUCCESS) {
+		kr = IOConnectCallScalarMethod(c, 22 /* ANVGPU_METAL_CPU */, NULL, 0, NULL, NULL);
+		IOServiceClose(c);
+	}
+	os_log(gateLog(), "%{public}s: Metal and display pipes turned off for this boot (%{public}s: 0x%x)", found, getprogname(), kr);
+}
+
 static BOOL optedIn(const char **why)
 {
 	const char *me = getprogname();
@@ -216,16 +233,12 @@ static BOOL optedIn(const char **why)
 			return NO;
 		}
 		if (mode == -1) {
-			for (int i = 0; kNeverByDefault[i]; i++)
-				if (!strcmp(me, kNeverByDefault[i])) {
-					*why = "default mode, known to break with a device of ours (gate.m kNeverByDefault)";
-					return NO;
-				}
 			static char line[260];
 			const char *vk = "";
 			BOOL hw = vulkanHardware(&vk);
 			snprintf(line, sizeof line, "default mode, %s%s", vk, hw ? "" : ": turned away (anametal=1 or 2 to use it anyway)");
 			*why = line;
+			if (!hw) turnOffOnCPU(vk);
 			return hw;
 		}
 		if (!ws) *why = "anametal=2 (no UI gate)"; // WindowServer: gpuDisplayPath's reason
