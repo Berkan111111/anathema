@@ -1496,6 +1496,7 @@ void aot_icall_sret(cpu_t *c, u64 target) {
         fn(c, entry);
         return;
     }
+    if (aot_typed_stub_call(c, target)) return; /* takes x8 from the signature; the word mapping made x0 the buffer */
     if (aot_regarg_call(c, target)) return;
     if (aot_call_imp(c, target)) return;
     int sw;
