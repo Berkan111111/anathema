@@ -614,6 +614,8 @@ impl<'a> Updater<'a> {
                 self.log(&format!("update {v} {}, the loader undid it", if damaged { "has a damaged kext collection" } else { "did not start" }));
                 let old = read_install(&self.paths).ok().and_then(|i| i["system"].as_str().map(String::from)).unwrap_or_default();
                 let msg = match damaged {
+                    // the installer's spare copy (anathema-core kc.rs), not an earlier version
+                    true if v == old => "A startup file was damaged, so Anathema put its spare copy back.".to_string(),
                     true => format!("The startup files of {v} were damaged, so Anathema went back to {old}."),
                     false => format!("Update {v} did not start, so Anathema went back to {old}."),
                 };
