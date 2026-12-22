@@ -40,6 +40,10 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-21
+
+- Key bag (branch agent/keybag, on agent/trust-cache): the kext collection now links Apple's x86_64 AppleKeyStore (the software key bag of a Mac without a Secure Enclave, with AppleCredentialManager and AppleSEPManager as its dependencies), and AnathemaAMFI answers its entitlement question (`AMFIEntitlementGetBool`), which used to go to the stub and refuse everyone. The answer is what the calling program declares, and the `com.apple.keystore.*` / `com.apple.applekeystore.*` keys count only for platform (trust cache) programs: this tightens a check, nothing is relaxed. Booted in QEMU on clean 11's install, against the same install without it: the user's key bag unlocks at login (loginwindow "KeybagUnlockSuccess", coreauthd "Unlocked", first unlock posted; none before), widgets see "Keybag unlocked" (before: "Keybag locked"), 0xe00002bc 749/1202 per boot to 0, ACMContextCreate failures 19 to 0, kernel 0xe00002c1 24 (AppleKeyStore without the answer) to 0. A login keychain item written in boot 1 read back after 3 reboots (it already did without the change). Still open: applekeystored does not find the user's key bag on disk at the next boot and makes a new one each login (3 "bag not loaded" lines per boot); opendirectoryd's key bag password check fails (-5), login uses the shadow hash. Not run on hardware.
+
 ### 2026-12-20
 
 - m27aot: a signal handler of translated code overwrote x0-x18, the flags and v0-v31 of the code it had interrupted, in any translated program with a handler. Seen in sshd-session, which took 20, the number of SIGCHLD, for an address. The runtime now puts all of them back when a handler returns. `tests/signal_regs_test.c` in QEMU/KVM (26C62, 4 vCPUs): 10,513 and 10,297 wrong results in 20,000 signals each before, 0 after, with both code generators; leaving a handler with `siglongjmp` works too. Every translated program has to be rebuilt to get it. Not tested: Go programs, real hardware.

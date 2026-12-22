@@ -130,6 +130,11 @@ static const char gated[] =
 	/* security */
 	/* reserved storage, raw devices, containers, kext and nvram management (storage.*, container-manager, ...) */
 	"com.apple.private.security.\0"
+	/* key bag */
+	/* AppleKeyStore's user client gates (lock/unlock, keybag create/load, its configuration): unlock or replace the
+	 * keys that protect every user's data */
+	"com.apple.keystore.\0"
+	"com.apple.applekeystore.\0"
 	"";
 
 /* a gated key asked about a process that is not platform code: not held, whatever its signature says */
