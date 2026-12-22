@@ -8,11 +8,10 @@
  * 0 means held. All three answer from one source, the XML entitlements in the signature of the program's file: what
  * the program does not declare it does not hold. Nothing here or elsewhere verifies that signature.
  *
- * One exception: the com.apple.private.responsibility.* keys count only for a platform process. They let the holder
- * choose which process the system blames for another's actions (Quarantine calls 181-185: who TCC asks, whose
- * quarantine a download gets), so a program that signs itself ad hoc with one must not get it. With the trust cache
- * marking (AnathemaAMFI, on unless anx_tc_platform=0) "platform" means the program's cdhash is in our build's list; without
- * it no process is platform and nobody holds them.
+ * Exceptions: the key families in `gated` below count only for a platform process. Each lets the holder reach past a
+ * check meant for the system itself, so a program that signs itself ad hoc with one must not get it. With the trust
+ * cache marking (AnathemaAMFI, on unless anx_tc_platform=0) "platform" means the program's cdhash is in our build's
+ * list; without it no process is platform and nobody holds them.
  *
  * Built by tools/mkamfi.sh into one position-independent blob: a header with the three entry offsets and the offset
  * of `syms`, which the loader fills with this kernel's addresses (AMFI_SYMS).
@@ -110,11 +109,47 @@ static int same_string(const u8 *p, const u8 *e, const char *value)
 	return at(p, e, "</string>");
 }
 
-/* a responsibility key asked about a process that is not platform code: not held, whatever its signature says */
+/* the families, as key prefixes, each ended by a NUL; an empty one ends the list. One block per family, so a family is
+ * added or removed on its own lines. */
+static const char gated[] =
+	/* responsibility (62a9996a): choose which process the system blames for another's actions (Quarantine calls
+	 * 181-185: who TCC asks, whose quarantine a download gets) */
+	"com.apple.private.responsibility.\0"
+	/* task ports */
+	/* another process's task port: read and write its memory, run code in it (task_for_pid). get-task-allow is not
+	 * here: it is the target's own "I may be debugged", Apple gives it to ad-hoc builds, and without these keys it
+	 * reaches no further than the uid and developer-mode checks */
+	"task_for_pid-allow\0"
+	"com.apple.system-task-ports\0"
+	/* amfi */
+	/* AMFI's own: which code it trusts and whose task ports it hands out (can-load-cdhash, can-execute-cdhash, ...) */
+	"com.apple.private.amfi.\0"
+	/* rootless */
+	/* SIP: write protected locations and storage, pass the protection on to children (install.heritable, storage.*) */
+	"com.apple.rootless.\0"
+	/* security */
+	/* reserved storage, raw devices, containers, kext and nvram management (storage.*, container-manager, ...) */
+	"com.apple.private.security.\0"
+	/* key bag */
+	/* AppleKeyStore's user client gates (lock/unlock, keybag create/load, its configuration): unlock or replace the
+	 * keys that protect every user's data */
+	"com.apple.keystore.\0"
+	"com.apple.applekeystore.\0"
+	"";
+
+/* a gated key asked about a process that is not platform code: not held, whatever its signature says */
 static int withheld(const u8 *proc, const char *key)
 {
-	return at((const u8 *)key, (const u8 *)key + 33, "com.apple.private.responsibility.") &&
-	       (!proc || !K(csproc_get_platform_binary)(proc));
+	for (const char *g = gated; *g;) {
+		const char *k = key;
+		while (*g && *g == *k)
+			g++, k++;
+		if (!*g)
+			return !proc || !K(csproc_get_platform_binary)(proc);
+		while (*g++)
+			;
+	}
+	return 0;
 }
 
 static int query_bool(const u8 *proc, const char *key)

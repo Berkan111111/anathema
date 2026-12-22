@@ -333,6 +333,9 @@ mod entitlements {
 	<key>number</key><integer>1</integer>
 	<key>com.apple.private.responsibility.set-to-other</key><true/>
 	<key>com.apple.private.responsibility.set-to-self</key><string>one</string>
+	<key>com.apple.keystore.lockunlock</key><true/>
+	<key>com.apple.applekeystore.selector.keybag_load</key><true/>
+	<key>com.apple.keystoreish</key><true/>
 	<key>last</key><true/>
 </dict></plist>"#;
 
@@ -418,6 +421,50 @@ mod entitlements {
         RETAINED.fetch_sub(1, SeqCst);
         assert_eq!(held(&*plat, c("com.apple.private.responsibility.set-arbitrary").as_ptr()), 1);
         assert_eq!(held(std::ptr::null(), c(other).as_ptr()), 1);
+        // the key bag keys (AppleKeyStore's gates) likewise: an ad hoc program that declares them is not let in
+        for k in ["com.apple.keystore.lockunlock", "com.apple.applekeystore.selector.keybag_load"] {
+            assert_eq!((held(&*p, c(k).as_ptr()), held(&*plat, c(k).as_ptr())), (1, 0), "{k}");
+            assert_eq!(object(&*p, c(k).as_ptr(), &mut out), 1, "{k}");
+        }
+        assert_eq!(held(&*p, c("com.apple.keystoreish").as_ptr()), 0, "only the key bag families");
+
+        // the other gated families (`gated` in amfi_entitlement.c), one block each: (key, gated). A gated key the
+        // ad-hoc program declares is not held, the same key from platform code is; a neighbour that is not in the
+        // family stays as declared.
+        let families: &[(&str, bool)] = &[
+            // task ports
+            ("task_for_pid-allow", true),
+            ("com.apple.system-task-ports", true),
+            ("com.apple.system-task-ports.name.safe", true),
+            ("com.apple.system-task-ports.control", true),
+            ("com.apple.security.get-task-allow", false),
+            ("task_for_pid", false),
+            // amfi
+            ("com.apple.private.amfi.can-load-cdhash", true),
+            ("com.apple.private.amfi.can-execute-cdhash", true),
+            ("com.apple.private.amfi.can-allow-task-for-pid", true),
+            ("com.apple.private.amfiX", false),
+            // rootless
+            ("com.apple.rootless.install", true),
+            ("com.apple.rootless.install.heritable", true),
+            ("com.apple.rootless.storage.TCC", true),
+            ("com.apple.rootlessX", false),
+            // security
+            ("com.apple.private.security.container-manager", true),
+            ("com.apple.private.security.storage.AppDataContainers", true),
+            ("com.apple.private.security.disk-device-access", true),
+            ("com.apple.security.app-sandbox", false),
+        ];
+        let decl: String = families.iter().map(|(k, _)| format!("<key>{k}</key><true/>")).collect();
+        let fxml = XML.replace("\t<key>last</key>", &format!("\t{decl}\n\t<key>last</key>"));
+        let (fp, _kf) = process(Some(&fxml));
+        let (mut fplat, _kfp) = process(Some(&fxml));
+        fplat.0[0x10] = 1;
+        for &(k, gated) in families {
+            assert_eq!(held(&*fp, c(k).as_ptr()), gated as i32, "{k}");
+            assert_eq!(held(&*fplat, c(k).as_ptr()), 0, "{k}");
+        }
+        assert!(held(&*fp, c("yes").as_ptr()) == 0 && held(&*fp, c("last").as_ptr()) == 0);
 
         // no entitlements in the signature; no signature; no file (the kernel)
         let (plain, _keep2) = process(None);
