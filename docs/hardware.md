@@ -53,7 +53,8 @@ On Linux, [portable step 70](../tools/m27/r273/pipeline/70-stick-portable.sh) ne
 | Intel 82540EM, 82574L, I217 through I219, I210 and I350 | [AnathemaEM](../tools/m27/kext/AnathemaEM/) by default. `M27_NET_GBE=1` selects the older [AnathemaGbE](../tools/m27/drivers/handoff/ethernet.md) for its smaller set of chips. |
 | Broadcom BCM57765 family and Aquantia AQC107/AQC113 | AnathemaBGE and AnathemaAQ by default |
 | Intel I225/I226 or 82599/X540/X550 | `M27_NET_IGC=1` or `M27_NET_IX=1`, respectively |
-| Realtek RTL8111/8168 or RTL8125/8126 | `M27_NET_RE=1` or `M27_NET_RGE=1`, respectively |
+| Realtek RTL8111/8168 | `M27_NET_RE=1` |
+| Realtek RTL8125A/B/BP/D or RTL8126 | none, in by default (AnathemaRGE; tested on QEMU only, please [test it](ethernet-test.md)) |
 | Atheros AR816x/817x or Marvell Yukon-2 | `M27_NET_ALC=1` or `M27_NET_MSK=1`, respectively |
 | USB ASIX AX88179 or Realtek RTL8153/8156 | `M27_NET_AXEN=1` or `M27_NET_URE=1`, respectively |
 
