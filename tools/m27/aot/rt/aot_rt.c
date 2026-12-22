@@ -1463,6 +1463,7 @@ void aot_icall(cpu_t *c, u64 target) {
         fn(c, entry);
         return;
     }
+    if (aot_typed_stub_call(c, target)) return; /* another translated image's typed entry */
     if (msgsend_call(c, target)) return;
     if (aot_regarg_call(c, target)) return;
     int sw;

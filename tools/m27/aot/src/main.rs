@@ -367,6 +367,17 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
         println!("entries {} maybe-async {maybe} more-than-8 {big}", p.entry_of.len());
         return Ok(());
     }
+    if what == "--dump-blocks" {
+        // block invoke functions and their signatures (objc::block_types); * marks those entered by signature
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let b = objc::block_types(&m, &|a| p.entry_of.contains_key(&a), &mut p.insns.iter().map(|(a, (_, i))| (*a, i)));
+        for (inv, enc) in &b {
+            println!("{inv:#x}{} {enc}", if objc::block_needs_typed(enc) { " *" } else { "" });
+        }
+        println!("blocks {}", b.len());
+        return Ok(());
+    }
     if what == "--dump-resolved" {
         let m = macho::Macho::parse(data)?;
         // every indirect call/jump the CFG pass resolved: an import name, or the targets of a jump table
@@ -556,7 +567,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-blocks" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }
@@ -705,7 +716,16 @@ fn real_main() -> Result<(), String> {
         );
     }
     // typed entries: ObjC methods whose signature the register mapping can't carry
-    let mtypes = objc::method_types(&m);
+    let mut mtypes = objc::method_types(&m);
+    let nmeth = mtypes.len();
+    // block invoke functions with a signature whose struct arguments the register mapping can't carry
+    let blocks = objc::block_types(&m, &|a| p.entry_of.contains_key(&a), &mut p.insns.iter().map(|(a, (_, i))| (*a, i)));
+    let nblk = blocks.values().filter(|e| objc::block_needs_typed(e)).count();
+    for (inv, enc) in blocks {
+        if objc::block_needs_typed(&enc) {
+            mtypes.entry(inv).or_insert(enc);
+        }
+    }
     let typed = |s: &u64| mtypes.get(s).is_some_and(|enc| objc::needs_typed(enc));
 
     // Lift.
@@ -883,7 +903,7 @@ fn real_main() -> Result<(), String> {
         );
         ntyped += 1;
     }
-    eprintln!("m27aot: {} objc methods, {ntyped} entered by signature", mtypes.len());
+    eprintln!("m27aot: {nmeth} objc methods and {nblk} blocks with struct arguments, {ntyped} entered by signature");
     // the entries without room for the runtime's SIGILL handler: image offset, stub
     let _ = writeln!(ents_s, "\t.globl _aot_stubs_hi\n_aot_stubs_hi:\n\t.section __TEXT,__const\n\t.p2align 2\n\t.globl _aot_noroom\n_aot_noroom:");
     for s in &plan.noroom {
