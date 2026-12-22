@@ -53,7 +53,7 @@ for s in vk object device buffer pipeline queue sync reflection formats texture 
 	objs+=("$OUT/obj/$s.o")
 	[ "$(jobs -r | wc -l)" -ge "${JOBS:-8}" ] && wait -n
 done
-clang $T -O2 -fobjc-arc -Wall -c "$here/runtime/gate.m" -o "$OUT/obj/gate.o"
+clang $T -O2 -fobjc-arc -Wall -I$VULKAN_HEADERS -c "$here/runtime/gate.m" -o "$OUT/obj/gate.o"
 wait
 [ -n "${ONLY:-}" ] && { echo "compiled"; exit 0; }
 LD="ld64.lld -arch x86_64 -platform_version macos 15.0 27.2 -syslibroot $SDK -adhoc_codesign -dead_strip"
