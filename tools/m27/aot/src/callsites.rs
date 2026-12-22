@@ -208,8 +208,8 @@ pub fn wide_calls(p: &Program, min: u32, swift: &dyn Fn(usize) -> bool) -> HashM
 /// callee's signature decides (bridge.rs CSIGS), so these are candidates for one, found at the call (`--dump-boundary-calls`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Boundary {
-    /// x`reg` holds the address of `size` (over 16) bytes the caller stored into its frame right before the call, from
-    /// registers that are not zero: how Apple arm64 passes an aggregate over 16 bytes by value (a copy, its address in a
+    /// x`reg` holds the address of `size` (over 16) bytes the caller copied into its frame right before the call (stored
+    /// from registers it loaded there): how Apple arm64 passes an aggregate over 16 bytes by value (a copy, its address in a
     /// register), where x86_64 wants the copy itself on the stack (MEMORY class: secinitd's audit_token_t for
     /// sandbox_proc_getprofilename). A pointer to a struct the caller filled in looks the same.
     Block { reg: u8, size: i64 },
@@ -231,31 +231,55 @@ pub fn boundary_calls(p: &Program, untyped: &dyn Fn(usize) -> bool) -> Vec<(u64,
 
 /// boundary_calls at one call: the instructions since the last call, branch or change of sp before it.
 pub fn boundary_at(p: &Program, call: u64) -> Vec<Boundary> {
-    // stores by base (sp or x29): (offset, bytes, from a zero register); the address each of x0..x7 holds, if it is one
-    // into the frame (base, offset), None once something else is known to have set it
+    // stores by base (sp or x29): (offset, bytes, copied: what it stores was loaded in the window, as a by-value copy of
+    // a struct that lives elsewhere is made; a stack block literal, an os_log buffer or a zeroed struct is built from
+    // addresses and constants); the stores whose register's load is still to be found (index, register, vector); the
+    // address each of x0..x7 holds if it is one into the frame (base, offset), None once something else set it
     let mut st: Vec<(u8, i64, i64, bool)> = vec![];
+    let mut pending: Vec<(usize, u8, bool)> = vec![];
     let mut regs: [Option<Option<(u8, i64)>>; 8] = [None; 8];
     let mut a = call;
     for _ in 0..400 {
         a -= 4;
         let Some((_, ins)) = p.insns.get(&a) else { break };
         let fb = |rn: u8| rn == SP || rn == 29;
-        match *ins {
-            Insn::St { size, rt, rn, addr: Addr::Imm { off, mode: Mode::Offset } } if fb(rn) => st.push((rn, off, 1 << size, rt == ZR)),
-            Insn::VSt { size, rn, addr: Addr::Imm { off, mode: Mode::Offset }, .. } if fb(rn) => st.push((rn, off, 1 << size, false)),
-            Insn::Stp { sz, rt, rt2, rn, off, mode: Mode::Offset } if fb(rn) => {
-                st.push((rn, off, 1 << sz, rt == ZR));
-                st.push((rn, off + (1 << sz), 1 << sz, rt2 == ZR));
+        let mut w = vec![];
+        writes(ins, &mut w);
+        let mut vu = vec![];
+        ins.vreg_uses(&mut |r| vu.push(r));
+        pending.retain(|&(k, r, v)| {
+            let hit = if v { vu.contains(&r) } else { w.contains(&r) };
+            if hit {
+                st[k].3 = match *ins {
+                    Insn::Ld { rt, .. } | Insn::VLd { rt, .. } => rt == r,
+                    Insn::Ldp { rt, rt2, .. } | Insn::VLdp { rt, rt2, .. } => rt == r || rt2 == r,
+                    _ => false,
+                };
             }
-            Insn::VStp { sz, rn, off, mode: Mode::Offset, .. } if fb(rn) => {
-                st.push((rn, off, 1 << sz, false));
-                st.push((rn, off + (1 << sz), 1 << sz, false));
+            !hit
+        });
+        let mut put = |rn: u8, off: i64, size: i64, rt: u8, v: bool| {
+            if !v && rt == ZR {
+                st.push((rn, off, size, false));
+            } else {
+                pending.push((st.len(), rt, v));
+                st.push((rn, off, size, false));
+            }
+        };
+        match *ins {
+            Insn::St { size, rt, rn, addr: Addr::Imm { off, mode: Mode::Offset } } if fb(rn) => put(rn, off, 1 << size, rt, false),
+            Insn::VSt { size, rt, rn, addr: Addr::Imm { off, mode: Mode::Offset } } if fb(rn) => put(rn, off, 1 << size, rt, true),
+            Insn::Stp { sz, rt, rt2, rn, off, mode: Mode::Offset } if fb(rn) => {
+                put(rn, off, 1 << sz, rt, false);
+                put(rn, off + (1 << sz), 1 << sz, rt2, false);
+            }
+            Insn::VStp { sz, rt, rt2, rn, off, mode: Mode::Offset } if fb(rn) => {
+                put(rn, off, 1 << sz, rt, true);
+                put(rn, off + (1 << sz), 1 << sz, rt2, true);
             }
             Insn::Bl { .. } | Insn::Blr { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret => break,
             _ => {}
         }
-        let mut w = vec![];
-        writes(ins, &mut w);
         for &r in &w {
             if (r as usize) < 8 && regs[r as usize].is_none() {
                 regs[r as usize] = Some(match *ins {
@@ -275,15 +299,15 @@ pub fn boundary_at(p: &Program, call: u64) -> Vec<Boundary> {
         // the stores that cover [at, at + n) without a gap, none of them only zeros
         let mut s: Vec<_> = st.iter().filter(|s| s.0 == base && s.1 >= at).collect();
         s.sort_by_key(|s| s.1);
-        let (mut end, mut zero) = (at, true);
+        let (mut end, mut copied) = (at, true);
         for x in s {
             if x.1 > end {
                 break;
             }
             end = end.max(x.1 + x.2);
-            zero &= x.3;
+            copied &= x.3;
         }
-        if end - at > 16 && !zero {
+        if end - at > 16 && copied {
             out.push(Boundary::Block { reg: k as u8, size: end - at });
             blocks.push((base, at, end));
         }
@@ -306,8 +330,10 @@ pub fn boundary_at(p: &Program, call: u64) -> Vec<Boundary> {
         k
     });
     // a register that points into it makes it a local buffer (os_log's), not arguments
+    // and a call with stack arguments has all eight argument registers set before it: narrow locals at [sp] are no
+    // arguments of a call that takes fewer (bzero, geteuid)
     let pointed = regs.iter().any(|r| matches!(r, Some(Some((SP, o))) if *o >= 0 && *o < end));
-    if !pointed && run.first().is_some_and(|s| s.0 == 0) && run.iter().any(|s| s.0 % 8 != 0 || (s.1 < 8 && run.iter().any(|o| o != s && o.0 / 8 == s.0 / 8))) {
+    if !pointed && regs.iter().all(|r| r.is_some()) && run.first().is_some_and(|s| s.0 == 0) && run.iter().any(|s| s.0 % 8 != 0 || (s.1 < 8 && run.iter().any(|o| o != s && o.0 / 8 == s.0 / 8))) {
         out.push(Boundary::Packed);
     }
     out
@@ -754,9 +780,14 @@ mod tests {
         // zeroed (a struct the callee fills in), 16 bytes (registers on both sides), x2 set to something else after
         assert_eq!(boundaries(&[0xa901_7fff, 0xa902_7fff, ADD_X2_SP16]), []);
         assert_eq!(boundaries(&[0x3d80_07e0, ADD_X2_SP16]), []);
+        // built from constants (mov x8, #1; stp x8, x8 twice; a block literal or an initialised struct) is no copy
+        assert_eq!(boundaries(&[0xd280_0028, 0xa901_23e8, 0xa902_23e8, ADD_X2_SP16]), []);
         assert_eq!(boundaries(&[LDP_Q0_Q1_X19, STP_Q0_Q1_SP16, ADD_X2_SP16, 0xaa14_03e2]), []);
         // str w8, [sp]; strb w9, [sp, #4]: two arguments in one arm64 stack word; whole words are not
-        assert_eq!(boundaries(&[0xb900_03e8, 0x3900_13e9]), [Boundary::Packed]);
+        let x0_7: Vec<u32> = (0..8).map(|r| 0xd280_0000 | r).collect(); // mov x0..x7, #0
+        assert_eq!(boundaries(&[&x0_7[..], &[0xb900_03e8, 0x3900_13e9]].concat()), [Boundary::Packed]);
+        // the same stores before a call that sets fewer registers: locals
+        assert_eq!(boundaries(&[0xb900_03e8, 0x3900_13e9]), []);
         assert_eq!(boundaries(&[0xf900_03e8, 0xf900_07e9]), []);
         // a buffer at sp whose address is passed (os_log_impl's): not arguments
         assert_eq!(boundaries(&[0xb900_03e8, 0x3900_13e9, 0x9100_03e4]), []);
