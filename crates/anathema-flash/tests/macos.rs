@@ -362,7 +362,7 @@ fn a_cut_download_resumes_with_what_is_missing() {
         assert_eq!(e.code, "macos-fetch", "cut at {cut}");
         let p = macos::pack_path(dir.path(), &f.manifest);
         assert!(!finished(&f, &p), "cut at {cut}");
-        assert_eq!(fs::read(&p).map(|d| d.iter().take(anathema_mediapack::HEAD).all(|b| *b == 0)).unwrap(), true, "an unfinished pack has a head");
+        assert!(fs::read(&p).unwrap().iter().take(anathema_mediapack::HEAD).all(|b| *b == 0), "an unfinished pack has a head");
         // what is there and right
         let data = fs::read(&p).unwrap();
         let have: u64 = f.manifest.blocks.iter().filter(|b| data.get(b.at as usize..(b.at + b.len as u64) as usize).is_some_and(|d| b.is_right(d))).map(|b| b.len as u64).sum();
@@ -513,7 +513,7 @@ struct Handle(Shared, u64);
 impl Handle {
     /// What a raw device asks: whole units, the last one cut at the end of the drive.
     fn aligned(&self, m: &Memory, len: usize) {
-        assert!(self.1 % 4096 == 0 && (len % 4096 == 0 || self.1 + len as u64 == m.data.size), "not whole units: {len} bytes at {}", self.1);
+        assert!(self.1.is_multiple_of(4096) && (len.is_multiple_of(4096) || self.1 + len as u64 == m.data.size), "not whole units: {len} bytes at {}", self.1);
     }
     fn fault(&self, m: &mut Memory) -> io::Result<Option<Fault>> {
         let n = m.ops;
