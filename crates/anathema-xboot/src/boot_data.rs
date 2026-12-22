@@ -129,6 +129,28 @@ pub fn kc_takes_over_amfi(kc: &[u8]) -> bool {
     kc.windows(AMFI_TAKE_OVER_TEXT.len()).any(|w| w == AMFI_TAKE_OVER_TEXT)
 }
 
+/// What this loader says about the kext collection's AMFI side: `Ok` = the log line, `Err` = why it will not start the
+/// kernel with this collection.
+///
+/// A collection without the takeover (built before the rules moved into AnathemaAMFI, or without AnathemaAMFI:
+/// M27_AMFI_POLICY=0, a loader copied over an older install) relied on the old loader answering entitlement queries
+/// from each program's own unverified signature, PLATFORM for every signature. This loader no longer carries those
+/// answers, so every query would be refused for good: no desktop, and no clear reason why. Refusing here says so
+/// before anything starts. Falling back to the old answers instead would silently bring back the holes the takeover
+/// closes (self-signed programs claiming private entitlements, every signature PLATFORM) on a machine whose owner
+/// believes it updated. No KC at all (`have_kc` false) is left alone: nothing in userspace starts then anyway.
+pub fn amfi_pairing(kc: &[u8], have_kc: bool) -> Result<&'static str, &'static str> {
+    if kc_takes_over_amfi(kc) {
+        Ok("every query refused until AnathemaAMFI installs its table")
+    } else if !have_kc {
+        Ok("no kext collection: every entitlement query is refused")
+    } else {
+        Err("this kext collection's AnathemaAMFI does not take over the AMFI interface (older than this loader, or \
+             left out): this loader would refuse every entitlement query and macOS would not start. Install the kext \
+             collection that came with this loader (\\anathema\\xkc.bin), or put the previous BOOTX64.EFI back")
+    }
+}
+
 /// Writes the AMFI interface table the kernel's `amfi` global points at from the start (4 KiB at `va`): 256 slots of
 /// `xor eax, eax; ret`, except the four the kernel calls, which say no: no entitlement held, validation category NONE.
 ///

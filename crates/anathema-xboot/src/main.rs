@@ -24,7 +24,7 @@ mod uefi_app {
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
-        kc_takes_over_amfi, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
+        amfi_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
     };
@@ -2109,10 +2109,9 @@ mod uefi_app {
         let mark_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xmark.bin")).unwrap_or_default();
         // the AMFI interface: the loader's table refuses everything; AnathemaAMFI installs its own (the rules) when it
         // starts, before anything asks
-        let amfi_why = if kc_takes_over_amfi(&kext_blob) {
-            "every query refused until AnathemaAMFI installs its table"
-        } else {
-            "AnathemaAMFI in this kext collection does not install a table: every entitlement query is refused"
+        let amfi_why = match amfi_pairing(&kext_blob, have_kext) {
+            Ok(why) => why,
+            Err(why) => return fail(why),
         };
         println!("amfi interface: {}", amfi_why);
         com1("anathema-xboot: amfi interface: ");

@@ -187,9 +187,10 @@ else log "no AnathemaUSBMap.kext (USBMAP_KEXT unset, M27_KEXT_LINUX not 1): USB 
 # It also answers Security.framework's trust cache query (AMFI call 0x5f, what `anchor apple` asks first) from the
 # list step 81 made of this build's m27aot outputs and unchanged Apple binaries, compiled into the kext here, so the
 # list is inside the kext collection.
-# Both relax a security check (see its policy.c and kext/README.md). M27_AMFI_POLICY=0 leaves it out.
+# Both relax a security check (see its policy.c and kext/README.md). It also answers the kernel's entitlement queries
+# (it takes over the AMFI interface); the loader refuses a kext collection without it (boot_data.rs amfi_pairing).
 AMFI_ROOT=; TC=
-if [ "${M27_AMFI_POLICY:-1}" != 1 ]; then log "no AnathemaAMFI (M27_AMFI_POLICY=0): dyld denies @rpath loads"
+if [ "${M27_AMFI_POLICY:-1}" != 1 ]; then die "M27_AMFI_POLICY=0: without AnathemaAMFI nothing answers the kernel's entitlement queries, and the loader refuses such a kext collection"
 elif [ -n "$KEXT_BUILD" ]; then
   if [ "${M27_TRUST_CACHE:-1}" = 1 ] && [ -f "$WORK/trustcache.bin" ]; then
     TC=$WORK/trustcache.bin

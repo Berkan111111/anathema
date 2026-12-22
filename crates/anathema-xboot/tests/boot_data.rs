@@ -1,7 +1,7 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
     prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
-    write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, AMFI_TAKE_OVER_TEXT,
+    write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, amfi_pairing, AMFI_TAKE_OVER_TEXT,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
 
@@ -63,8 +63,13 @@ fn builds_runtime_stub_amfi_standin_and_fake_system_table() {
     // the kext collection says whether its AnathemaAMFI installs the rules
     let mut kc = vec![0u8; 4096];
     assert!(!kc_takes_over_amfi(&kc));
+    // a collection without the takeover (main-era, or M27_AMFI_POLICY=0) is refused, with the way out named
+    let why = amfi_pairing(&kc, true).unwrap_err();
+    assert!(why.contains("does not take over") && why.contains("xkc.bin") && why.contains("BOOTX64.EFI"), "{why}");
+    assert!(amfi_pairing(&kc, false).is_ok());
     kc[1000..1000 + AMFI_TAKE_OVER_TEXT.len()].copy_from_slice(AMFI_TAKE_OVER_TEXT);
     assert!(kc_takes_over_amfi(&kc));
+    assert!(amfi_pairing(&kc, true).is_ok());
 
     // Fake EFI system table
     let mut src_st = vec![0u8; 120];
