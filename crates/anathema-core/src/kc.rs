@@ -310,6 +310,9 @@ fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, Path
 pub const TEST_VM_ROOTS: [&str; 3] = ["com.apple.iokit.IOSerialFamily", "com.apple.driver.AppleVirtIO", "com.apple.driver.ApplePVPanic"];
 
 pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
+    // without its list AnathemaAMFI marks nothing as a platform program: a kernel collection without one is not made,
+    // and that is known before the KDK is touched
+    let list = usable_trust_list(&ctx.out.join(crate::build::TRUST_CACHE)).context("AnathemaAMFI would go in without the trust cache")?;
     fs::create_dir_all(out)?;
     let k27 = kdk(&ctx.cache, &KDK_27)?;
     let kernel = fs::read(k27.join(KERNEL_PATH)).context("reading the kernel")?;
@@ -329,9 +332,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
-    // without its list AnathemaAMFI marks nothing as a platform program: a kernel collection without one is not made
-    put_trust_cache(&ctx.out.join(crate::build::TRUST_CACHE), &accel.join("AnathemaAMFI.kext/Contents/MacOS/AnathemaAMFI"))
-        .context("AnathemaAMFI would go in without the trust cache")?;
+    put_trust_cache(&list, &accel.join("AnathemaAMFI.kext/Contents/MacOS/AnathemaAMFI"))?;
     let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
     for (k, _) in &have {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
@@ -402,9 +403,9 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The list of this install's programs goes into the copy of AnathemaAMFI that is linked. Without one, or with a bad
-/// one, it fails: the caller does not link a collection whose AnathemaAMFI would mark nothing.
-fn put_trust_cache(list: &Path, kext: &Path) -> Result<()> {
+/// The list of this install's programs, read and checked: none, a damaged one or one that would mark nothing fails,
+/// and the caller does not link a collection whose AnathemaAMFI would mark nothing.
+fn usable_trust_list(list: &Path) -> Result<Vec<u8>> {
     use anathema_media::trustcache as tc;
     let list = fs::read(list).with_context(|| format!("reading {}", list.display()))?;
     // a list that decodes but would mark nothing is as bad as none: AnathemaAMFI checks the same kinds
@@ -415,8 +416,13 @@ fn put_trust_cache(list: &Path, kext: &Path) -> Result<()> {
         .filter(|e| e.flags & tc::FLAG_NO_PLATFORM == 0 && e.flags & (tc::FLAG_M27AOT | tc::FLAG_APPLE | tc::FLAG_APPLE_PATCHED) != 0)
         .count();
     ensure!(marks > 0, "the trust cache lists no program that would be marked as part of the system");
+    Ok(list)
+}
+
+/// The list (checked by [`usable_trust_list`]) goes into the copy of AnathemaAMFI that is linked.
+fn put_trust_cache(list: &[u8], kext: &Path) -> Result<()> {
     let mut exe = fs::read(kext).with_context(|| format!("reading {}", kext.display()))?;
-    anathema_media::trustcache::embed(&mut exe, &list)?;
+    anathema_media::trustcache::embed(&mut exe, list)?;
     fs::write(kext, exe)?;
     ev::log("the trust cache is in AnathemaAMFI");
     Ok(())
@@ -490,7 +496,7 @@ mod tests {
             if let Some(e) = entries {
                 fs::write(&list, tc::encode(&[7; 16], e).unwrap()).unwrap();
             }
-            put_trust_cache(&list, &kext)
+            put_trust_cache(&usable_trust_list(&list)?, &kext)
         };
         assert!(put(None).is_err(), "no list");
         assert!(put(Some(&[])).is_err(), "an empty list");
@@ -500,7 +506,7 @@ mod tests {
         bad[last] ^= 1;
         fs::write(&kext, &image).unwrap();
         fs::write(&list, &bad).unwrap();
-        assert!(put_trust_cache(&list, &kext).is_err(), "a damaged list");
+        assert!(usable_trust_list(&list).is_err(), "a damaged list");
         assert!(put(Some(&[entry(1, tc::FLAG_M27AOT), entry(2, tc::FLAG_NO_PLATFORM)])).is_ok());
         assert_ne!(fs::read(&kext).unwrap(), image, "the list went in");
         fs::remove_dir_all(&d).unwrap();

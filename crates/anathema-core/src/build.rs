@@ -560,8 +560,7 @@ pub fn run(a: &Args) -> Result<()> {
     // the kernel step (the KDK's kernel and kexts, the kernel collection with the trust cache of the volume)
     let kernel = ctx.out.join("kernel");
     kdk_job.join().map_err(|_| anyhow::anyhow!("fetching the Kernel Debug Kit panicked"))??;
-    let kc_params = kernel_params(&ctx.assets, ctx.test_vm) + &fingerprint(&ctx.out.join(TRUST_CACHE));
-    steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
+    let kc_params = kernel_step(&ctx, &mut steps, &kernel)?;
 
     let esp = ctx.out.join("esp");
     let vol_uuid_now = std::fs::read_to_string(&uuid_file).unwrap_or_default();
@@ -573,6 +572,14 @@ pub fn run(a: &Args) -> Result<()> {
     })?;
     ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
     Ok(())
+}
+
+/// The kernel step: the kernel and the kernel collection, which carries the volume's trust list. Without a usable list
+/// it fails, and so does the build. Returns the step's parameters (the boot partition's step builds on them).
+fn kernel_step(ctx: &Ctx, steps: &mut Steps, kernel: &Path) -> Result<String> {
+    let kc_params = kernel_params(&ctx.assets, ctx.test_vm) + &fingerprint(&ctx.out.join(TRUST_CACHE));
+    steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(ctx, kernel))?;
+    Ok(kc_params)
 }
 
 /// The list of the programs on the volume, for AnathemaAMFI (kc::build puts it there).
@@ -658,6 +665,49 @@ pub(crate) fn dir_bytes(p: &Path) -> Result<u64> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// No usable trust list, no kernel collection and no build: the kernel step fails before the KDK is touched, and
+    /// its stamp is not written (a rerun tries again)
+    #[test]
+    fn the_kernel_step_fails_without_a_usable_trust_list() {
+        use anathema_media::trustcache as tc;
+        let d = std::env::temp_dir().join(format!("anathema-kstep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("out/.done")).unwrap();
+        // a cache that cannot hold a KDK: should the list check ever come after the KDK, this fails without a download
+        std::fs::write(d.join("cache"), b"not a folder").unwrap();
+        let ctx = Ctx {
+            cache: d.join("cache/x"),
+            out: d.join("out"),
+            assets: d.join("assets"),
+            jobs: 1,
+            store: m27::Store::Tree,
+            image_from_entries: false,
+            clang: None,
+            aot_backend: String::new(),
+            aot_glue: String::new(),
+            test_vm: false,
+        };
+        let entry = |flags| tc::Entry { cdhash: [1; 20], hash_type: tc::HASH_SHA256, flags };
+        let mut damaged = tc::encode(&[7; 16], &[entry(tc::FLAG_M27AOT)]).unwrap();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 1;
+        for (what, list) in [
+            ("no list", None),
+            ("a damaged list", Some(damaged)),
+            ("a list that marks nothing", Some(tc::encode(&[7; 16], &[entry(tc::FLAG_APPLE | tc::FLAG_NO_PLATFORM)]).unwrap())),
+        ] {
+            let _ = std::fs::remove_file(ctx.out.join(TRUST_CACHE));
+            if let Some(l) = list {
+                std::fs::write(ctx.out.join(TRUST_CACHE), l).unwrap();
+            }
+            let mut steps = Steps { done: ctx.out.join(".done"), key: "k".into() };
+            let e = kernel_step(&ctx, &mut steps, &ctx.out.join("kernel")).expect_err(what);
+            assert!(format!("{e:#}").contains("without the trust cache"), "{what}: {e:#}");
+            assert!(!ctx.out.join(".done/kernel").exists() && !ctx.out.join("kernel").exists(), "{what}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     /// Many small files with long names: the metadata-heavy case. The writer must fit in the size it is given.
     #[test]
