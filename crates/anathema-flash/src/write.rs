@@ -6,6 +6,7 @@ use crate::event::{Event, Failure, Sink};
 use crate::macos;
 use crate::platform;
 use crate::safety::Refusal;
+use anathema_mediapack::gpt;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -283,7 +284,7 @@ pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut d
     let mut src = open_image(image).map_err(|e| io_failure("opening the image", e))?;
     let padded = if dest.is_device() { len.div_ceil(SECTOR as u64) * SECTOR as u64 } else { len };
     let mut w = dest.open_write(padded).map_err(|e| io_failure(&format!("opening {}", dest.name()), e))?;
-    write_image(src.as_mut(), &sc, dest, w.as_mut(), out)?;
+    write_image(src.as_mut(), &sc, dest, w.as_mut(), None, out)?;
     drop(w);
     out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
 
@@ -298,7 +299,7 @@ pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut d
 
 /// `write_verified` for an image already checked, followed by the copy of macOS. One handle does everything: the image,
 /// its read back, the pack and last the partition table. `listed` is the size the drive was picked with.
-pub fn write_with_macos(image: &Path, sc: &Scan, copy: &mut macos::Copy, dest: &dyn Dest, listed: Option<u64>, out: &mut dyn Sink) -> Result<(), Failure> {
+pub fn write_with_macos(image: &Path, sc: &Scan, copy: &mut macos::PackCopy, dest: &dyn Dest, listed: Option<u64>, out: &mut dyn Sink) -> Result<(), Failure> {
     let len = sc.raw_len;
     let need = copy.drive_len(len);
     out.emit(Event::Step { id: "write", title: format!("Writing to {}", dest.name()) });
@@ -315,7 +316,8 @@ pub fn write_with_macos(image: &Path, sc: &Scan, copy: &mut macos::Copy, dest: &
     if size < need {
         return Err(crate::flow::refuse(Refusal::TooSmall { need }));
     }
-    write_image(src.as_mut(), sc, dest, w.as_mut(), out)?;
+    let mut installer = Vec::with_capacity(gpt::FRONT);
+    write_image(src.as_mut(), sc, dest, w.as_mut(), Some(&mut installer), out)?;
     out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
 
     out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
@@ -324,15 +326,15 @@ pub fn write_with_macos(image: &Path, sc: &Scan, copy: &mut macos::Copy, dest: &
     read_back(&mut w, sc, dest, out)?;
     out.emit(Event::Log(format!("{len} bytes written to {} and read back identical", dest.name())));
 
-    let added = copy.add_to(w.as_mut(), size, len, out);
+    let added = copy.add_to(w.as_mut(), size, len, &installer, out);
     drop(w);
     // also after a failure: the installer is on the drive
     dest.finish();
     added
 }
 
-/// The image through `w`, up to the sync.
-fn write_image(src: &mut dyn Read, sc: &Scan, dest: &dyn Dest, w: &mut dyn WriteSync, out: &mut dyn Sink) -> Result<(), Failure> {
+/// The image through `w`, up to the sync. `front` gets the image's own partition table.
+fn write_image(src: &mut dyn Read, sc: &Scan, dest: &dyn Dest, w: &mut dyn WriteSync, mut front: Option<&mut Vec<u8>>, out: &mut dyn Sink) -> Result<(), Failure> {
     let len = sc.raw_len;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; CHUNK];
@@ -344,6 +346,10 @@ fn write_image(src: &mut dyn Read, sc: &Scan, dest: &dyn Dest, w: &mut dyn Write
             return Err(Failure::new("image", "The image got shorter while it was being written.", "Download it again."));
         }
         h.update(&buf[..n]);
+        if let Some(front) = front.as_deref_mut() {
+            let more = gpt::FRONT.saturating_sub(front.len()).min(n);
+            front.extend_from_slice(&buf[..more]);
+        }
         let mut upto = n;
         if dest.is_device() && n % SECTOR != 0 {
             upto = n.div_ceil(SECTOR) * SECTOR;

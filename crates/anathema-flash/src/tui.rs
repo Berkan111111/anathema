@@ -59,6 +59,8 @@ struct App {
     list: ListState,
     typed: String,
     image: Option<(PathBuf, String)>,
+    /// the copy of macOS this build knows, loaded once
+    manifest: Option<anathema_mediapack::Manifest>,
     /// the copy of macOS to add, when the person said yes
     pack: Option<PathBuf>,
     next: Vec<String>,
@@ -126,6 +128,7 @@ pub fn run(version: Option<String>, base: Option<String>, cache: Option<PathBuf>
         list: ListState::default(),
         typed: String::new(),
         image: None,
+        manifest: macos::manifest(),
         pack: None,
         next: Vec::new(),
         version,
@@ -304,7 +307,7 @@ fn key(app: &mut App, code: KeyCode) -> Option<i32> {
         // no is the default: only `y` adds the copy
         (Screen::Macos, KeyCode::Enter | KeyCode::Char('n')) => app.screen = Screen::Confirm,
         (Screen::Macos, KeyCode::Char('y')) => {
-            if let Some(m) = offered(app) {
+            if let Some(m) = offered(app).cloned() {
                 app.screen = Screen::FetchMacos;
                 app.progress = (0, 0);
                 app.step = "Getting macOS".into();
@@ -334,9 +337,9 @@ fn key(app: &mut App, code: KeyCode) -> Option<i32> {
 }
 
 /// The copy of macOS, when this build has one and the drive picked is large enough for it.
-fn offered(app: &App) -> Option<anathema_mediapack::Manifest> {
+fn offered(app: &App) -> Option<&anathema_mediapack::Manifest> {
     let r = chosen(app)?;
-    macos::manifest().filter(|m| r.size >= macos::smallest_drive(m))
+    app.manifest.as_ref().filter(|m| r.size >= macos::smallest_drive(m))
 }
 
 fn chosen(app: &App) -> Option<&Row> {

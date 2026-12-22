@@ -320,15 +320,15 @@ fn write_checked(d: &mut dyn Drive, size: u64, off: u64, data: &[u8], what: &str
 }
 
 /// A checked pack, ready to go on a drive.
-pub struct Copy {
+pub struct PackCopy {
     pack: Pack<File>,
     /// the id of the new partition
     unique: [u8; 16],
 }
 
-impl Copy {
+impl PackCopy {
     /// Opens the pack at `path` and checks every block of it. Comes before the drive is touched.
-    pub fn check(m: Manifest, path: &Path, out: &mut dyn Sink) -> Result<Copy, Failure> {
+    pub fn check(m: Manifest, path: &Path, out: &mut dyn Sink) -> Result<PackCopy, Failure> {
         let bad = |e: io::Error| Failure::new("macos-pack", format!("The copy of macOS at {} cannot be used: {e}. Nothing was written.", path.display()), "Download it again, or write the drive without it.");
         out.emit(Event::Step { id: "verify-image", title: "Checking the copy of macOS".into() });
         let pack = Pack::open(File::open(path).map_err(bad)?, m).map_err(bad)?;
@@ -342,7 +342,7 @@ impl Copy {
             }
         }
         let unique = platform::random_guid().map_err(|e| Failure::new("macos-pack", format!("The system gave no random numbers: {e}. Nothing was written."), "Write the drive without the copy of macOS."))?;
-        Ok(Copy { pack, unique })
+        Ok(PackCopy { pack, unique })
     }
 
     /// The smallest drive for an image of `image_len` bytes and this pack.
@@ -350,9 +350,10 @@ impl Copy {
         gpt::drive_len(image_len, self.pack.manifest().pack_len)
     }
 
-    /// Puts the pack behind the image of `image_len` bytes that is on `d` and names it in the partition table. Whatever
+    /// Puts the pack behind the image of `image_len` bytes that is on `d` and names it in the partition table.
+    /// `installer` is how that image begins (its own table), taken from the image file and not from the drive. Whatever
     /// fails, the drive stays the installer it was, and the failure says so.
-    pub(crate) fn add_to(&mut self, d: &mut dyn Drive, size: u64, image_len: u64, out: &mut dyn Sink) -> Result<(), Failure> {
+    pub(crate) fn add_to(&mut self, d: &mut dyn Drive, size: u64, image_len: u64, installer: &[u8], out: &mut dyn Sink) -> Result<(), Failure> {
         let plain = |why: String| {
             Failure::new(
                 "macos",
@@ -364,19 +365,23 @@ impl Copy {
         self.blocks_to(d, size, start, out).map_err(plain)?;
 
         out.emit(Event::Step { id: "table", title: "Adding the copy to the partition table".into() });
-        let old = read_drive(d, size, 0, gpt::FRONT).map_err(|e| plain(format!("reading the partition table: {e}")))?;
-        let (front, back) = gpt::with_pack(&old, size, start, self.pack.manifest().pack_len, self.unique).map_err(plain)?;
+        let (front, back) = gpt::with_pack(installer, size, start, self.pack.manifest().pack_len, self.unique).map_err(plain)?;
         // the second copy first: the installer's own table at the start does not point to the end of the drive, so
         // nothing changes before the start is written
         write_checked(d, size, size - gpt::BACK as u64, &back, "the partition table at the end of the drive").map_err(plain)?;
         if let Err(why) = write_checked(d, size, 0, &front, "the partition table at the start of the drive") {
-            return Err(match write_checked(d, size, 0, &old, "the installer's partition table") {
-                Ok(()) => plain(why),
-                Err(again) => Failure::new(
+            let again = write_checked(d, size, 0, installer, "the installer's partition table");
+            // what is on the drive decides, not whether the write said it worked
+            d.uncache();
+            let back_as_it_was = read_drive(d, size, 0, installer.len()).is_ok_and(|now| now == installer);
+            return Err(if back_as_it_was {
+                plain(why)
+            } else {
+                Failure::new(
                     "macos-table",
-                    format!("The partition table could not be written ({why}), and the one the installer had could not be put back ({again})."),
+                    format!("The partition table could not be written ({why}), and the one the installer had could not be put back ({}).", again.err().unwrap_or_else(|| "it does not read back".into())),
                     "Write the drive again, without the copy of macOS. If it keeps failing, use another drive.",
-                ),
+                )
             });
         }
         out.emit(Event::Log("the drive carries a copy of macOS".into()));
@@ -417,5 +422,40 @@ impl Copy {
             }
         }
         write_checked(d, size, start, &m.head(), "the head of the copy")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(file: usize, offset: u64, len: u32) -> Block {
+        Block { file, offset, len, sha256: [0; 32], at: 0 }
+    }
+
+    #[test]
+    fn neighbouring_blocks_share_a_request_of_at_most_64_mib() {
+        const M: u32 = 1 << 20;
+        let b = [
+            block(0, 0, 30 * M),
+            block(0, 30 << 20, 30 * M),
+            // would make 70 MiB
+            block(0, 60 << 20, 10 * M),
+            // a gap before it
+            block(0, 90 << 20, M),
+            // another file, although the offset follows on
+            block(1, 91 << 20, 64 * M),
+            block(1, 155 << 20, 1),
+        ];
+        let runs = requests(&b.iter().collect::<Vec<_>>());
+        let lens: Vec<(usize, u64)> = runs.iter().map(|r| (r.len(), r.iter().map(|b| b.len as u64).sum())).collect();
+        assert_eq!(lens, [(2, 60 << 20), (1, 10 << 20), (1, 1 << 20), (1, 64 << 20), (1, 1)]);
+    }
+
+    #[test]
+    fn units_are_cut_at_the_end_of_the_drive() {
+        assert_eq!(span(10_000, 4097, 1).unwrap(), (4096, 4096));
+        assert_eq!(span(10_752, 10_000, 752).unwrap(), (8192, 2560));
+        assert!(span(10_752, 10_000, 753).is_err());
     }
 }
