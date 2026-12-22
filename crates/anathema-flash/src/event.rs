@@ -16,6 +16,10 @@ pub enum Event {
     /// The image is on disk and verified: where, its digest.
     Fetched { path: String, sha256: String, version: String },
     Next(Vec<String>),
+    /// What this build can add to the drive: whether it can, which macOS, the bytes to download, the smallest drive.
+    Macos { available: bool, build: String, download: u64, drive: u64 },
+    /// The copy of macOS is in the cache and every block of it was checked.
+    MacosFetched { path: String, bytes: u64 },
     Error { code: String, text: String, hint: String },
     Done,
 }
@@ -34,6 +38,8 @@ impl Event {
             }
             Event::Fetched { path, sha256, version } => json!({"event": "fetched", "path": path, "sha256": sha256, "version": version}),
             Event::Next(steps) => json!({"event": "next", "steps": steps}),
+            Event::Macos { available, build, download, drive } => json!({"event": "macos", "available": available, "build": build, "download": download, "drive": drive}),
+            Event::MacosFetched { path, bytes } => json!({"event": "macos-fetched", "path": path, "bytes": bytes}),
             Event::Error { code, text, hint } => json!({"event": "error", "code": code, "text": text, "hint": hint}),
             Event::Done => json!({"event": "done"}),
         }
@@ -53,6 +59,11 @@ impl Event {
             "disk" => Event::Disk { disk: v.clone() },
             "fetched" => Event::Fetched { path: s("path"), sha256: s("sha256"), version: s("version") },
             "next" => Event::Next(v.get("steps").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()),
+            "macos" => {
+                let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+                Event::Macos { available: v.get("available").and_then(Value::as_bool).unwrap_or(false), build: s("build"), download: n("download"), drive: n("drive") }
+            }
+            "macos-fetched" => Event::MacosFetched { path: s("path"), bytes: v.get("bytes").and_then(Value::as_u64).unwrap_or(0) },
             "error" => Event::Error { code: s("code"), text: s("text"), hint: s("hint") },
             "done" => Event::Done,
             _ => return None,
@@ -62,7 +73,7 @@ impl Event {
 
 /// The ids and units are a closed set; reading one from a child process gives it the static lifetime.
 fn leak(s: &str) -> &'static str {
-    const KNOWN: &[&str] = &["sums", "download", "verify-image", "disks", "unmount", "write", "readback", "bytes", ""];
+    const KNOWN: &[&str] = &["sums", "download", "verify-image", "disks", "unmount", "write", "readback", "macos", "write-macos", "readback-macos", "table", "bytes", ""];
     KNOWN.iter().find(|k| **k == s).copied().unwrap_or("other")
 }
 

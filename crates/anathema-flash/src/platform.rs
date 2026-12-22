@@ -164,3 +164,95 @@ pub fn reread_table(f: &std::fs::File) {
     }
     let _ = f;
 }
+
+/// Size and logical sector size of an open drive, asked of the handle itself so that it is the drive being written. A
+/// plain file standing in for a drive has its length and 512-byte sectors.
+pub fn geometry(f: &std::fs::File) -> std::io::Result<(u64, u64)> {
+    let m = f.metadata();
+    if let Ok(m) = &m {
+        if m.is_file() {
+            return Ok((m.len(), 512));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let (mut size, mut sector) = (0u64, 0i32);
+        // BLKGETSIZE64, BLKSSZGET
+        if unsafe { libc::ioctl(f.as_raw_fd(), 0x8008_1272_u32 as _, &mut size) } != 0 || unsafe { libc::ioctl(f.as_raw_fd(), 0x1268 as _, &mut sector) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok((size, sector as u64));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let (mut sector, mut count) = (0u32, 0u64);
+        // DKIOCGETBLOCKSIZE, DKIOCGETBLOCKCOUNT
+        if unsafe { libc::ioctl(f.as_raw_fd(), 0x4004_6418, &mut sector) } != 0 || unsafe { libc::ioctl(f.as_raw_fd(), 0x4008_6419, &mut count) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok((count.saturating_mul(sector as u64), sector as u64));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::{Ioctl::{DISK_GEOMETRY_EX, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX}, IO::DeviceIoControl};
+        // room for the partition and detection data that follow the two fields read here
+        let mut buf = [0u64; 32];
+        let mut n = 0u32;
+        let ok = unsafe { DeviceIoControl(f.as_raw_handle() as _, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, std::ptr::null(), 0, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf) as u32, &mut n, std::ptr::null_mut()) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let g = unsafe { &*buf.as_ptr().cast::<DISK_GEOMETRY_EX>() };
+        return Ok((g.DiskSize as u64, g.Geometry.BytesPerSector as u64));
+    }
+    #[allow(unreachable_code)]
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// Bytes a new file in `dir` may still take.
+pub fn free_space(dir: &std::path::Path) -> std::io::Result<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        #[allow(clippy::unnecessary_cast)] // the types differ by system
+        Ok((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let w: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let mut free = 0u64;
+        if unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(free)
+    }
+}
+
+/// A new random GPT partition id (version 4) from the system's generator.
+pub fn random_guid() -> std::io::Result<[u8; 16]> {
+    let mut b = [0u8; 16];
+    #[cfg(unix)]
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut b)?;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+        let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), b.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        if status != 0 {
+            return Err(std::io::Error::other(format!("no random numbers from Windows ({status:#x})")));
+        }
+    }
+    // the first three fields of a GUID are stored little endian, so the version is in byte 7
+    b[7] = (b[7] & 0x0F) | 0x40;
+    b[8] = (b[8] & 0x3F) | 0x80;
+    Ok(b)
+}

@@ -14,6 +14,8 @@ pub struct Disk {
     pub path: String,
     pub model: String,
     pub size: u64,
+    /// logical sector size, 0 when the system does not say (only the copy of macOS needs it)
+    pub sector: u64,
     /// "usb", "sd", "nvme", "sata", "virtio", "other"
     pub bus: String,
     /// a USB drive or card, not a disk inside the machine
@@ -133,6 +135,7 @@ pub fn list() -> Result<Vec<Disk>, String> {
             path: identity::path_of(Path::new("/dev/disk"), &name, &is),
             model: is.model,
             size: is.size,
+            sector: read(&sys.join("queue/logical_block_size")).parse().unwrap_or(0),
             bus: bus.into(),
             // only a USB drive or card counts: the kernel's `removable` flag is also set for some internal bays
             removable: bus == "usb" || bus == "sd",
@@ -197,6 +200,7 @@ pub fn list() -> Result<Vec<Disk>, String> {
             path: format!("/dev/r{id}"),
             model: s(&info, "MediaName"),
             size: n(&info, "TotalSize"),
+            sector: n(&info, "DeviceBlockSize"),
             removable: b(&info, "RemovableMediaOrExternalDevice") && !b(&info, "Internal") && (bus == "usb" || bus == "secure digital" || bus == "sd"),
             bus,
             system: system.contains(&id) || b(&info, "SystemImage"),
@@ -224,7 +228,7 @@ pub fn list() -> Result<Vec<Disk>, String> {
     const SCRIPT: &str = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; \
         ConvertTo-Json -Depth 4 -Compress -InputObject @(Get-Disk | ForEach-Object { $d=$_; \
         $p=@(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue); [pscustomobject]@{ \
-        n=$d.Number; path=$d.Path; model=$d.FriendlyName; size=$d.Size; bus=[string]$d.BusType; system=($d.IsSystem -or $d.IsBoot); \
+        n=$d.Number; path=$d.Path; model=$d.FriendlyName; size=$d.Size; sector=$d.LogicalSectorSize; bus=[string]$d.BusType; system=($d.IsSystem -or $d.IsBoot); \
         parts=@($p | ForEach-Object { [pscustomobject]@{id=[string]$_.PartitionNumber; size=$_.Size; letter=[string]$_.DriveLetter; \
         name=$(if (@('USB','SD','MMC') -contains [string]$d.BusType) { [string](Get-Volume -Partition $_ -ErrorAction SilentlyContinue).FileSystemLabel } else { '' })} }) } })";
     let raw = output(&crate::platform::system_exe("WindowsPowerShell\\v1.0\\powershell.exe"), &["-NoProfile", "-NonInteractive", "-Command", SCRIPT])?;
@@ -247,6 +251,7 @@ pub fn list() -> Result<Vec<Disk>, String> {
             path: d["path"].as_str().unwrap_or_default().to_string(),
             model: d["model"].as_str().unwrap_or_default().to_string(),
             size: d["size"].as_u64().unwrap_or(0),
+            sector: d["sector"].as_u64().unwrap_or(0),
             removable: bus == "usb" || bus == "sd" || bus == "mmc",
             bus,
             // when the answer is missing the disk counts as the system's

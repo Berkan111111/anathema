@@ -92,9 +92,18 @@ impl Read for OpenBad {
     }
 }
 
+impl Seek for OpenBad {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.f.seek(to)
+    }
+}
+
 impl Target for OpenBad {
     fn identity(&self) -> Result<Identity, String> {
         Err("a test file".into())
+    }
+    fn geometry(&self) -> io::Result<(u64, u64)> {
+        Ok((self.f.metadata()?.len(), 512))
     }
     fn sync(&mut self) -> io::Result<()> {
         self.f.sync_all()
@@ -182,9 +191,18 @@ impl Write for OpenDrive {
     }
 }
 
+impl Seek for OpenDrive {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
 impl Target for OpenDrive {
     fn identity(&self) -> Result<Identity, String> {
         Ok(self.1.clone())
+    }
+    fn geometry(&self) -> io::Result<(u64, u64)> {
+        Ok((self.0.metadata()?.len(), 512))
     }
     fn sync(&mut self) -> io::Result<()> {
         self.0.sync_all()

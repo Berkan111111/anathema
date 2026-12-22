@@ -22,6 +22,8 @@ pub enum Refusal {
     Unidentified,
     /// the confirmation typed is not the one for this drive (`confirm_text`)
     NotConfirmed,
+    /// the copy of macOS needs 512-byte logical sectors; 0 is a drive that does not say
+    Sector(u64),
 }
 
 impl Refusal {
@@ -31,6 +33,7 @@ impl Refusal {
             Refusal::Gone | Refusal::Changed | Refusal::NotAlone(_) | Refusal::Unidentified | Refusal::NotConfirmed => {
                 "Nothing was written. Plug in only the USB drive you want to erase, then pick it again."
             }
+            Refusal::Sector(_) => "Nothing was written. Write the drive without the copy of macOS.",
             _ => "Nothing was written.",
         }
     }
@@ -45,6 +48,7 @@ impl Refusal {
             Refusal::NotAlone(_) => "not-alone",
             Refusal::Unidentified => "disk-unknown",
             Refusal::NotConfirmed => "not-confirmed",
+            Refusal::Sector(_) => "sector-size",
         }
     }
 
@@ -60,6 +64,8 @@ impl Refusal {
             Refusal::NotAlone(Alike::SameSerial) => "Another drive reports the same serial number as this one. Leave only this one plugged in.".into(),
             Refusal::Unidentified => "This computer can't tell that drive apart from another one, so it was not touched.".into(),
             Refusal::NotConfirmed => "What was typed does not match the drive, so nothing was erased.".into(),
+            Refusal::Sector(0) => "This drive does not say how large its sectors are, so the copy of macOS cannot be put on it. Write it without the copy.".into(),
+            Refusal::Sector(n) => format!("This drive has sectors of {n} bytes, and the copy of macOS can only be put on a drive with 512-byte sectors. Write it without the copy."),
         }
     }
 }

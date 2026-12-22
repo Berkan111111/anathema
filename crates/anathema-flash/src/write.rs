@@ -5,7 +5,10 @@
 use crate::disks::Disk;
 use crate::event::{Event, Failure, Sink};
 use crate::identity::Identity;
+use crate::macos;
 use crate::platform;
+use crate::safety::Refusal;
+use anathema_mediapack::gpt;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -23,21 +26,28 @@ pub trait Dest {
     fn name(&self) -> String;
     /// positioned at the start, big enough for `len` bytes
     fn open(&self, len: u64) -> io::Result<Box<dyn Target>>;
+    /// `open` for a write with the copy of macOS, whose partition table goes to the very end: a file is made `len` bytes
+    /// long and empty; a drive has the size it has.
+    fn open_sized(&self, len: u64) -> io::Result<Box<dyn Target>> {
+        self.open(len)
+    }
 }
 
-/// An open drive. The check which drive it is, the write and the read back all go through this one handle: opening by
-/// name again could reach another drive.
-pub trait Target: Read + Write {
+/// An open drive. The check which drive it is, the write, the read back and the copy of macOS with its partition table
+/// all go through this one handle: opening by name again could reach another drive.
+pub trait Target: Read + Write + Seek {
     fn identity(&self) -> Result<Identity, String>;
+    /// size and logical sector size, in bytes, as this handle says it
+    fn geometry(&self) -> io::Result<(u64, u64)>;
     /// Removes what keeps the drive from being overwritten. Destroys data, so only after `identity` was compared.
     fn clear(&mut self) -> io::Result<()> {
         Ok(())
     }
     /// forces what was written to the media
     fn sync(&mut self) -> io::Result<()>;
-    /// back to the start, so that the next read comes from the media and not from memory
+    /// back to the start, so that what is read next comes from the media and not from memory
     fn to_start(&mut self) -> io::Result<()>;
-    /// after a good write and read back
+    /// once the image was written and read back, and after that whatever goes behind it
     fn finish(&mut self) {}
 }
 
@@ -83,6 +93,12 @@ impl Read for OpenDevice {
     }
 }
 
+impl Seek for OpenDevice {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.f.seek(to)
+    }
+}
+
 impl Write for OpenDevice {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         self.f.write(b)
@@ -98,6 +114,9 @@ impl Target for OpenDevice {
         return crate::identity::of_handle(&self.f);
         #[allow(unreachable_code)]
         Err("this system does not say which drive it is".into())
+    }
+    fn geometry(&self) -> io::Result<(u64, u64)> {
+        platform::geometry(&self.f)
     }
     #[cfg(windows)]
     fn clear(&mut self) -> io::Result<()> {
@@ -135,11 +154,23 @@ impl Dest for FileDest {
         }
         Ok(Box::new(f))
     }
+    fn open_sized(&self, len: u64) -> io::Result<Box<dyn Target>> {
+        // a plain file only: this empties it first
+        if std::fs::metadata(&self.path).is_ok_and(|m| !m.is_file()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "it is not a plain file"));
+        }
+        let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&self.path)?;
+        f.set_len(len)?;
+        Ok(Box::new(f))
+    }
 }
 
 impl Target for File {
     fn identity(&self) -> Result<Identity, String> {
         Err("it is a file, not a drive".into())
+    }
+    fn geometry(&self) -> io::Result<(u64, u64)> {
+        platform::geometry(self)
     }
     fn sync(&mut self) -> io::Result<()> {
         platform::flush_to_media(self)
@@ -154,13 +185,13 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-struct Throttle(Instant);
+pub(crate) struct Throttle(Instant);
 
 impl Throttle {
-    fn new() -> Throttle {
+    pub(crate) fn new() -> Throttle {
         Throttle(Instant::now() - Duration::from_secs(1))
     }
-    fn due(&mut self) -> bool {
+    pub(crate) fn due(&mut self) -> bool {
         if self.0.elapsed() >= Duration::from_millis(200) {
             self.0 = Instant::now();
             true
@@ -301,11 +332,37 @@ pub fn check_image(image: &Path, want_sha: &str, out: &mut dyn Sink) -> Result<S
 /// Opens `dest` with room for the image. Nothing is written yet.
 pub fn open(sc: &Scan, dest: &dyn Dest) -> Result<Box<dyn Target>, Failure> {
     let room = if dest.is_device() { sc.raw_len.div_ceil(SECTOR as u64) * SECTOR as u64 } else { sc.raw_len };
-    dest.open(room).map_err(|e| match e.kind() {
+    dest.open(room).map_err(|e| open_failure(dest, e))
+}
+
+/// `open` with room for the image and the copy of macOS.
+pub fn open_for_copy(sc: &Scan, copy: &macos::PackCopy, dest: &dyn Dest) -> Result<Box<dyn Target>, Failure> {
+    dest.open_sized(copy.drive_len(sc.raw_len)).map_err(|e| open_failure(dest, e))
+}
+
+fn open_failure(dest: &dyn Dest, e: io::Error) -> Failure {
+    match e.kind() {
         // its own path is gone with it
-        io::ErrorKind::NotFound if dest.is_device() => crate::flow::refuse(crate::safety::Refusal::Gone),
+        io::ErrorKind::NotFound if dest.is_device() => crate::flow::refuse(Refusal::Gone),
         _ => io_failure(&format!("opening {}", dest.name()), e),
-    })
+    }
+}
+
+/// Can the open drive `w` take the copy of macOS? Asked of the handle, before anything on the drive is changed: the
+/// table at the end of the drive needs its real size. `listed` is the size the drive was picked with. Returns the size.
+pub fn room_for_copy(w: &dyn Target, sc: &Scan, copy: &macos::PackCopy, dest: &dyn Dest, listed: Option<u64>) -> Result<u64, Failure> {
+    let need = copy.drive_len(sc.raw_len);
+    let (size, sector) = w.geometry().map_err(|e| Failure::new("io", format!("Could not tell how large {} is: {e}", dest.name()), "Nothing was written. Write it without the copy of macOS."))?;
+    if sector != 512 {
+        return Err(crate::flow::refuse(Refusal::Sector(sector)));
+    }
+    if listed.is_some_and(|l| l != size) {
+        return Err(crate::flow::refuse(Refusal::Changed));
+    }
+    if size < need {
+        return Err(crate::flow::refuse(Refusal::TooSmall { need }));
+    }
+    Ok(size)
 }
 
 /// Checks `image` (raw, or `.zst`), writes it to `dest` and verifies it from there.
@@ -317,7 +374,38 @@ pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut d
 
 /// Writes the checked image through the open handle `w` of `dest` and reads it back through the same one.
 pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Target>, out: &mut dyn Sink) -> Result<(), Failure> {
-    let (len, have) = (sc.raw_len, &sc.raw_sha);
+    let len = sc.raw_len;
+    write_image(image, sc, dest, w.as_mut(), None, out)?;
+    out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
+
+    out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
+    read_back(w.as_mut(), sc, dest, out)?;
+    w.finish();
+    out.emit(Event::Log(format!("{len} bytes written to {} and read back identical", dest.name())));
+    Ok(())
+}
+
+/// `write_open` followed by the copy of macOS. One handle does everything: the image, its read back, the pack and last
+/// the partition table. `size` is what `room_for_copy` said of that handle.
+pub fn write_open_with_copy(image: &Path, sc: &Scan, copy: &mut macos::PackCopy, dest: &dyn Dest, mut w: Box<dyn Target>, size: u64, out: &mut dyn Sink) -> Result<(), Failure> {
+    let len = sc.raw_len;
+    let mut installer = Vec::with_capacity(gpt::FRONT);
+    write_image(image, sc, dest, w.as_mut(), Some(&mut installer), out)?;
+    out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
+
+    out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
+    read_back(w.as_mut(), sc, dest, out)?;
+    out.emit(Event::Log(format!("{len} bytes written to {} and read back identical", dest.name())));
+
+    let added = copy.add_to(w.as_mut(), size, len, &installer, out);
+    // also after a failure: the installer is on the drive. What `clear` holds is let go with `w`, after the table.
+    w.finish();
+    added
+}
+
+/// The image through `w`, up to the sync. `front` gets the image's own partition table.
+fn write_image(image: &Path, sc: &Scan, dest: &dyn Dest, w: &mut dyn Target, mut front: Option<&mut Vec<u8>>, out: &mut dyn Sink) -> Result<(), Failure> {
+    let len = sc.raw_len;
     out.emit(Event::Step { id: "write", title: format!("Writing to {}", dest.name()) });
     let mut src = open_image(image).map_err(|e| io_failure("opening the image", e))?;
     let mut h = Sha256::new();
@@ -330,6 +418,10 @@ pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Targe
             return Err(Failure::new("image", "The image got shorter while it was being written.", "Download it again."));
         }
         h.update(&buf[..n]);
+        if let Some(front) = front.as_deref_mut() {
+            let more = gpt::FRONT.saturating_sub(front.len()).min(n);
+            front.extend_from_slice(&buf[..more]);
+        }
         let mut upto = n;
         if dest.is_device() && n % SECTOR != 0 {
             upto = n.div_ceil(SECTOR) * SECTOR;
@@ -341,25 +433,27 @@ pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Targe
             out.emit(Event::Progress { done: written, total: len, unit: "bytes" });
         }
     }
-    if hex(&h.finalize()) != *have {
+    if hex(&h.finalize()) != sc.raw_sha {
         return Err(Failure::new("image-changed", "The image changed while it was being written.", "Download it again."));
     }
     w.flush().map_err(|e| io_failure("finishing the write", e))?;
     w.sync().map_err(|e| io_failure("flushing the drive", e))?;
-    out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
+    Ok(())
+}
 
-    // read back from the drive
-    out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
+/// The image read from the drive again, through the same handle, and compared.
+fn read_back(w: &mut dyn Target, sc: &Scan, dest: &dyn Dest, out: &mut dyn Sink) -> Result<(), Failure> {
+    let len = sc.raw_len;
     w.to_start().map_err(|e| io_failure(&format!("going back to the start of {}", dest.name()), e))?;
     let (mut done, mut t) = (0u64, Throttle::new());
-    let back = hash_prefix(&mut w, len, |n| {
+    let back = hash_prefix(w, len, |n| {
         done += n;
         if t.due() {
             out.emit(Event::Progress { done, total: len, unit: "bytes" });
         }
     })
     .map_err(|e| io_failure(&format!("reading back {}", dest.name()), e))?;
-    if back != *have {
+    if back != sc.raw_sha {
         return Err(Failure::new(
             "readback",
             "What is on the drive is not the image. The drive may be failing.",
@@ -367,8 +461,6 @@ pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Targe
         ));
     }
     out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
-    w.finish();
-    out.emit(Event::Log(format!("{len} bytes written to {} and read back identical", dest.name())));
     Ok(())
 }
 
