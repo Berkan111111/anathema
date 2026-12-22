@@ -1,9 +1,7 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
-    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin, AmfiSyms,
-    write_amfi_validation_category, platform_mark, PlatformMark, CS_VALIDATION_CATEGORY_NONE, CS_VALIDATION_CATEGORY_PLATFORM,
-    write_identity_tables_and_gdt, write_runtime_stub, write_amfi_team_id_rule, TeamIdSyms, AMFI_TEAMID_RT_OFF,
-    AMFI_TEAMID_ROOM,
+    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
+    write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, AMFI_TAKE_OVER_TEXT,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
 
@@ -56,11 +54,17 @@ fn builds_runtime_stub_amfi_standin_and_fake_system_table() {
 
     let amfi_va = KBASE + 0x208_1000;
     let mut amfi_page = vec![0xffu8; 0x1000];
-    write_amfi_standin(&mut amfi_page, amfi_va, None);
-    for i in 0..256 {
-        assert_eq!(rd64(&amfi_page, i * 8), amfi_va + 0x800);
-    }
+    write_amfi_standin(&mut amfi_page, amfi_va);
+    let moved: Vec<(usize, u64)> =
+        (0..256).filter(|&i| rd64(&amfi_page, i * 8) != amfi_va + 0x800).map(|i| (i * 8, rd64(&amfi_page, i * 8) - amfi_va)).collect();
+    assert_eq!(moved, [(0x1a8, 0x840), (0x1c8, 0x810), (0x1d8, 0x810), (0x1e8, 0x820)]);
     assert_eq!(&amfi_page[0x800..0x803], &[0x31, 0xc0, 0xc3]);
+    assert!(amfi_page[0x858..].iter().all(|&b| b == 0));
+    // the kext collection says whether its AnathemaAMFI installs the rules
+    let mut kc = vec![0u8; 4096];
+    assert!(!kc_takes_over_amfi(&kc));
+    kc[1000..1000 + AMFI_TAKE_OVER_TEXT.len()].copy_from_slice(AMFI_TAKE_OVER_TEXT);
+    assert!(kc_takes_over_amfi(&kc));
 
     // Fake EFI system table
     let mut src_st = vec![0u8; 120];
@@ -257,530 +261,9 @@ fn hands_the_kernel_only_the_filled_part_of_the_memory_map_buffer() {
     assert!(buf[2 * desc_size..].iter().all(|&b| b == 0xa5));
 }
 
-/// Runs the entitlement queries (tools/amfi_entitlement.c) against a made-up kernel: the addresses the loader fills in
-/// are the functions below.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-mod entitlements {
-    use super::*;
-    use std::ffi::{c_char, c_void, CStr, CString};
-    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst};
-
-    static ALLOCATED: AtomicI64 = AtomicI64::new(0);
-    static RETAINED: AtomicI64 = AtomicI64::new(0);
-    static PARSED: AtomicUsize = AtomicUsize::new(0);
-    static METACLASS: u8 = 0;
-
-    extern "sysv64" fn kalloc(size: u64, _flags: u32) -> *mut u8 {
-        ALLOCATED.fetch_add(size as i64, SeqCst);
-        Box::leak(vec![0xaau8; size as usize].into_boxed_slice()).as_mut_ptr()
-    }
-    extern "sysv64" fn kfree(p: *mut u8, size: u64) {
-        ALLOCATED.fetch_sub(size as i64, SeqCst);
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, size as usize)) });
-    }
-    /// the test's "vnode" is the cs_blob; asks for any slice at the process's offset
-    extern "sysv64" fn cs_blob_get(vnode: *mut c_void, cpu: i32, sub: i32, off: i64) -> *mut c_void {
-        assert_eq!((cpu, sub, off), (-1, -1, 0x4000));
-        vnode
-    }
-    #[repr(C)]
-    struct Object(*const [extern "sysv64" fn(*const c_void); 6]);
-    unsafe impl Sync for Object {}
-    extern "sysv64" fn retain(_: *const c_void) {
-        RETAINED.fetch_add(1, SeqCst);
-    }
-    extern "sysv64" fn release(_: *const c_void) {
-        RETAINED.fetch_sub(1, SeqCst);
-    }
-    extern "sysv64" fn other(_: *const c_void) {
-        panic!("only retain and release are called");
-    }
-    static VTABLE: [extern "sysv64" fn(*const c_void); 6] = [other, other, other, other, retain, release];
-    static DICT: Object = Object(&VTABLE);
-    static VALUE: Object = Object(&VTABLE);
-    extern "sysv64" fn unserialize(xml: *const c_char, size: u64, err: *mut *mut c_void) -> *const Object {
-        assert!(err.is_null());
-        let s = unsafe { CStr::from_ptr(xml) };
-        assert_eq!(s.to_bytes_with_nul().len() as u64, size);
-        assert!(s.to_str().unwrap().ends_with("</plist>"));
-        PARSED.fetch_add(1, SeqCst);
-        RETAINED.fetch_add(1, SeqCst);
-        &DICT
-    }
-    extern "sysv64" fn cast(o: *const c_void, m: *const c_void) -> *const c_void {
-        assert_eq!(m, &METACLASS as *const u8 as *const c_void);
-        o
-    }
-    extern "sysv64" fn get_object(_: *const c_void, _key: *const c_char) -> *const Object {
-        &VALUE
-    }
-    /// the test marks a platform process with byte 0x10 of its proc
-    extern "sysv64" fn platform(p: *const u8) -> i32 {
-        unsafe { *p.add(0x10) as i32 }
-    }
-
-    const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-	<!-- <key>commented</key><true/> -->
-	<key>yes</key>
-	<true/>
-	<key>no</key><false/>
-	<key>text</key><string>one</string>
-	<key>list</key><array><string>one</string><string>two</string></array>
-	<key>empty</key><dict/>
-	<key>nested</key><dict><key>inner</key><true/></dict>
-	<key>number</key><integer>1</integer>
-	<key>com.apple.private.responsibility.set-to-other</key><true/>
-	<key>com.apple.private.responsibility.set-to-self</key><string>one</string>
-	<key>com.apple.keystore.lockunlock</key><true/>
-	<key>com.apple.applekeystore.selector.keybag_load</key><true/>
-	<key>com.apple.keystoreish</key><true/>
-	<key>last</key><true/>
-</dict></plist>"#;
-
-    #[repr(align(16))]
-    struct Proc([u8; 0x600]);
-    /// a process whose file has these entitlements: (proc, what it points to)
-    fn process(xml: Option<&str>) -> (Box<Proc>, Vec<Vec<u8>>) {
-        let mut keep = vec![];
-        let mut csb = vec![0u8; 0x100];
-        if let Some(x) = xml {
-            let mut b = 0xfade_7171u32.to_be_bytes().to_vec();
-            b.extend(((x.len() + 8) as u32).to_be_bytes());
-            b.extend(x.as_bytes());
-            csb[0xc0..0xc8].copy_from_slice(&(b.as_ptr() as u64).to_le_bytes());
-            keep.push(b);
-        }
-        let mut p = Box::new(Proc([0; 0x600]));
-        p.0[0x5d8..0x5e0].copy_from_slice(&(csb.as_ptr() as u64).to_le_bytes());
-        p.0[0x5e0..0x5e8].copy_from_slice(&0x4000u64.to_le_bytes());
-        keep.push(csb);
-        (p, keep)
-    }
-
-    #[test]
-    fn answers_come_from_what_the_program_declares() {
-        extern "C" {
-            fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
-        }
-        let syms = AmfiSyms {
-            kalloc_data: kalloc as *const () as u64,
-            kfree_data: kfree as *const () as u64,
-            ubc_cs_blob_get: cs_blob_get as *const () as u64,
-            os_unserialize_xml: unserialize as *const () as u64,
-            safe_meta_cast: cast as *const () as u64,
-            osdict_metaclass: &METACLASS as *const u8 as u64,
-            osdict_get_object: get_object as *const () as u64,
-            csproc_get_platform_binary: platform as *const () as u64,
-        };
-        let page = unsafe {
-            let m = mmap(std::ptr::null_mut(), 0x1000, 7, 0x22, -1, 0); // rwx, private, anonymous
-            assert!(m as isize != -1);
-            std::slice::from_raw_parts_mut(m as *mut u8, 0x1000)
-        };
-        let va = page.as_ptr() as u64;
-        write_amfi_standin(page, va, Some(&syms));
-        let slot = |o: usize| rd64(page, o);
-        let held: extern "sysv64" fn(*const Proc, *const c_char) -> i32 = unsafe { std::mem::transmute(slot(0x1c8)) };
-        let string: extern "sysv64" fn(*const Proc, *const c_char, *const c_char) -> i32 = unsafe { std::mem::transmute(slot(0x1d8)) };
-        let object: extern "sysv64" fn(*const Proc, *const c_char, *mut *const Object) -> i32 = unsafe { std::mem::transmute(slot(0x1e8)) };
-        let c = |s: &str| CString::new(s).unwrap();
-
-        let (p, _keep) = process(Some(XML));
-        let ask = |k: &str| held(&*p, c(k).as_ptr()) == 0;
-        assert!(ask("yes") && ask("last"));
-        for k in ["no", "text", "list", "nested", "inner", "commented", "number", "empty", "ye", "yess", "", "absent"] {
-            assert!(!ask(k), "{k}");
-        }
-        assert_eq!(held(&*p, std::ptr::null()), 1);
-
-        let has = |k: &str, v: &str| string(&*p, c(k).as_ptr(), c(v).as_ptr()) == 0;
-        assert!(has("text", "one") && has("list", "one") && has("list", "two"));
-        assert!(!has("text", "on") && !has("text", "ones") && !has("list", "three") && !has("yes", "true") && !has("absent", "one"));
-
-        let mut out = std::ptr::null();
-        for (k, rc) in [("text", 0), ("number", 0), ("no", 0), ("absent", 1), ("inner", 1)] {
-            assert_eq!(object(&*p, c(k).as_ptr(), &mut out), rc, "{k}");
-            assert_eq!(out, if rc == 0 { &VALUE as *const Object } else { std::ptr::null() });
-        }
-        // one reference per returned value for the caller, the dictionaries and buffers are gone, and keys the
-        // program lacks never reach the parser
-        assert_eq!((RETAINED.load(SeqCst), ALLOCATED.load(SeqCst), PARSED.load(SeqCst)), (3, 0, 3));
-
-        // the responsibility keys: declared is not enough, the process must be platform code (our trust cache list)
-        let other = "com.apple.private.responsibility.set-to-other";
-        let to_self = "com.apple.private.responsibility.set-to-self";
-        assert!(!ask(other) && !has(to_self, "one"));
-        assert_eq!(object(&*p, c(other).as_ptr(), &mut out), 1);
-        let (mut plat, _keep3) = process(Some(XML));
-        plat.0[0x10] = 1;
-        assert!(held(&*plat, c(other).as_ptr()) == 0 && held(&*plat, c("yes").as_ptr()) == 0);
-        assert_eq!(string(&*plat, c(to_self).as_ptr(), c("one").as_ptr()), 0);
-        assert_eq!(object(&*plat, c(other).as_ptr(), &mut out), 0);
-        RETAINED.fetch_sub(1, SeqCst);
-        assert_eq!(held(&*plat, c("com.apple.private.responsibility.set-arbitrary").as_ptr()), 1);
-        assert_eq!(held(std::ptr::null(), c(other).as_ptr()), 1);
-        // the key bag keys (AppleKeyStore's gates) likewise: an ad hoc program that declares them is not let in
-        for k in ["com.apple.keystore.lockunlock", "com.apple.applekeystore.selector.keybag_load"] {
-            assert_eq!((held(&*p, c(k).as_ptr()), held(&*plat, c(k).as_ptr())), (1, 0), "{k}");
-            assert_eq!(object(&*p, c(k).as_ptr(), &mut out), 1, "{k}");
-        }
-        assert_eq!(held(&*p, c("com.apple.keystoreish").as_ptr()), 0, "only the key bag families");
-
-        // the other gated families (`gated` in amfi_entitlement.c), one block each: (key, gated). A gated key the
-        // ad-hoc program declares is not held, the same key from platform code is; a neighbour that is not in the
-        // family stays as declared.
-        let families: &[(&str, bool)] = &[
-            // task ports
-            ("task_for_pid-allow", true),
-            ("com.apple.system-task-ports", true),
-            ("com.apple.system-task-ports.name.safe", true),
-            ("com.apple.system-task-ports.control", true),
-            ("com.apple.security.get-task-allow", false),
-            ("task_for_pid", false),
-            // amfi
-            ("com.apple.private.amfi.can-load-cdhash", true),
-            ("com.apple.private.amfi.can-execute-cdhash", true),
-            ("com.apple.private.amfi.can-allow-task-for-pid", true),
-            ("com.apple.private.amfiX", false),
-            // rootless
-            ("com.apple.rootless.install", true),
-            ("com.apple.rootless.install.heritable", true),
-            ("com.apple.rootless.storage.TCC", true),
-            ("com.apple.rootlessX", false),
-            // security
-            ("com.apple.private.security.container-manager", true),
-            ("com.apple.private.security.storage.AppDataContainers", true),
-            ("com.apple.private.security.disk-device-access", true),
-            ("com.apple.security.app-sandbox", false),
-        ];
-        let decl: String = families.iter().map(|(k, _)| format!("<key>{k}</key><true/>")).collect();
-        let fxml = XML.replace("\t<key>last</key>", &format!("\t{decl}\n\t<key>last</key>"));
-        let (fp, _kf) = process(Some(&fxml));
-        let (mut fplat, _kfp) = process(Some(&fxml));
-        fplat.0[0x10] = 1;
-        for &(k, gated) in families {
-            assert_eq!(held(&*fp, c(k).as_ptr()), gated as i32, "{k}");
-            assert_eq!(held(&*fplat, c(k).as_ptr()), 0, "{k}");
-        }
-        assert!(held(&*fp, c("yes").as_ptr()) == 0 && held(&*fp, c("last").as_ptr()) == 0);
-
-        // no entitlements in the signature; no signature; no file (the kernel)
-        let (plain, _keep2) = process(None);
-        assert_eq!(held(&*plain, c("yes").as_ptr()), 1);
-        assert_eq!(object(&*plain, c("yes").as_ptr(), &mut out), 1);
-        let none = Box::new(Proc([0; 0x600]));
-        assert_eq!(held(&*none, c("yes").as_ptr()), 1);
-        assert_eq!(held(std::ptr::null(), c("yes").as_ptr()), 1);
-        // cut off in the middle of a tag, as a damaged blob may be
-        for n in 1..XML.len() {
-            let (cut, _k) = process(Some(&XML[..n]));
-            held(&*cut, c("absent").as_ptr());
-            string(&*cut, c("list").as_ptr(), c("three").as_ptr());
-        }
-
-        // the validation category setter
-        let set: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(slot(0x1a8)) };
-        let mut blob = [0u8; 0x100];
-        assert_eq!((set(0, blob.as_mut_ptr()), rd32(&blob, 0xe0)), (0, 1));
-        assert_eq!(slot(0x1f0), va + 0x800);
-    }
-
-    /// the test marks a platform blob with byte 0x20 of its cs_blob, as CS_PLATFORM_BINARY would be
-    extern "sysv64" fn blob_platform(b: *const u8) -> i32 {
-        unsafe { (*b.add(0x20) != 0) as i32 }
-    }
-
-    /// The validation category the stand-in stamps on a blob at `_ubc_cs_blob_add` (slot 0x1a8), which csops
-    /// CS_OPS_VALIDATION_CATEGORY reports: with the platform mark on only platform code gets PLATFORM, ad-hoc code
-    /// gets NONE; with the mark off the loader keeps the old setter and every blob gets PLATFORM.
-    #[test]
-    fn validation_category_is_platform_only_for_platform_code() {
-        extern "C" {
-            fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
-        }
-        let syms = AmfiSyms {
-            kalloc_data: kalloc as *const () as u64,
-            kfree_data: kfree as *const () as u64,
-            ubc_cs_blob_get: cs_blob_get as *const () as u64,
-            os_unserialize_xml: unserialize as *const () as u64,
-            safe_meta_cast: cast as *const () as u64,
-            osdict_metaclass: &METACLASS as *const u8 as u64,
-            osdict_get_object: get_object as *const () as u64,
-            csproc_get_platform_binary: platform as *const () as u64,
-        };
-        let page = unsafe {
-            let m = mmap(std::ptr::null_mut(), 0x1000, 7, 0x22, -1, 0); // rwx, private, anonymous
-            assert!(m as isize != -1);
-            std::slice::from_raw_parts_mut(m as *mut u8, 0x1000)
-        };
-        let va = page.as_ptr() as u64;
-        // stamps one fresh (INVALID) blob, returns (rc, category)
-        let stamp = |page: &[u8], platform: bool| {
-            let set: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1a8)) };
-            let mut blob = [0u8; 0x100];
-            blob[0x20] = platform as u8;
-            let rc = set(0, blob.as_mut_ptr());
-            assert_eq!(blob.iter().enumerate().filter(|&(i, &b)| b != 0 && !(0xe0..0xe4).contains(&i) && i != 0x20).count(), 0);
-            (rc, rd32(&blob, 0xe0))
-        };
-
-        // mark off: what the loader writes is unchanged, PLATFORM for everyone
-        write_amfi_standin(page, va, Some(&syms));
-        assert_eq!(stamp(page, true), (0, 1));
-        assert_eq!(stamp(page, false), (0, 1));
-
-        // mark on: platform code PLATFORM, ad-hoc code NONE
-        write_amfi_validation_category(page, va, blob_platform as *const () as u64);
-        assert_eq!(stamp(page, true), (0, CS_VALIDATION_CATEGORY_PLATFORM));
-        assert_eq!(stamp(page, false), (0, CS_VALIDATION_CATEGORY_NONE));
-        let set: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1a8)) };
-        assert_eq!(set(0, std::ptr::null_mut()), 0);
-        // the entitlement queries after it are untouched, and no other slot moved
-        assert_eq!(rd64(page, 0x1a8), va + 0x810);
-        assert_eq!(&page[0x800..0x803], &[0x31, 0xc0, 0xc3]);
-        let filled: Vec<usize> = (0..256).filter(|&i| rd64(page, i * 8) != va + 0x800).map(|i| i * 8).collect();
-        assert_eq!(filled, [0x1a8, 0x1c8, 0x1d8, 0x1e8]);
-        let held: extern "sysv64" fn(*const Proc, *const c_char) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1c8)) };
-        let (p, _keep) = process(Some(XML));
-        assert_eq!(held(&*p, CString::new("yes").unwrap().as_ptr()), 0);
-    }
-}
-
-/// Runs the team id rule (tools/amfi_teamid.c) where the loader puts it, in front of the validation category setter, on
-/// made-up blobs: the cs_blob is 0x100 bytes whose accessors below read the test's own fields, the signature is built
-/// here, and `kernel_team_id` reads the team id the way _ubc_cs_blob_add does right after the slot returns.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-mod team_id {
-    use super::*;
-    use std::ffi::c_void;
-
-    // the test's cs_blob: platform byte at 0x20 (as the validation category test), size 0x40, superblob 0x50, CD 0xa0;
-    // the category setter writes 0xe0
-    extern "sysv64" fn platform(b: *const u8) -> i32 {
-        unsafe { (*b.add(0x20) != 0) as i32 }
-    }
-    extern "sysv64" fn size(b: *const u8) -> u64 {
-        unsafe { (b.add(0x40) as *const u64).read_unaligned() }
-    }
-    extern "sysv64" fn addr(b: *const u8) -> u64 {
-        unsafe { (b.add(0x50) as *const u64).read_unaligned() }
-    }
-    extern "sysv64" fn code_directory(b: *const u8) -> u64 {
-        unsafe { (b.add(0xa0) as *const u64).read_unaligned() }
-    }
-
-    const TEAM: &str = "ANXTEST001";
-    const CMS_SLOT: u32 = 0x10000;
-
-    /// An embedded signature: one CodeDirectory (version 0x20400, team id `team`), then, if `cms` is given, the CMS
-    /// slot with that many bytes of content (0: the empty wrapper of an ad-hoc signature). Returns it and the CD's
-    /// offset.
-    fn signature(team: Option<&str>, cms: Option<usize>, version: u32) -> (Vec<u8>, usize) {
-        let be = |v: &mut Vec<u8>, o: usize, x: u32| v[o..o + 4].copy_from_slice(&x.to_be_bytes());
-        let mut cd = vec![0u8; 0x58];
-        be(&mut cd, 0, 0xfade0c02);
-        be(&mut cd, 8, version);
-        be(&mut cd, 0xc, 2); // CS_ADHOC, as the program says of itself
-        be(&mut cd, 0x14, 0x58);
-        cd.extend(b"com.anathema.csprobe\0");
-        if let Some(t) = team {
-            let at = cd.len() as u32;
-            be(&mut cd, 0x30, at);
-            cd.extend(t.as_bytes());
-            cd.push(0);
-        }
-        let n = cd.len() as u32;
-        be(&mut cd, 4, n);
-        let count = 1 + cms.is_some() as usize;
-        let mut sb = vec![0u8; 12 + 8 * count];
-        be(&mut sb, 0, 0xfade0cc0);
-        be(&mut sb, 8, count as u32);
-        let cd_at = sb.len();
-        be(&mut sb, 12 + 4, cd_at as u32);
-        sb.extend(&cd);
-        if let Some(c) = cms {
-            let at = sb.len() as u32;
-            be(&mut sb, 20, CMS_SLOT);
-            be(&mut sb, 24, at);
-            sb.extend(0xfade0b01u32.to_be_bytes());
-            sb.extend(((8 + c) as u32).to_be_bytes());
-            sb.extend(vec![0x30u8; c]);
-        }
-        let n = sb.len() as u32;
-        be(&mut sb, 4, n);
-        (sb, cd_at)
-    }
-
-    /// what the kernel keeps as the blob's team id after the slot (xnu-12377 csblob_parse_teamid; none for platform)
-    fn kernel_team_id(cd: &[u8], platform: bool) -> Option<String> {
-        let be = |o: usize| u32::from_be_bytes(cd[o..o + 4].try_into().unwrap()) as usize;
-        if platform || cd.len() < 0x34 || be(8) < 0x20200 || be(0x30) == 0 {
-            return None;
-        }
-        let s = &cd[be(0x30)..];
-        Some(String::from_utf8(s[..s.iter().position(|&b| b == 0).unwrap()].to_vec()).unwrap())
-    }
-
-    fn rwx_page() -> &'static mut [u8] {
-        extern "C" {
-            fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
-        }
-        unsafe {
-            let m = mmap(std::ptr::null_mut(), 0x1000, 7, 0x22, -1, 0); // rwx, private, anonymous
-            assert!(m as isize != -1);
-            std::slice::from_raw_parts_mut(m as *mut u8, 0x1000)
-        }
-    }
-
-    /// Calls slot 0x1a8 of `page` on a blob of `sig` (`size` bytes of it readable, the CD at `cd_at`):
-    /// (rc, the team id the kernel then keeps, validation category, the signature afterwards).
-    fn attach(page: &[u8], sig: &[u8], cd_at: usize, size: usize, plat: bool) -> (i32, Option<String>, u32, Vec<u8>) {
-        attach_with_category(page, sig, cd_at, size, plat, 0)
-    }
-
-    /// The same on a blob AnathemaAMFI's vnode_check_signature already gave category `cat` (devid.c: 6 Developer ID,
-    /// 4 App Store), as _ubc_cs_blob_add's blob carries it when it calls the slot.
-    fn attach_with_category(
-        page: &[u8],
-        sig: &[u8],
-        cd_at: usize,
-        size: usize,
-        plat: bool,
-        cat: u32,
-    ) -> (i32, Option<String>, u32, Vec<u8>) {
-        let slot: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1a8)) };
-        let mut sig = sig.to_vec();
-        let mut blob = [0u8; 0x100];
-        blob[0x20] = plat as u8;
-        blob[0xe0..0xe4].copy_from_slice(&cat.to_le_bytes());
-        blob[0x40..0x48].copy_from_slice(&(size as u64).to_le_bytes());
-        blob[0x50..0x58].copy_from_slice(&(sig.as_mut_ptr() as u64).to_le_bytes());
-        blob[0xa0..0xa8].copy_from_slice(&(sig.as_mut_ptr() as u64 + cd_at as u64).to_le_bytes());
-        let rc = slot(0, blob.as_mut_ptr());
-        let team = kernel_team_id(&sig[cd_at..], plat);
-        (rc, team, rd32(&blob, 0xe0), sig)
-    }
-
-    #[test]
-    fn signatures_without_cms_keep_no_team_id_while_the_platform_mark_is_on() {
-        let syms = AmfiSyms {
-            kalloc_data: 0,
-            kfree_data: 0,
-            ubc_cs_blob_get: 0,
-            os_unserialize_xml: 0,
-            safe_meta_cast: 0,
-            osdict_metaclass: 0,
-            osdict_get_object: 0,
-            csproc_get_platform_binary: 0,
-        };
-        let tsyms = TeamIdSyms {
-            csblob_get_platform_binary: platform as *const () as u64,
-            csblob_get_addr: addr as *const () as u64,
-            csblob_get_size: size as *const () as u64,
-            csblob_get_code_directory: code_directory as *const () as u64,
-        };
-        let page = rwx_page();
-        let va = page.as_ptr() as u64;
-        let rt = rwx_page();
-        let code_va = rt.as_ptr() as u64 + AMFI_TEAMID_RT_OFF as u64;
-        let team = Some(TEAM.to_string());
-        let adhoc = signature(Some(TEAM), Some(0), 0x20400);
-        let linker = signature(Some(TEAM), None, 0x20400);
-        let cms = signature(Some(TEAM), Some(0x400), 0x20400);
-
-        // mark off: the loader writes the stand-in alone, and an ad-hoc program keeps the team id it wrote
-        write_amfi_standin(page, va, Some(&syms));
-        assert_eq!(attach(page, &adhoc.0, adhoc.1, adhoc.0.len(), false), (0, team.clone(), 1, adhoc.0.clone()));
-
-        // mark on: validation category, then the team id rule in front of it
-        write_amfi_validation_category(page, va, platform as *const () as u64);
-        write_amfi_team_id_rule(page, &mut rt[AMFI_TEAMID_RT_OFF..AMFI_TEAMID_RT_OFF + AMFI_TEAMID_ROOM], code_va, &tsyms);
-
-        // ad hoc and linker-signed: no team id; only the CD's teamOffset changed, and the category is still stamped
-        for (sig, cd_at) in [&adhoc, &linker] {
-            let (rc, t, cat, after) = attach(page, sig, *cd_at, sig.len(), false);
-            assert_eq!((rc, t, cat), (0, None, CS_VALIDATION_CATEGORY_NONE));
-            let changed: Vec<usize> = (0..sig.len()).filter(|&i| sig[i] != after[i]).collect();
-            assert_eq!(changed, [cd_at + 0x33], "only the low byte of teamOffset was nonzero");
-        }
-        // a CMS signature keeps its team id (not verified: the stand-in has no certificate check)
-        assert_eq!(attach(page, &cms.0, cms.1, cms.0.len(), false), (0, team.clone(), 10, cms.0.clone()));
-        // a CMS signature AnathemaAMFI verified keeps the category it gave and its team id (csops hands that out
-        // because the kext also set CS_SIGNED); one it did not verify is NONE as above
-        for cat in [4, 6] {
-            assert_eq!(attach_with_category(page, &cms.0, cms.1, cms.0.len(), false, cat), (0, team.clone(), cat, cms.0.clone()));
-        }
-        // platform code: the kernel itself keeps none, and the rule does not touch the signature
-        assert_eq!(attach(page, &adhoc.0, adhoc.1, adhoc.0.len(), true), (0, None, 1, adhoc.0.clone()));
-        // no team id to begin with, or a CD too old to have one: nothing to change
-        for sig in [signature(None, Some(0), 0x20400), signature(Some(TEAM), Some(0), 0x20100)] {
-            let r = attach(page, &sig.0, sig.1, sig.0.len(), false);
-            assert_eq!((r.0, r.1, r.3), (0, None, sig.0.clone()));
-        }
-        // what it cannot read it leaves alone: a superblob longer than the blob, a CD outside it, damaged magics
-        for n in 0..adhoc.0.len() {
-            assert_eq!(attach(page, &adhoc.0, adhoc.1, n, false).3, adhoc.0, "size {n}");
-        }
-        assert_eq!(attach(page, &adhoc.0, adhoc.0.len() - 8, adhoc.0.len(), false).3, adhoc.0);
-        for at in [0, adhoc.1] {
-            let mut bad = adhoc.0.clone();
-            bad[at] ^= 1;
-            assert_eq!(attach(page, &bad, adhoc.1, bad.len(), false).3, bad);
-        }
-        let slot: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1a8)) };
-        assert_eq!(slot(0, std::ptr::null_mut()), 0);
-        // only slot 0x1a8 moved; the code stays in its room
-        assert_ne!(rd64(page, 0x1a8), va + 0x810);
-        let filled: Vec<usize> = (0..256).filter(|&i| rd64(page, i * 8) != va + 0x800).map(|i| i * 8).collect();
-        assert_eq!(filled, [0x1a8, 0x1c8, 0x1d8, 0x1e8]);
-        assert!(rt[..AMFI_TEAMID_RT_OFF].iter().chain(&rt[AMFI_TEAMID_RT_OFF + AMFI_TEAMID_ROOM..]).all(|&b| b == 0));
-    }
-}
-
-/// A kext collection with AnathemaAMFI's default-on marking text and a trust cache slot holding `count` entries.
-fn kc_with_mark(text: bool, count: u32) -> Vec<u8> {
-    let mut kc = vec![0u8; 64];
-    if text {
-        kc.extend(b"... marked platform binaries (anx_tc_platform=0 turns it off)\0");
-    }
-    kc.extend(b"AnathemaTCSlot1\0");
-    kc.extend(16384u32.to_le_bytes());
-    let len = if count == 0 { 0 } else { 64 + 22 * count };
-    kc.extend(len.to_le_bytes());
-    if count > 0 {
-        let mut list = vec![0u8; len as usize];
-        list[..4].copy_from_slice(b"ANTC");
-        list[4..8].copy_from_slice(&1u32.to_le_bytes());
-        list[24..28].copy_from_slice(&count.to_le_bytes());
-        kc.extend(list);
-    }
-    kc.extend([0u8; 256]);
-    kc
-}
-
-#[test]
-fn validation_category_follows_the_trust_cache_platform_mark() {
-    let args = "-v serial=3 debug=0x14e";
-    assert_eq!(platform_mark(args, &kc_with_mark(true, 3)), PlatformMark::On);
-    assert_eq!(platform_mark("-v anx_tc_platform=1", &kc_with_mark(true, 3)), PlatformMark::On);
-    for off in ["anx_tc_platform=0", "anx_tc_platform=0x0", "anx_tc_platform=", "anx_tc_platform=no"] {
-        assert_eq!(platform_mark(&format!("{args} {off}"), &kc_with_mark(true, 3)), PlatformMark::OffByArg, "{off}");
-    }
-    // main without the trust cache: no marking code, or a kext with an empty slot
-    assert_eq!(platform_mark(args, &kc_with_mark(false, 3)), PlatformMark::OffNoMarkCode);
-    assert_eq!(platform_mark(args, &[]), PlatformMark::OffNoMarkCode);
-    assert_eq!(platform_mark(args, &kc_with_mark(true, 0)), PlatformMark::OffNoList);
-    let mut two = kc_with_mark(true, 3);
-    two.extend(kc_with_mark(false, 3));
-    assert_eq!(platform_mark(args, &two), PlatformMark::OffNoList);
-    assert!(PlatformMark::On.on() && !PlatformMark::OffNoList.on());
-}
-
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod amfi_trace {
-    use anathema_xboot::boot_data::{write_amfi_standin, write_amfi_trace, AMFI_TRACE_ENTS, AMFI_TRACE_ENTS_OFF, AMFI_TRACE_HDR_OFF, AMFI_TRACE_SIZE};
+    use anathema_xboot::boot_data::{write_amfi_standin, write_amfi_trace, AMFI_TRACE_ENTS, AMFI_TRACE_ENTS_OFF, AMFI_TRACE_HDR_OFF, AMFI_TRACE_SIZE, CS_VALIDATION_CATEGORY_NONE};
     use anathema_xboot::macho::{rd32, rd64};
     use std::ffi::c_void;
 
@@ -811,7 +294,7 @@ mod amfi_trace {
             all.split_at_mut(0x1000)
         };
         let va = page.as_ptr() as u64;
-        write_amfi_standin(page, va, None);
+        write_amfi_standin(page, va);
         page[0x40..0x48].copy_from_slice(&(eight as *const () as u64).to_le_bytes());
         let rva = region.as_ptr() as u64;
         let table = write_amfi_trace(region, rva, va);
@@ -822,8 +305,9 @@ mod amfi_trace {
         let x = 0x1122_3344_5566_7788u64;
         assert_eq!(call8(slot(8), x), eight(x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7));
         assert_eq!(call8(slot(8), 5), eight(5, 6, 7, 8, 9, 10, 11, 12));
-        let zero: extern "sysv64" fn(u64) -> u64 = unsafe { std::mem::transmute(slot(0x1c8 / 8)) };
-        assert_eq!(zero(7), 0);
+        // the stand-in's own answer for slot 0x1c8 (refused) comes back through the log too
+        let no: extern "sysv64" fn(u64) -> u64 = unsafe { std::mem::transmute(slot(0x1c8 / 8)) };
+        assert_eq!(no(7) as u32, 1);
 
         // the kext's start: started = 1
         let h = AMFI_TRACE_HDR_OFF;
@@ -843,5 +327,33 @@ mod amfi_trace {
         seqs.sort();
         assert_eq!(seqs, [0, 2]);
         assert_eq!(rd64(region, h + 40), 4);
+    }
+
+    /// What the loader's table answers before AnathemaAMFI installs its own (nothing asks then, the call log shows, but
+    /// should anything): no entitlement held, the object query's out cleared, validation category NONE (not PLATFORM),
+    /// every other slot 0 as before. With the old `xor eax, eax; ret` in the four slots every query would be held.
+    #[test]
+    fn the_loaders_table_refuses_until_the_kext_takes_over() {
+        let page = unsafe {
+            let m = mmap(std::ptr::null_mut(), 0x1000, 7, 0x22, -1, 0);
+            assert!(m as isize != -1);
+            std::slice::from_raw_parts_mut(m as *mut u8, 0x1000)
+        };
+        let va = page.as_ptr() as u64;
+        write_amfi_standin(page, va);
+        let held: extern "sysv64" fn(u64, u64) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1c8)) };
+        let string: extern "sysv64" fn(u64, u64, u64) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1d8)) };
+        let object: extern "sysv64" fn(u64, u64, *mut u64) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1e8)) };
+        let adjust: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1a8)) };
+        let other: extern "sysv64" fn() -> i32 = unsafe { std::mem::transmute(rd64(page, 0x1f0)) };
+        assert_eq!((held(1, 2), string(1, 2, 3)), (1, 1));
+        let mut out = 0x5555u64;
+        assert_eq!((object(1, 2, &mut out), out), (1, 0));
+        assert_eq!(object(1, 2, std::ptr::null_mut()), 1);
+        let mut blob = [0u8; 0x100];
+        assert_eq!((adjust(0, blob.as_mut_ptr()), rd32(&blob, 0xe0)), (0, CS_VALIDATION_CATEGORY_NONE));
+        assert_eq!(blob.iter().enumerate().filter(|&(i, &b)| b != 0 && !(0xe0..0xe4).contains(&i)).count(), 0);
+        assert_eq!(adjust(0, std::ptr::null_mut()), 0);
+        assert_eq!(other(), 0);
     }
 }

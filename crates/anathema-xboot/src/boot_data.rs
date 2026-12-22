@@ -6,18 +6,6 @@ use alloc::vec::Vec;
 pub const DEFAULT_ARGS: &str =
     "-v serial=3 debug=0x14e kt_fixed_zones=200 kt_var_heaps=6";
 pub const AMFI_GLOBAL_PA: u64 = 0x118_0828;
-/// macOS 27.3 (26C62, KDK 26C60) addresses for the AMFI stand-in's entitlement stub, from the KDK symbol table
-pub const AMFI_SYMS: AmfiSyms = AmfiSyms {
-    kalloc_data: 0xffffff80002848e0,
-    kfree_data: 0xffffff80002850f0,
-    ubc_cs_blob_get: 0xffffff8000851900,
-    os_unserialize_xml: 0xffffff80009a0430,
-    safe_meta_cast: 0xffffff800096c060,
-    osdict_metaclass: 0xffffff8001051f08,
-    osdict_get_object: 0xffffff80009731a0,
-    csproc_get_platform_binary: 0xffffff80007bf8d0,
-};
-
 /// `args` without its `serial=` boot-arg.
 pub fn without_serial_arg(args: &str) -> String {
     args.split_whitespace().filter(|t| !t.starts_with("serial=")).collect::<Vec<_>>().join(" ")
@@ -99,231 +87,56 @@ pub fn write_runtime_stub(buf: &mut [u8], rt_va: u64) {
     buf[..t.len()].copy_from_slice(&t);
 }
 
-/// Kernel addresses the entitlement queries call (`tools/amfi_entitlement.c`), one set per kernel build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AmfiSyms {
-    /// `_kalloc_data_external`
-    pub kalloc_data: u64,
-    pub kfree_data: u64,
-    pub ubc_cs_blob_get: u64,
-    /// `OSUnserializeXML(const char*, size_t, OSString**)`
-    pub os_unserialize_xml: u64,
-    pub safe_meta_cast: u64,
-    /// `OSDictionary::gMetaClass`
-    pub osdict_metaclass: u64,
-    /// `OSDictionary::getObject(const char*) const`
-    pub osdict_get_object: u64,
-    /// `csproc_get_platform_binary(proc_t)`: the responsibility keys count only for platform processes
-    pub csproc_get_platform_binary: u64,
-}
+/// The interface slots the kernel calls (the loader's call log, anx_amfi_trace=1: no others, and none before
+/// AnathemaAMFI starts): the validation category / team id hook `_ubc_cs_blob_add` calls (adjustContextWithoutMonitor),
+/// and the entitlement queries (libkern/amfi/amfi.h, `OSEntitlementsInterface`): `IOTaskHasEntitlement`,
+/// `IOTaskHasStringEntitlement`, `copyClientEntitlement` / `IOTaskGetEntitlement`.
+pub const AMFI_SLOT_ADJUST_CONTEXT: usize = 0x1a8;
+pub const AMFI_SLOT_ENT_BOOL: usize = 0x1c8;
+pub const AMFI_SLOT_ENT_STRING: usize = 0x1d8;
+pub const AMFI_SLOT_ENT_OBJECT: usize = 0x1e8;
 
-/// The entitlement queries of the AMFI interface, `tools/amfi_entitlement.c` built by `tools/mkamfi.sh`: every answer
-/// comes from the entitlements the program declares in its own (unverified) signature. The blob starts with four
-/// offsets: the boolean, string and object queries, and the table of kernel addresses the loader fills in.
-const AMFI_ENTITLEMENT_BLOB: &[u8] = include_bytes!("amfi_entitlement.bin");
-const AMFI_ENTITLEMENT_OFF: usize = 0x830;
-/// The interface slots they answer, in the order of the offsets (libkern/amfi/amfi.h, `OSEntitlementsInterface`):
-/// `IOTaskHasEntitlement`, `IOCurrentTaskHasStringEntitlement`, `copyClientEntitlement` / `IOTaskGet*Entitlement`.
-const AMFI_ENTITLEMENT_SLOTS: [usize; 3] = [0x1c8, 0x1d8, 0x1e8];
+/// xnu `CS_VALIDATION_CATEGORY_NONE` (osfmk/kern/cs_blobs.h): "matches no other category".
+pub const CS_VALIDATION_CATEGORY_NONE: u32 = 10;
 
-/// AMFI vtable slot `0x1a8` (called from `_ubc_cs_blob_add` with `rsi = &local_blob`).
-/// Sets `csb_validation_category` (`+0xe0`) to `CS_VALIDATION_CATEGORY_PLATFORM` (1) and returns 0. This is the answer
-/// for every signature, ad-hoc ones included, unless `write_amfi_validation_category` replaces it.
-const AMFI_VALIDATION_CAT_SLOT: usize = 0x1a8;
-const AMFI_VALIDATION_CAT_OFF: usize = 0x810;
-const AMFI_VALIDATION_CAT_CODE: [u8; 18] = [
+// the answers until AnathemaAMFI installs its table: no entitlement is held (1; the object query also clears *out),
+// and a signature gets category NONE, never PLATFORM
+const AMFI_EARLY_NO: [u8; 6] = [0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]; // mov eax, 1; ret
+const AMFI_EARLY_NO_OBJECT: [u8; 18] = [
+    0x48, 0x85, 0xd2, // test rdx, rdx
+    0x74, 0x07, // je +7
+    0x48, 0xc7, 0x02, 0x00, 0x00, 0x00, 0x00, // mov qword [rdx], 0
+    0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+    0xc3, // ret
+];
+const AMFI_EARLY_CATEGORY: [u8; 18] = [
     0x48, 0x85, 0xf6, // test rsi, rsi
     0x74, 0x0a, // je +10
-    0xc7, 0x86, 0xe0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // mov dword [rsi+0xe0], 1
+    0xc7, 0x86, 0xe0, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, // mov dword [rsi+0xe0], 10 (csb_validation_category)
     0x31, 0xc0, // xor eax, eax
     0xc3, // ret
 ];
+const AMFI_EARLY_NO_OFF: usize = 0x810;
+const AMFI_EARLY_NO_OBJECT_OFF: usize = 0x820;
+const AMFI_EARLY_CATEGORY_OFF: usize = 0x840;
 
-/// `csblob_get_platform_binary(struct cs_blob *)` of the 27.3 kernel (26C62, KDK 26C60), from the KDK symbol table: 1
-/// when the blob's flags carry CS_PLATFORM_BINARY, which on Anathema only AnathemaAMFI's trust cache mark sets.
-pub const CSBLOB_GET_PLATFORM_BINARY: u64 = 0xffffff80007bf250;
+/// AnathemaAMFI's log line when it installs its table (tools/m27/kext/AnathemaAMFI/amfi_iface.c). A kext collection
+/// without it has an AnathemaAMFI too old to answer, and then the table below answers every query "no" for good.
+pub const AMFI_TAKE_OVER_TEXT: &[u8] = b"AnathemaAMFI: takes over the AMFI interface";
 
-/// xnu `CS_VALIDATION_CATEGORY_*` (osfmk/kern/cs_blobs.h).
-pub const CS_VALIDATION_CATEGORY_PLATFORM: u32 = 1;
-pub const CS_VALIDATION_CATEGORY_NONE: u32 = 10;
+/// Whether the kext collection's AnathemaAMFI installs its own AMFI interface table.
+pub fn kc_takes_over_amfi(kc: &[u8]) -> bool {
+    kc.windows(AMFI_TAKE_OVER_TEXT.len()).any(|w| w == AMFI_TAKE_OVER_TEXT)
+}
 
-// the platform-only setter: the 8-byte address of csblob_get_platform_binary sits in the padding after the default
-// stub (0x803..0x810 is unused), so the code fits the 0x20 bytes before the entitlement queries at 0x830.
-const AMFI_PLATFORM_FN_OFF: usize = 0x808;
-const AMFI_VALIDATION_CAT_PLATFORM_ONLY: [u8; 32] = [
-    0x48, 0x85, 0xf6, // test rsi, rsi
-    0x74, 0x18, // je ret0
-    0x56, // push rsi (keeps the blob; the stack is 16-byte aligned for the call)
-    0x48, 0x89, 0xf7, // mov rdi, rsi
-    0xff, 0x15, 0xe9, 0xff, 0xff, 0xff, // call [rip - 0x17] = [0x808]: csblob_get_platform_binary(blob)
-    0x5e, // pop rsi
-    0xff, 0xc8, // dec eax          1 -> 0, 0 -> -1
-    0x83, 0xe0, 0x09, // and eax, 9 0 -> 0, -1 -> 9
-    0xff, 0xc0, // inc eax          -> PLATFORM (1) or NONE (10)
-    0x89, 0x86, 0xe0, 0x00, 0x00, 0x00, // mov dword [rsi+0xe0], eax
-    0x31, 0xc0, // ret0: xor eax, eax
-    0xc3, // ret
-];
-
-/// Makes the validation-category setter of a stand-in `write_amfi_standin(.., Some(..))` wrote answer PLATFORM only
-/// for platform code (`csblob_get_platform_binary(blob)` = 1) and NONE for every other signature.
+/// Writes the AMFI interface table the kernel's `amfi` global points at from the start (4 KiB at `va`): 256 slots of
+/// `xor eax, eax; ret`, except the four the kernel calls, which say no: no entitlement held, validation category NONE.
 ///
-/// Without this every blob, ad-hoc ones included, is stamped PLATFORM, and csops CS_OPS_VALIDATION_CATEGORY (17) says
-/// so to anyone who asks. Platform here is what the rest of the stack calls platform: the blob's CS_PLATFORM_BINARY,
-/// which AnathemaAMFI's trust cache mark sets in mac_vnode_check_signature, before `_ubc_cs_blob_add` copies the flags
-/// into the blob and calls this slot. The stand-in verifies no certificate, so it cannot tell Developer ID or App Store
-/// code from ad-hoc code and gives none of them a category of its own (NONE: "matches no other category"). Only use it
-/// while the mark is on (`platform_mark`): without the mark nothing is platform and system code would lose PLATFORM.
-/// TIGHTENS a check.
-pub fn write_amfi_validation_category(buf: &mut [u8], va: u64, csblob_get_platform_binary: u64) {
-    assert!(buf.len() >= 0x1000);
-    buf[AMFI_PLATFORM_FN_OFF..AMFI_PLATFORM_FN_OFF + 8].copy_from_slice(&csblob_get_platform_binary.to_le_bytes());
-    buf[AMFI_VALIDATION_CAT_OFF..AMFI_VALIDATION_CAT_OFF + AMFI_VALIDATION_CAT_PLATFORM_ONLY.len()]
-        .copy_from_slice(&AMFI_VALIDATION_CAT_PLATFORM_ONLY);
-    let cat_va = va + AMFI_VALIDATION_CAT_OFF as u64;
-    buf[AMFI_VALIDATION_CAT_SLOT..AMFI_VALIDATION_CAT_SLOT + 8].copy_from_slice(&cat_va.to_le_bytes());
-}
-
-/// Kernel addresses the team id rule (`tools/amfi_teamid.c`) calls, one set per kernel build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TeamIdSyms {
-    pub csblob_get_platform_binary: u64,
-    /// `csblob_get_addr`: the blob's superblob (`csb_mem_kaddr`)
-    pub csblob_get_addr: u64,
-    /// `csblob_get_size`: its size (`csb_mem_size`)
-    pub csblob_get_size: u64,
-    /// `csblob_get_code_directory`: the CodeDirectory the kernel reads the team id from (`csb_cd`)
-    pub csblob_get_code_directory: u64,
-}
-
-/// The 27.3 kernel's (26C62, KDK 26C60) addresses for the team id rule, from the KDK symbol table.
-pub const TEAMID_SYMS: TeamIdSyms = TeamIdSyms {
-    csblob_get_platform_binary: CSBLOB_GET_PLATFORM_BINARY,
-    csblob_get_addr: 0xffffff80007bf240,
-    csblob_get_size: 0xffffff80007bf230,
-    csblob_get_code_directory: 0xffffff80007bf680,
-};
-
-/// `tools/amfi_teamid.c` built by `NAME=amfi_teamid tools/mkamfi.sh`: offsets of the entry and of the address table.
-const AMFI_TEAMID_BLOB: &[u8] = include_bytes!("amfi_teamid.bin");
-/// Where in the runtime-services stub page (`write_runtime_stub`: table at 0, code at 0x100, the commpage store at
-/// 0x800, loadkexts at 0x900) the team id rule goes: that page's 0x400..0x800 is otherwise unused, and the AMFI page has
-/// no room left.
-pub const AMFI_TEAMID_RT_OFF: usize = 0x400;
-pub const AMFI_TEAMID_ROOM: usize = 0x400;
-
-/// Puts the team id rule in front of slot 0x1a8 of the AMFI stand-in page `amfi`: from then on a signature with no CMS
-/// blob of content (ad hoc, linker-signed) that is not platform code keeps no team id in the kernel, so csops
-/// CS_OPS_TEAMID and SecTaskCopyTeamIdentifier find none (ENOENT), as on a Mac (sec-cleanroom spec 12, 1.2). It then
-/// calls what the slot held before (the validation category setter) and returns its answer. Platform code is left
-/// alone (the kernel keeps no team id for it), so are signatures with a CMS blob: the stand-in verifies no certificate,
-/// so Developer ID programs keep the team id they name. `code` (`AMFI_TEAMID_ROOM` bytes at `code_va`) gets the code.
-/// Only use it while the platform mark is on (`platform_mark`), like the validation category. TIGHTENS a check.
-pub fn write_amfi_team_id_rule(amfi: &mut [u8], code: &mut [u8], code_va: u64, syms: &TeamIdSyms) {
-    assert!(amfi.len() >= 0x1000 && code.len() >= AMFI_TEAMID_BLOB.len() && AMFI_TEAMID_BLOB.len() <= AMFI_TEAMID_ROOM);
-    let next = crate::macho::rd64(amfi, AMFI_VALIDATION_CAT_SLOT);
-    code[..AMFI_TEAMID_BLOB.len()].copy_from_slice(AMFI_TEAMID_BLOB);
-    let at = rd32(AMFI_TEAMID_BLOB, 4) as usize;
-    let addrs = [
-        syms.csblob_get_platform_binary,
-        syms.csblob_get_addr,
-        syms.csblob_get_size,
-        syms.csblob_get_code_directory,
-        next,
-    ];
-    for (i, a) in addrs.iter().enumerate() {
-        code[at + i * 8..at + i * 8 + 8].copy_from_slice(&a.to_le_bytes());
-    }
-    let entry = code_va + rd32(AMFI_TEAMID_BLOB, 0) as u64;
-    amfi[AMFI_VALIDATION_CAT_SLOT..AMFI_VALIDATION_CAT_SLOT + 8].copy_from_slice(&entry.to_le_bytes());
-}
-
-/// Whether AnathemaAMFI's trust cache platform mark is on this boot, and why not.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlatformMark {
-    On,
-    /// anx_tc_platform=0 (or a value that is not plainly a nonzero number)
-    OffByArg,
-    /// the kext collection has no AnathemaAMFI with the default-on marking (main without the trust cache)
-    OffNoMarkCode,
-    /// the marking code is there but its trust cache slot holds no usable list, so it marks nothing
-    OffNoList,
-}
-
-impl PlatformMark {
-    pub fn on(self) -> bool {
-        self == PlatformMark::On
-    }
-    pub fn why(self) -> &'static str {
-        match self {
-            PlatformMark::On => "the trust cache platform mark is on",
-            PlatformMark::OffByArg => "anx_tc_platform=0 turns the trust cache platform mark off",
-            PlatformMark::OffNoMarkCode => "the kext collection has no AnathemaAMFI platform marking",
-            PlatformMark::OffNoList => "AnathemaAMFI has no usable trust cache list, so it marks nothing",
-        }
-    }
-}
-
-/// AnathemaAMFI's room for the trust cache list (AnathemaAMFI/build.sh, trustcache::embed in anathema-media): this
-/// mark, capacity u32, list length u32, then the list.
-pub const TC_SLOT_MARK: &[u8; 16] = b"AnathemaTCSlot1\0";
-/// Only the default-on marking kext (policy.c) carries this text; the opt-in builds before it marked without CS_SIGNED.
-pub const TC_MARK_DEFAULT_ON_TEXT: &[u8] = b"anx_tc_platform=0";
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
-}
-
-// as the kernel reads it (PE_parse_boot_argn): only a plain nonzero decimal or 0x number counts as on, anything odd is
-// off, which here is the side that changes nothing
-fn boot_arg_off(args: &str, name: &str) -> bool {
-    args.split_whitespace().any(|t| {
-        let Some(v) = t.strip_prefix(name).and_then(|r| r.strip_prefix('=')) else { return false };
-        let (digits, radix) = match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
-            Some(h) => (h, 16),
-            None => (v, 10),
-        };
-        !(!digits.is_empty() && digits.chars().all(|c| c.is_digit(radix)) && digits.chars().any(|c| c != '0'))
-    })
-}
-
-// the slot holds one list of the shape the kext accepts (ANTC v1, 64-byte header and trailer, count x 22)
-fn tc_slot_has_list(kc: &[u8]) -> bool {
-    let le32 = |o: usize| kc.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    let Some(at) = find(kc, TC_SLOT_MARK) else { return false };
-    if find(&kc[at + 1..], TC_SLOT_MARK).is_some() {
-        return false;
-    }
-    let head = at + TC_SLOT_MARK.len();
-    let (Some(cap), Some(len)) = (le32(head), le32(head + 4)) else { return false };
-    let list = head + 8;
-    if len < 32 || len > cap || kc.len() < list + len {
-        return false;
-    }
-    let Some(count) = le32(list + 24) else { return false };
-    &kc[list..list + 4] == b"ANTC" && le32(list + 4) == Some(1) && count > 0 && Some(len) == count.checked_mul(22).map(|n| n + 64)
-}
-
-/// Whether AnathemaAMFI marks trust cache code as platform this boot: its default-on marking code is in the kext
-/// collection, its slot holds a list, and anx_tc_platform=0 is not given (what policy.c reads).
-pub fn platform_mark(args: &str, kc: &[u8]) -> PlatformMark {
-    if boot_arg_off(args, "anx_tc_platform") {
-        PlatformMark::OffByArg
-    } else if find(kc, TC_MARK_DEFAULT_ON_TEXT).is_none() {
-        PlatformMark::OffNoMarkCode
-    } else if !tc_slot_has_list(kc) {
-        PlatformMark::OffNoList
-    } else {
-        PlatformMark::On
-    }
-}
-
-/// Writes the AMFI interface stand-in (table of 256 pointers to `xor eax, eax; ret`, plus the entitlement queries and
-/// the validation-category setter) into a 4 KiB page.
-///
-/// `ext` = the kernel addresses the queries call (`AMFI_SYMS` for 27.3); `None` gives the plain table (every slot
-/// `xor eax, eax; ret`). Never hand one kernel's addresses to another: the queries then call into the void.
-pub fn write_amfi_standin(buf: &mut [u8], va: u64, ext: Option<&AmfiSyms>) {
+/// The kernel calls through `amfi` without checking it, so a NULL one would crash. Nothing calls it before AnathemaAMFI
+/// starts (the call log), and AnathemaAMFI then installs its own table (amfi_iface.c), where the rules live
+/// (amfi_rules.c: entitlements from the program's signature, the platform-only families, the category and team id
+/// rules). This table only has to be safe should anything ever ask before that: it refuses.
+pub fn write_amfi_standin(buf: &mut [u8], va: u64) {
     assert!(buf.len() >= 0x1000);
     buf[..0x1000].fill(0);
     let stub_va = va + 0x800;
@@ -332,33 +145,16 @@ pub fn write_amfi_standin(buf: &mut [u8], va: u64, ext: Option<&AmfiSyms>) {
     for i in 0..(0x800 / 8) {
         buf[i * 8..i * 8 + 8].copy_from_slice(&stub_va.to_le_bytes());
     }
-    let Some(syms) = ext else {
-        return;
-    };
-    buf[AMFI_VALIDATION_CAT_OFF..AMFI_VALIDATION_CAT_OFF + AMFI_VALIDATION_CAT_CODE.len()]
-        .copy_from_slice(&AMFI_VALIDATION_CAT_CODE);
-    let cat_va = va + AMFI_VALIDATION_CAT_OFF as u64;
-    buf[AMFI_VALIDATION_CAT_SLOT..AMFI_VALIDATION_CAT_SLOT + 8].copy_from_slice(&cat_va.to_le_bytes());
-
-    let blob = &mut buf[AMFI_ENTITLEMENT_OFF..0x1000];
-    blob[..AMFI_ENTITLEMENT_BLOB.len()].copy_from_slice(AMFI_ENTITLEMENT_BLOB);
-    let at = rd32(blob, 12) as usize;
-    let addrs = [
-        syms.kalloc_data,
-        syms.kfree_data,
-        syms.ubc_cs_blob_get,
-        syms.os_unserialize_xml,
-        syms.safe_meta_cast,
-        syms.osdict_metaclass,
-        syms.osdict_get_object,
-        syms.csproc_get_platform_binary,
-    ];
-    for (i, a) in addrs.iter().enumerate() {
-        blob[at + i * 8..at + i * 8 + 8].copy_from_slice(&a.to_le_bytes());
-    }
-    for (i, slot) in AMFI_ENTITLEMENT_SLOTS.into_iter().enumerate() {
-        let f = va + AMFI_ENTITLEMENT_OFF as u64 + rd32(AMFI_ENTITLEMENT_BLOB, i * 4) as u64;
-        buf[slot..slot + 8].copy_from_slice(&f.to_le_bytes());
+    buf[AMFI_EARLY_NO_OFF..AMFI_EARLY_NO_OFF + AMFI_EARLY_NO.len()].copy_from_slice(&AMFI_EARLY_NO);
+    buf[AMFI_EARLY_NO_OBJECT_OFF..AMFI_EARLY_NO_OBJECT_OFF + AMFI_EARLY_NO_OBJECT.len()].copy_from_slice(&AMFI_EARLY_NO_OBJECT);
+    buf[AMFI_EARLY_CATEGORY_OFF..AMFI_EARLY_CATEGORY_OFF + AMFI_EARLY_CATEGORY.len()].copy_from_slice(&AMFI_EARLY_CATEGORY);
+    for (slot, off) in [
+        (AMFI_SLOT_ADJUST_CONTEXT, AMFI_EARLY_CATEGORY_OFF),
+        (AMFI_SLOT_ENT_BOOL, AMFI_EARLY_NO_OFF),
+        (AMFI_SLOT_ENT_STRING, AMFI_EARLY_NO_OFF),
+        (AMFI_SLOT_ENT_OBJECT, AMFI_EARLY_NO_OBJECT_OFF),
+    ] {
+        buf[slot..slot + 8].copy_from_slice(&(va + off as u64).to_le_bytes());
     }
 }
 

@@ -24,9 +24,8 @@ mod uefi_app {
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
-        write_amfi_validation_category, platform_mark, CSBLOB_GET_PLATFORM_BINARY, write_amfi_team_id_rule, TEAMID_SYMS,
-        AMFI_TEAMID_RT_OFF, AMFI_TEAMID_ROOM, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
-        with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS,
+        kc_takes_over_amfi, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
+        with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
     };
     use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, display_pci_path, usb_map_node};
@@ -1088,7 +1087,7 @@ mod uefi_app {
     static mut FB_STRIDE: u64 = 0;
     static mut SBX_VA: u64 = 0;
 
-    unsafe fn install_kc(blob: &[u8], valcat_platform_only: bool, amfi_trace: bool) {
+    unsafe fn install_kc(blob: &[u8], amfi_trace: bool) {
         let base_va = rd64(blob, 8);
         let total = rd64(blob, 16);
         let blen = rd64(blob, 56) as usize;
@@ -1109,26 +1108,7 @@ mod uefi_app {
         // the last 8 KB of the plist reserve are unused and rwx: room for the stand-in sandbox policy's tables
         SBX_VA = sandbox_tables_va(blob);
         let amfi_va = base_va + blen as u64 - 0x1000;
-        write_amfi_standin(
-            core::slice::from_raw_parts_mut((amfi_va - KBASE) as *mut u8, 0x1000),
-            amfi_va,
-            Some(&AMFI_SYMS),
-        );
-        if valcat_platform_only {
-            write_amfi_validation_category(
-                core::slice::from_raw_parts_mut((amfi_va - KBASE) as *mut u8, 0x1000),
-                amfi_va,
-                CSBLOB_GET_PLATFORM_BINARY,
-            );
-            // the team id rule goes in front of that setter, in the runtime stub page's unused half
-            let code_va = rt_va + AMFI_TEAMID_RT_OFF as u64;
-            write_amfi_team_id_rule(
-                core::slice::from_raw_parts_mut((amfi_va - KBASE) as *mut u8, 0x1000),
-                core::slice::from_raw_parts_mut((code_va - KBASE) as *mut u8, AMFI_TEAMID_ROOM),
-                code_va,
-                &TEAMID_SYMS,
-            );
-        }
+        write_amfi_standin(core::slice::from_raw_parts_mut((amfi_va - KBASE) as *mut u8, 0x1000), amfi_va);
         let mut amfi_table = amfi_va;
         // anx_amfi_trace=1: the call log goes in the plist reserve's unused tail, just below the sandbox tables, when the
         // plist leaves room for it; `amfi` then points at the log's table, which hands every call on to the stand-in
@@ -2127,35 +2107,19 @@ mod uefi_app {
         let cp2_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp2.bin")).unwrap_or_default();
         let cp3_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp3.bin")).unwrap_or_default();
         let mark_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xmark.bin")).unwrap_or_default();
-        // the AMFI stand-in's validation category: PLATFORM only for trust cache (platform) code while the platform
-        // mark is on; without the mark nothing is platform, so every signature keeps PLATFORM as before. TIGHTENS.
-        let tc_mark = platform_mark(&args, &kext_blob);
-        let valcat_platform_only = tc_mark.on();
+        // the AMFI interface: the loader's table refuses everything; AnathemaAMFI installs its own (the rules) when it
+        // starts, before anything asks
+        let amfi_why = if kc_takes_over_amfi(&kext_blob) {
+            "every query refused until AnathemaAMFI installs its table"
+        } else {
+            "AnathemaAMFI in this kext collection does not install a table: every entitlement query is refused"
+        };
+        println!("amfi interface: {}", amfi_why);
+        com1("anathema-xboot: amfi interface: ");
+        com1(amfi_why);
+        com1("\n");
         // diagnostic: log every call the kernel makes through the AMFI interface (tools/amfi_trace.c); no answer changes
         let amfi_trace = args.split_whitespace().any(|a| a == "anx_amfi_trace=1");
-        let valcat_why = if valcat_platform_only {
-            "PLATFORM for platform code only, NONE for every other signature"
-        } else {
-            "PLATFORM for every signature (unchanged)"
-        };
-        println!("amfi validation category: {}: {}", valcat_why, tc_mark.why());
-        com1("anathema-xboot: amfi validation category: ");
-        com1(valcat_why);
-        com1(": ");
-        com1(tc_mark.why());
-        com1("\n");
-        // and the team id: none for a signature no CMS backs (ad hoc, linker-signed), as on a Mac. TIGHTENS.
-        let teamid_why = if valcat_platform_only {
-            "none for ad-hoc and linker-signed code, CMS-signed code keeps its own (not verified)"
-        } else {
-            "every signature keeps the one it names (unchanged)"
-        };
-        println!("amfi team id: {}: {}", teamid_why, tc_mark.why());
-        com1("anathema-xboot: amfi team id: ");
-        com1(teamid_why);
-        com1(": ");
-        com1(tc_mark.why());
-        com1("\n");
         let kern = match parse_kernel(&kernel_file) {
             Ok(k) => k,
             Err(e) => return fail(e),
@@ -2999,7 +2963,7 @@ mod uefi_app {
             paint_band(28, 0x0000_ff00); // green: kernel segments copied
             probe(2);
             if have_kext {
-                install_kc(&kext_blob, valcat_platform_only, amfi_trace);
+                install_kc(&kext_blob, amfi_trace);
             }
             paint_band(40, 0x00ff_ff00); // yellow: kext block installed
             if (want_amd_patch && is_amd) || want_intel_spoof {
