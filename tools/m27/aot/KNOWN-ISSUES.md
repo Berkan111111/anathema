@@ -116,6 +116,7 @@ more than another entry.
 | simd matrices: `simd_inverse` (`__invert_f3` ...) crashed, methods like `-[SCNNode simdTransform]` have a blank @encode and lost their arguments | `main` | `difftest/cases/`: simd_msg.m, accel.m |
 | messages forwarded by a proxy (no method in its class) with struct arguments or results: typed by the receiver's methodSignatureForSelector: | `main` | `difftest/cases/`: objc_misc.m |
 | `float _Complex` libm functions (`cpowf`, `cabsf`): two registers on arm64, one on x86_64 | `main` | `difftest/cases/`: libc_cb.c |
+| `std::stoi` of a non-number, `string::at` past the end and the like aborted instead of throwing | `main` | `difftest/cases/`: cxx_exc.cpp |
 | CLS was wrong in the C backend | `main` | `difftest/cases/`: intops.c |
 | FJCVTZS (every JavaScript engine) was a trap | `main` | `difftest/cases/`: intops.c |
 | `brk`, `udf` and a call through NULL raised SIGABRT: now SIGTRAP, SIGILL and SIGSEGV | `main` | `difftest/cases/`: traps.c |
