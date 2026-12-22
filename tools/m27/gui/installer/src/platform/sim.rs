@@ -64,11 +64,13 @@ pub struct Scenario {
     pub unrecognised: bool,
     /// this PC was not started from a USB drive (a netboot): there is no stick to keep the log on
     pub no_stick: bool,
+    /// the USB drive holds a copy of macOS
+    pub media: bool,
 }
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false }
+        Scenario { boot_entry: String::new(), net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, media: false }
     }
 }
 
@@ -112,6 +114,7 @@ impl Scenario {
                 "unrecognised" => sc.unrecognised = true,
                 "blankusb" => sc.blank_usb = true,
                 "nostick" => sc.no_stick = true,
+                "media" => sc.media = true,
                 _ => return Err(format!("unknown scenario key {k}")),
             }
         }
@@ -417,6 +420,10 @@ impl Platform for Sim {
         if self.sc.leak {
             env.push(("FAKE_CORE_LEAK".into(), "1".into()));
         }
+        // with no network at all, a download without the drive's copy fails as the real one does
+        if self.sc.net == SimNet::Nothing {
+            env.push(("FAKE_CORE_OFFLINE".into(), "1".into()));
+        }
         // beside this program; under `cargo test` the test binary sits one folder below the fake core
         let program = std::env::var_os("ANATHEMA_FAKE_CORE").map(PathBuf::from).unwrap_or_else(|| {
             let beside = me.with_file_name("anathema-fake-core");
@@ -462,6 +469,9 @@ impl Platform for Sim {
     }
     fn temp_dir(&self) -> PathBuf {
         self.dir.clone()
+    }
+    fn media(&self) -> Option<PathBuf> {
+        self.sc.media.then(|| "/dev/sim-usb".into())
     }
 
     fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, note: Note) -> Result<Target, DriveError> {

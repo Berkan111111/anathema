@@ -153,7 +153,12 @@ impl Backend {
         if versions.safe_mode {
             sh.log("warn", "started in safe mode (kernel arguments for PCs that do not come up with the usual ones)");
         }
+        let media = sh.platform.media();
+        if let Some(m) = &media {
+            sh.log("info", format!("the USB drive this PC was started from has a copy of macOS ({}): no connection is needed", m.display()));
+        }
         sh.set(|s| {
+            s.media = media;
             s.hw.ram_mib = ram;
             s.hw.cpus = cpus;
             s.hw.on_battery = battery;
@@ -648,7 +653,8 @@ fn licence_fetch(sh: &Arc<Shared>) {
     let _ = std::fs::remove_dir_all(&cache);
     let mut got = None;
     let mut error = None;
-    let args = vec!["fetch".to_string(), "--cache".into(), cache.display().to_string()];
+    let mut args = vec!["fetch".to_string(), "--cache".into(), cache.display().to_string()];
+    args.extend(media_args(sh));
     let r = core::run(&cmd, &args, None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
         CoreEvent::License { sha256, text } => got = Some((sha256, text)),
         CoreEvent::Error { code, text, hint } if code != "license" => error = Some(if hint.is_empty() { text } else { format!("{text} ({hint})") }),
@@ -676,6 +682,12 @@ fn licence_fetch(sh: &Arc<Shared>) {
     sh.set(|s| s.licence = lic);
 }
 
+/// `fetch --media` when the installer's USB drive has a copy of macOS.
+fn media_args(sh: &Shared) -> Vec<String> {
+    let media = sh.state.lock().unwrap().media.clone();
+    media.map(|m| vec!["--media".to_string(), m.display().to_string()]).unwrap_or_default()
+}
+
 // ---- the installation ------------------------------------------------------------------------------------
 
 struct Run<'a> {
@@ -694,7 +706,8 @@ impl Run<'_> {
     }
     fn begin(&self, id: &str) {
         let i = Self::index(id);
-        self.sh.log("info", format!("stage: {}", eta::STAGES[i].title));
+        let title = self.sh.state.lock().unwrap().install.stages[i].title;
+        self.sh.log("info", format!("stage: {title}"));
         self.sh.set(|s| {
             let st = &mut s.install.stages[i];
             if st.state != StageState::Active {
@@ -852,8 +865,9 @@ impl Run<'_> {
     }
 }
 
-fn fresh_stages() -> Vec<Stage> {
-    eta::STAGES.iter().map(|s| Stage { id: s.id, title: s.title, state: StageState::Pending, done: 0, total: 0, unit: String::new(), rate: None, secs: 0.0, left: 0.0, note: String::new() }).collect()
+fn fresh_stages(from_drive: bool) -> Vec<Stage> {
+    let title = |s: &eta::Spec| if from_drive && s.id == "download" { "Copying macOS from the USB drive…" } else { s.title };
+    eta::STAGES.iter().map(|s| Stage { id: s.id, title: title(s), state: StageState::Pending, done: 0, total: 0, unit: String::new(), rate: None, secs: 0.0, left: 0.0, note: String::new() }).collect()
 }
 
 /// `disk` is Some for a new installation and None to carry on after a failure.
@@ -863,13 +877,14 @@ fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
     let Some(disk) = disk.or_else(|| sh.state.lock().unwrap().install.disk.clone()) else { return };
     let (_, cpus, _) = sh.platform.machine();
     sh.set(|s| {
+        let from_drive = s.media.is_some();
         let i = &mut s.install;
         if resume {
             for st in i.stages.iter_mut().filter(|st| st.state == StageState::Failed) {
                 st.state = StageState::Pending;
             }
         } else {
-            i.stages = fresh_stages();
+            i.stages = fresh_stages(from_drive);
             i.elapsed = 0.0;
             i.fraction = 0.0;
         }
@@ -989,7 +1004,8 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
 
     // 2. the download starts now, while the account is still being typed
     let sha = sh.licence_sha.lock().unwrap().clone();
-    let fetch = vec!["fetch".to_string(), "--cache".into(), cache.clone(), "--accept-license".into(), "--license-sha256".into(), sha];
+    let mut fetch = vec!["fetch".to_string(), "--cache".into(), cache.clone(), "--accept-license".into(), "--license-sha256".into(), sha];
+    fetch.extend(media_args(sh));
     run.core(fetch, None, "download").map_err(|()| "download".to_string())?;
     if stopped() {
         return Err("download".into());
@@ -1000,7 +1016,7 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         let mut a = sh.account.lock().unwrap();
         if a.is_none() {
             sh.set(|s| s.install.waiting_for_account = true);
-            sh.log("info", "the download is done; waiting for the account details");
+            sh.log("info", "macOS is here; waiting for the account details");
         }
         while a.is_none() && !stopped() {
             a = sh.account_cv.wait_timeout(a, Duration::from_millis(500)).unwrap().0;

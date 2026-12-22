@@ -151,6 +151,11 @@ fn main() {
         Some("check") => check(std::env::var("FAKE_CORE_PC").as_deref() == Ok("weak"), std::env::var("FAKE_CORE_PC").as_deref() == Ok("newcpu")),
         Some("fetch") => {
             let accepted = args.iter().any(|a| a == "--accept-license");
+            match opt(&args, "--media") {
+                Some(m) => emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("fake core: taking macOS from {m}")}).to_string()),
+                None if std::env::var_os("FAKE_CORE_OFFLINE").is_some() => fail("network", "Apple's software catalog did not answer: no network", "check the network connection and try again"),
+                None => {}
+            }
             if fail_at == Some("catalog") {
                 std::thread::sleep(Duration::from_secs_f64(1.0 / speed.min(10.0)));
                 fail("network", "Apple's software catalog did not answer: swscan.apple.com: connection timed out", "check the network connection and try again");

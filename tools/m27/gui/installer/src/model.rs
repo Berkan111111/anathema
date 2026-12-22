@@ -799,6 +799,8 @@ pub struct State {
     pub install: Install,
     pub translator: Translator,
     pub versions: Versions,
+    /// The installer's USB drive, when it holds a copy of macOS: nothing has to be downloaded.
+    pub media: Option<std::path::PathBuf>,
     pub log: Log,
     /// raw events of the core, as the debug port relays them
     pub events: VecDeque<(u64, String)>,
@@ -807,7 +809,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), log: Log::default(), events: VecDeque::new(), next_event: 0 }
+        State { start_over: StartOver::Idle, written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 

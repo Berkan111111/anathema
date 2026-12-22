@@ -45,7 +45,7 @@ impl App {
                     let ok = !self.hidden_ssid.trim().is_empty() && (self.wifi_password.is_empty() || self.wifi_password.chars().count() >= 8);
                     Foot::default().back(true).button(Btn::Primary, "Join", ok && s.net.wifi.joining.is_none(), Act::NetJoin)
                 }
-                NetView::Main => Foot::default().back(true).button(Btn::Primary, "Next", s.net.ready(), Act::Next),
+                NetView::Main => Foot::default().back(true).button(Btn::Primary, "Next", s.net.ready() || s.media.is_some(), Act::Next),
             },
             // a PC macOS probably won't start on: the safe choice is the main button, going on is the deliberate one
             Screen::ThisPc if s.hw.done && !self.tried_anyway && self.wont_start().is_some() => {
@@ -99,7 +99,8 @@ impl App {
             ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = S8;
                 w::text(ui, Type::Lead, INK, "Install macOS on this PC.");
-                w::text(ui, Type::Title, INK2, format!("Anathema downloads {MACOS} from Apple and rebuilds it to run on this PC’s hardware."));
+                let how = if self.snap.media.is_some() { format!("Anathema copies {MACOS} from this USB drive") } else { format!("Anathema downloads {MACOS} from Apple") };
+                w::text(ui, Type::Title, INK2, format!("{how} and rebuilds it to run on this PC’s hardware."));
             });
             let (r, _) = ui.allocate_exact_size(vec2(155.0, size.y.max(112.0)), Sense::hover());
             art.paint(ui, pos2(r.center().x - size.x / 2.0, r.center().y - size.y / 2.0), 2.0);
@@ -120,7 +121,11 @@ impl App {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
             bullet(ui, &format!("One internal drive of {} GB or more, which is erased. You choose which one. Nothing is changed until you confirm.", smallest_drive_gb()));
-            bullet(ui, "An internet connection. An Ethernet cable is best. Wi-Fi and a phone’s USB tethering work too. The download is about 10 GB.");
+            if self.snap.media.is_some() {
+                bullet(ui, "No internet connection is needed: this USB drive has a copy of macOS. Keep it plugged in until that has been copied.");
+            } else {
+                bullet(ui, "An internet connection. An Ethernet cable is best. Wi-Fi and a phone’s USB tethering work too. The download is about 10 GB.");
+            }
             bullet(ui, &format!("{}. A few questions first, then it works on its own.", upper_first(&typical)));
         });
         w::notice(ui, Tone::Warn, "", "Early research software. Animations and games may be slow. Wi-Fi and sound are limited. On some PCs macOS won’t start.", |_| {});
@@ -187,6 +192,11 @@ impl App {
             NetView::Main => {}
         }
         let n = self.snap.net.clone();
+        let media = self.snap.media.is_some();
+        if media && !n.ready() {
+            let said = w::para(ui, Type::Title, INK, OFFLINE_OK);
+            w::status(ui, OFFLINE_OK, said.rect);
+        }
         match (&n.phase, &n.apple) {
             (NetPhase::Auto, _) => return w::waiting(ui, "Looking for a connection…", "The network cable is tried first. This takes a few seconds."),
             (NetPhase::Connecting(_), _) => return w::waiting(ui, "Connecting…", "Asking the network for an address. This takes a few seconds."),
@@ -233,6 +243,7 @@ impl App {
                     Some(p) => {
                         w::notice(ui, Tone::Warn, "Not connected yet.", p, |_| {});
                     }
+                    None if media => {}
                     None => {
                         w::para(ui, Type::Title, INK, "macOS is downloaded from Apple, so this PC needs a connection. Plug in an Ethernet cable, or choose a Wi-Fi network.");
                     }
@@ -631,7 +642,8 @@ impl App {
         match self.snap.licence.clone() {
             Licence::Idle | Licence::Loading => w::waiting(ui, "Getting Apple’s license…", "This takes a few seconds."),
             Licence::Failed(e) => {
-                w::notice(ui, Tone::Warn, "Apple’s license couldn’t be checked.", "Check your internet connection, then try again.", |_| {});
+                let next = if self.snap.media.is_some() { "Try again. If it keeps failing, connect this PC to the internet." } else { "Check your internet connection, then try again." };
+                w::notice(ui, Tone::Warn, "Apple’s license couldn’t be checked.", next, |_| {});
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = S12;
                     if w::button(ui, Btn::Plain, "Try again", true).clicked() {
@@ -930,10 +942,13 @@ impl App {
         // the download is already running: say so, quietly
         let i = &self.snap.install;
         if let Some(st) = i.stages.iter().find(|s| s.id == "download") {
+            let media = self.snap.media.is_some();
             let line = match (st.state, i.phase) {
-                (_, Phase::Failed) => "The download has stopped. Finish here: the next screen says what happened.".to_string(),
-                (StageState::Done, _) => "macOS has been downloaded. Installing carries on as soon as you are done here.".to_string(),
+                (_, Phase::Failed) => format!("The {} has stopped. Finish here: the next screen says what happened.", if media { "copy" } else { "download" }),
+                (StageState::Done, _) => format!("macOS has been {}. Installing carries on as soon as you are done here.", if media { "copied from the USB drive" } else { "downloaded" }),
+                (StageState::Active, _) if st.total > 0 && media => format!("macOS is being copied from the USB drive in the meantime: {}. Keep the drive plugged in.", stage_detail(st)),
                 (StageState::Active, _) if st.total > 0 => format!("macOS is downloading in the meantime: {}.", stage_detail(st)),
+                _ if media => "The drive is being prepared, and macOS is copied from the USB drive in the meantime. Keep the USB drive plugged in.".to_string(),
                 _ => "The drive is being prepared, and the download starts in the meantime.".to_string(),
             };
             w::notice(ui, Tone::Note, "", &line, |_| {});
@@ -1046,7 +1061,10 @@ impl App {
             self.log_view(ui);
         }
         if i.phase == Phase::Running {
-            w::para(ui, Type::Body, INK2, "Keep this PC awake and plugged in. Nothing more is needed from you until it is done.");
+            let copying = self.snap.media.is_some() && i.stages.iter().any(|s| s.id == "download" && s.state != StageState::Done);
+            let keep = if copying { "Keep this PC awake and plugged in, and leave the installer’s USB drive in until macOS has been copied from it." } else { "Keep this PC awake and plugged in." };
+            let said = w::para(ui, Type::Body, INK2, format!("{keep} Nothing more is needed from you until it is done."));
+            w::status(ui, keep, said.rect);
         } else if failed {
             w::para(ui, Type::Small, MUTED, self.failed_note());
         }
@@ -1121,6 +1139,9 @@ impl App {
         w::notice(ui, Tone::Note, "", &reminder, |_| {});
     }
 }
+
+/// The network screen's sentence when the USB drive has macOS.
+pub const OFFLINE_OK: &str = "This USB drive has a copy of macOS, so you can go on without a connection.";
 
 // ---- helpers ---------------------------------------------------------------------------------------------
 
@@ -1207,6 +1228,8 @@ pub fn failure_words(f: Option<&Failure>) -> (&'static str, String, &'static str
     let kept = " What was already downloaded is kept.";
     match code {
         "license" => ("Apple’s license couldn’t be checked.", "Check your internet connection, then try again.".into(), "Try again", Act::Retry),
+        // a damaged part of the USB drive's copy, and no network to get it from
+        "media" => ("Part of macOS on the USB drive can’t be read.", format!("Plug in an Ethernet cable or a phone with USB tethering, then try again.{kept}"), "Try again", Act::Retry),
         "network" => ("You appear to be offline.", format!("Connect to the internet, then try again.{kept}"), "Try again", Act::Retry),
         "timeout" => ("This step is taking too long.", "Check your connection, then try again.".into(), "Try again", Act::Retry),
         "fetch" => ("macOS couldn’t be downloaded from Apple.", format!("Check your internet connection, then try again.{kept}"), "Try again", Act::Retry),
