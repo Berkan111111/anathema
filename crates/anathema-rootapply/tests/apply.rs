@@ -327,10 +327,10 @@ fn no_autologin_without_kcpassword() {
 }
 
 /// Every build with the Metal layer in its assets: the Vulkan package at / (its /Library/Anathema/Vulkan part and the
-/// loader's manifests in /usr/local/share/vulkan) and the Metal bundle, root-owned, with IOPresentment still off (fix39).
-/// Folders the system already has keep their owner and mode.
+/// loader's manifests in /usr/local/share/vulkan) and the Metal bundle, root-owned, with IOPresentment still off (fix39)
+/// unless the payload is a --gpu one (gpu/iop). Folders the system already has keep their owner and mode.
 #[test]
-fn metal_layer_in_every_build() {
+fn metal_layer_in_every_build_fix39_only_without_gpu() {
     let work = tmpdir("metal");
     let (pkg, pay) = (work.join("pkg"), work.join("pay"));
     put(&pkg, "Library/Anathema/Vulkan/lib/libvulkan.1.dylib", b"loader");
@@ -356,7 +356,7 @@ fn metal_layer_in_every_build() {
     put(&pay, "Index.plist", b"idx");
 
     let cd = "Library/Preferences/com.apple.CoreDisplay.plist";
-    for gpu in [false] {
+    for gpu in [false, true] {
         if gpu {
             put(&pay, "gpu/iop", b"");
         }

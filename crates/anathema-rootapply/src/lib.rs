@@ -588,12 +588,17 @@ impl Applier {
         self.t.chmod(&p, 0o600);
         say(&format!("fix37: {u} password set, uuid {uuid}"));
 
-        say("== fix39: CoreDisplay IOPresentment off");
-        let cd = "/Library/Preferences/com.apple.CoreDisplay";
-        self.defaults(cd, "useIOP", Value::Boolean(false))?;
-        self.defaults(cd, "useIOP_onIG", Value::Boolean(false))?;
-        self.t.chmod(&format!("{cd}.plist"), 0o644);
-        self.t.chown(&format!("{cd}.plist"), 0, 0);
+        // a --gpu payload (gpu/iop): IOPresentment stays on, for the display pipe
+        if self.pay.join("gpu/iop").is_file() {
+            say("== fix39 left out (--gpu: IOPresentment stays on)");
+        } else {
+            say("== fix39: CoreDisplay IOPresentment off");
+            let cd = "/Library/Preferences/com.apple.CoreDisplay";
+            self.defaults(cd, "useIOP", Value::Boolean(false))?;
+            self.defaults(cd, "useIOP_onIG", Value::Boolean(false))?;
+            self.t.chmod(&format!("{cd}.plist"), 0o644);
+            self.t.chown(&format!("{cd}.plist"), 0, 0);
+        }
 
         // .AppleSetupDone stays removed: WindowServer then lets windows order in before login, and
         // loginwindow still finds the local user, so no Setup Assistant runs
