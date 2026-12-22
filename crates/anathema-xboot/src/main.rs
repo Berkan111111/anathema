@@ -992,12 +992,40 @@ mod uefi_app {
         None
     }
 
+    // the machine's uuid (IOPlatformUUID): the board's, else one made once and kept in NVRAM. It used to be random at
+    // every boot, which gave the user a new data-protection keychain folder and a new key bag at every login
+    fn platform_uuid() -> [u8; 16] {
+        use anathema_xboot::platform_uuid::{choose, smbios_system_uuid, Source};
+        use uefi::runtime::{VariableAttributes, VariableVendor};
+        let vendor = VariableVendor(uefi::guid!("fcd2cebc-9dce-468e-944b-2a8ea37e48d6"));
+        let name = cstr16!("AnathemaPlatformUUID");
+        let mut buf = [0u8; 16];
+        let saved = uefi::runtime::get_variable(name, &vendor, &mut buf).ok().map(|(v, _)| &*v);
+        let (sa, sb) = unsafe { (rdrand64(), rdrand64()) };
+        let mut fresh = [0u8; 16];
+        fresh[..8].copy_from_slice(&sa.to_le_bytes());
+        fresh[8..].copy_from_slice(&sb.to_le_bytes());
+        let (u, src) = choose(smbios_table().and_then(smbios_system_uuid), saved, fresh);
+        let how = match src {
+            Source::Smbios => "smbios",
+            Source::Saved => "kept in nvram",
+            Source::New => match uefi::runtime::set_variable(
+                name,
+                &vendor,
+                VariableAttributes::NON_VOLATILE | VariableAttributes::BOOTSERVICE_ACCESS,
+                &u,
+            ) {
+                Ok(()) => "new, kept in nvram",
+                Err(_) => "new, NOT kept (nvram write failed): changes at the next boot",
+            },
+        };
+        println!("platform uuid: {}", how);
+        u
+    }
+
     fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64, display_dp: Option<&[u8]>, display_extra: &[(&str, &[u8])], extra: &[Vec<u8>]) -> Vec<u8> {
         let seed = random_seed();
-        let (sa, sb) = unsafe { (rdrand64(), rdrand64()) };
-        let mut sysid = [0u8; 16];
-        sysid[..8].copy_from_slice(&sa.to_le_bytes());
-        sysid[8..].copy_from_slice(&sb.to_le_bytes());
+        let sysid = platform_uuid();
         let mut cfg_tables: Vec<([u8; 16], u64)> = Vec::new();
         if let Some(st) = uefi::table::system_table_raw() {
             unsafe {
