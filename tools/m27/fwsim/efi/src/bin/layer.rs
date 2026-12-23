@@ -2,7 +2,8 @@
 //! and changes Boot####, BootOrder and BootNext as the chosen kind of firmware would, then starts what that firmware
 //! would choose. Command line: "<quirk>+<quirk>... <plan> [cold]", see run.py for the quirks and README.md for sources.
 //! The plan has one letter per start: a = nobody presses a key, m = our system from the boot menu, o = the other one
-//! from the boot menu, p = like a, but run.py picks ours in OpenCore's picker, r = the board forgot everything, then as a, l = only list the entries.
+//! from the boot menu, w = like m, but nobody touches our own menu after that, k = like a with somebody at the
+//! keyboard (the countdown takes its time), p = like a, but run.py picks ours in OpenCore's picker, r = the board forgot everything, then as a, l = only list the entries.
 #![no_main]
 #![no_std]
 extern crate alloc;
@@ -16,6 +17,8 @@ use uefi::boot;
 use uefi::prelude::*;
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::runtime::{self, ResetType};
+
+const NETWORK: &str = "UEFI: IP";
 
 /// More restarts than this until a system runs is a loop. The start menu may take 10 when neither clock nor counter help.
 const LOOP: usize = 15;
@@ -80,6 +83,11 @@ mod clock {
         let has = |q: &str| quirks.iter().any(|x| x == q);
         DAY.store(if has("no-clock") { 0 } else if has("same-clock") || has("power-clock") { 1 } else { step as u32 + 1 }, Relaxed);
         SECOND.store(if has("same-clock") { 0 } else { extra as u32 * if has("slow-return") { 90 } else { 20 } }, Relaxed);
+        // the other system restarts the PC by itself after 50 seconds each time, as an update of Windows does
+        if has("quick") {
+            DAY.store(1, Relaxed);
+            SECOND.store(step as u32 * 50 + extra as u32 * 20, Relaxed);
+        }
         unsafe {
             let st = system_table_raw().unwrap().as_ref();
             if has("count-warm") || has("count-double") {
@@ -132,7 +140,21 @@ fn main() -> Status {
     // OVMF's own setup program is not something a board lists between the systems
     for n in entries() {
         if entry(n).is_some_and(|e| e.partition.is_none()) {
-            pc.remove(n);
+            if !entry(n).is_some_and(|e| e.label.starts_with(NETWORK)) {
+                pc.remove(n);
+            }
+        }
+    }
+    // a board that also starts from its network card: two entries, which find nothing there
+    if pc.has("network") && !entries().into_iter().any(|n| entry(n).is_some_and(|e| e.label.starts_with(NETWORK))) {
+        for kind in ["4", "6"] {
+            let mut v = vec![1, 0, 0, 0, 4, 0];
+            v.extend(format!("{NETWORK}{kind} network card\0").encode_utf16().flat_map(u16::to_le_bytes));
+            v.extend([0x7f, 0xff, 4, 0]);
+            let used = entries();
+            let n = (0..=u16::MAX).find(|n| !used.contains(n)).unwrap();
+            set(&boot_name(n), &GLOBAL, &v);
+            set_order(&[order(), vec![n]].concat());
         }
     }
 
@@ -175,7 +197,7 @@ fn main() -> Status {
             delete(KEY, &SIM);
         }
         // somebody who picks macOS needs the countdown to be as long as it is
-        clock::install(&pc.quirks, step, 0, !matches!(letter, 'm' | 'p'));
+        clock::install(&pc.quirks, step, 0, !matches!(letter, 'm' | 'p' | 'k'));
         if cold {
             set(PENDING, &SIM, &[1]);
         }
@@ -256,11 +278,12 @@ impl Pc {
         }
         if self.has("clean-dead") {
             let there = |g: Option<[u8; 16]>| self.d.partitions.iter().any(|p| Some(p.guid) == g);
+            let there = |n: u16| entry(n).is_some_and(|e| there(e.partition) || e.label.starts_with(NETWORK));
             let mut o = order();
-            o.retain(|n| entry(*n).is_some_and(|e| there(e.partition)));
+            o.retain(|n| there(*n));
             set_order(&o);
             for n in entries() {
-                if !entry(n).is_some_and(|e| there(e.partition)) {
+                if !there(n) {
                     self.remove(n);
                 }
             }
@@ -345,7 +368,7 @@ impl Pc {
         // the internal drives as the setup sorts them (here by port), each with its named entries before "UEFI OS"
         if self.has("sort-drives") {
             let mut o = order();
-            o.sort_by_key(|n| (entry(*n).and_then(|e| self.d.partitions.iter().find(|p| Some(p.guid) == e.partition)).map(|p| p.drive.clone()), self.own(*n)));
+            o.sort_by_key(|n| (!entry(*n).is_some_and(|e| e.label.starts_with(NETWORK)), entry(*n).and_then(|e| self.d.partitions.iter().find(|p| Some(p.guid) == e.partition)).map(|p| p.drive.clone()), self.own(*n)));
             set_order(&o);
         }
         // the order made anew from the setup's list of drives
@@ -434,9 +457,9 @@ impl Pc {
             set(SELF_FIRST, &SIM, &[1]);
         }
         let mut choice: Vec<Target> = Vec::new();
-        if letter == 'm' || letter == 'o' {
+        if letter == 'm' || letter == 'w' || letter == 'o' {
             let menu = self.menu();
-            let wanted = menu.into_iter().find(|t| self.d.name(t.partition, &t.path).is_some_and(|n| n == "ours" || n.starts_with("menu")) == (letter == 'm'));
+            let wanted = menu.into_iter().find(|t| self.d.name(t.partition, &t.path).is_some_and(|n| n == "ours" || n.starts_with("menu")) == (letter != 'o'));
             let Some(t) = wanted else {
                 say!("RUN -");
                 return;
@@ -461,6 +484,10 @@ impl Pc {
             choice.extend(self.d.files());
         }
         for t in choice {
+            // Fast Boot: only the drive that is started from gets its drivers
+            if self.has("fast-boot") {
+                self.d.only(t.partition);
+            }
             if self.d.run(&t) {
                 return;
             }

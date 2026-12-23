@@ -95,6 +95,24 @@ impl Drives {
         d.iter().position(|x| **x == self.partitions[partition].drive).unwrap()
     }
 
+    /// Takes the drivers off every drive but this partition's, so its partitions are not there for a program.
+    pub fn only(&self, partition: usize) {
+        let keep = &self.partitions[partition].drive;
+        for h in boot::find_handles::<uefi::proto::media::block::BlockIO>().unwrap_or_default() {
+            let params = OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
+            let Ok(dp) = (unsafe { boot::open_protocol::<DevicePath>(params, OpenProtocolAttributes::GetProtocol) }) else { continue };
+            let mut path = Vec::new();
+            for n in dp.node_iter() {
+                path.extend([n.device_type().0, n.sub_type().0]);
+                path.extend(n.length().to_le_bytes());
+                path.extend(n.data());
+            }
+            if path != *keep && self.partitions.iter().any(|p| p.drive == path) {
+                let _ = boot::disconnect_controller(h, None, None);
+            }
+        }
+    }
+
     pub fn exists(&mut self, t: &Target) -> bool {
         self.name(t.partition, &t.path).is_some()
     }
