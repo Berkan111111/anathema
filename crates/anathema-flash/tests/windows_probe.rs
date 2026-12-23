@@ -59,7 +59,7 @@ fn probe() {
     try_io("1 right after clear", &mut f);
     for _ in 0..30 {
         let c = platform::clear(&f, &[]);
-        let w = f.seek(SeekFrom::Start(0)).and_then(|_| f.write_all(&[0u8; 4096]));
+        let w = f.seek(SeekFrom::Start(0)).and_then(|_| f.write_all(&vec![0u8; 4096]));
         if c.is_err() || w.is_err() {
             say(format!("1b clear {} write {}", code(c), code(w)));
         }
@@ -107,5 +107,26 @@ fn probe() {
         try_io("6 after it", &mut f);
     }
     drop(f);
+    diskpart(&dir, &format!("{select}detach vdisk\n"));
+
+    // as with two sticks written by 0.1.0: the same disk id twice, so Windows keeps the second one offline
+    let mut n = attach();
+    say(format!("7 make a table: {}", ps(&format!("Set-Disk -Number {n} -IsOffline $false; Initialize-Disk -Number {n} -PartitionStyle GPT -ErrorAction SilentlyContinue; $null = New-Partition -DiskNumber {n} -Size 600MB; (Get-Disk -Number {n}).Guid"))));
+    diskpart(&dir, &format!("{select}detach vdisk\n"));
+    let twin = dir.join("twin.vhd");
+    std::fs::copy(&path, &twin).unwrap();
+    n = attach();
+    let other = format!("select vdisk file=\"{}\"\n", twin.display());
+    diskpart(&dir, &format!("{other}attach vdisk\n"));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let m = ps(&format!("(Get-Disk | Where-Object Location -eq '{}').Number", twin.display()));
+    say(format!("7 disks {n} and twin {m}: {}", ps(&format!("Get-Disk -Number {n},{m} | ForEach-Object {{ \"$($_.Number) offline=$($_.IsOffline) reason=$($_.OfflineReason) guid=$($_.Guid)\" }}"))));
+    let mut f = open(&m).unwrap();
+    try_io("7 the twin as it is", &mut f);
+    say(format!("7 clear: {}", code(platform::clear(&f, &[]))));
+    try_io("7b twin after clear", &mut f);
+    say(format!("7c after it: {}", ps(&format!("Get-Disk -Number {m} | ForEach-Object {{ \"offline=$($_.IsOffline) reason=$($_.OfflineReason)\" }}"))));
+    drop(f);
+    diskpart(&dir, &format!("{other}detach vdisk\n"));
     diskpart(&dir, &format!("{select}detach vdisk\n"));
 }
