@@ -7,9 +7,10 @@
 //!
 //! With "Above 4G Decoding" on, the firmware already gave that card a good place above 4 GiB. So if it does not fit
 //! below, the loader takes the 0x2000 out of the boot line, and macOS leaves the card where it is. Where it fits,
-//! nothing changes: those PCs start today. What is free below 4 GiB is taken from the firmware's memory map, the ECAM
-//! window and the bridges' windows. ACPI may know of more that is taken, so this rather says "fits" once too often than
-//! "does not fit" about a PC that works. anxpci64=0 leaves the boot line alone, anxpci64=1 always allows places above 4 GiB.
+//! nothing changes, also if macOS has to move other devices for it: those PCs start today. What is free below 4 GiB is
+//! taken from the firmware's memory map, the ECAM window and the bridges' windows. ACPI may know of more that is
+//! taken, so this rather says "fits" once too often than "does not fit" about a PC that works. anxpci64=0 leaves the
+//! boot line alone, anxpci64=1 always allows places above 4 GiB.
 
 use crate::rebar::{self, Config};
 use alloc::format;
@@ -203,6 +204,13 @@ pub fn fits(needs: &[Need], ram_end: u64, taken: &[Range]) -> bool {
     })
 }
 
+/// What a range takes when macOS places all anew: its size, at a multiple of the largest power of two it can hold and
+/// starts at (a bridge's window is as aligned as the largest BAR in it)
+fn movable(r: &Range) -> Need {
+    let size = r.1 - r.0 + 1;
+    Need { card: (0, 0, 0), size, align: (r.0 & r.0.wrapping_neg()).min(1 << size.ilog2()) }
+}
+
 /// The boot line to use, and what to say about it. `ram_end`: end of the RAM below 4 GiB, `reserved`: what the memory
 /// map has besides RAM (memory the chipset keeps for itself lies above the RAM), `ecam`: the configuration space.
 pub fn with_places_above_4g(args: &str, s: &Survey, ram_end: u64, reserved: &[Range], ecam: Range) -> (String, String) {
@@ -212,9 +220,16 @@ pub fn with_places_above_4g(args: &str, s: &Survey, ram_end: u64, reserved: &[Ra
     }
     // some firmware lists the whole PCI window as reserved: an entry with a PCI device in it is no memory
     let memory = reserved.iter().filter(|r| !s.taken.iter().any(|t| t.0 <= r.1 && r.0 <= t.1));
-    let all: Vec<Range> = memory.chain(&s.taken).chain([&ecam]).copied().collect();
+    let fixed: Vec<Range> = memory.chain([&ecam]).copied().collect();
+    let all: Vec<Range> = fixed.iter().chain(&s.taken).copied().collect();
+    // IOPCIFamily first leaves everything where it is; if a device has no room then, it places all of them anew
+    let anew: Vec<Need> = s.needs.iter().copied().chain(s.taken.iter().map(movable)).collect();
     let why = match s.needs.iter().max_by_key(|n| n.size) {
         _ if choice == Some("1") => String::from("anxpci64=1"),
+        // places above 4 GiB do not help there: IOPCIFamily refuses the size itself
+        _ if !s.too_large.is_empty() => {
+            return (args.into(), String::from("pci64: a graphics card's BAR stays over 1 GiB, boot line left alone"));
+        }
         None => return (args.into(), String::from("pci64: no graphics card above 4 GiB, boot line left alone")),
         Some(n) => {
             let hole = holes(ram_end, &all).into_iter().max_by_key(|h| h.1 - h.0).unwrap_or((0, 0));
@@ -223,7 +238,7 @@ pub fn with_places_above_4g(args: &str, s: &Survey, ram_end: u64, reserved: &[Ra
                 "graphics card {:02x}:{:02x}.{} is above 4 GiB and needs {} MiB in one piece, largest free piece below {:#x}-{:#x}",
                 b, d, f, n.size >> 20, hole.0, hole.1
             );
-            if fits(&s.needs, ram_end, &all) {
+            if fits(&s.needs, ram_end, &all) || fits(&anew, ram_end, &fixed) {
                 return (args.into(), format!("pci64: {}: fits, boot line left alone", text));
             }
             text

@@ -129,6 +129,21 @@ fn pcs_with_room_keep_their_boot_line() {
 }
 
 #[test]
+fn macos_may_move_the_other_devices() {
+    // 0xb0000000-0xdfffffff, in it a device with 256 MiB: in the middle it leaves two holes of 256 MiB, but macOS can
+    // move it to one end (seen in QEMU). With a second one there is no room, wherever they lie
+    let mut pc = a520(256 * MIB);
+    pc.bridge((0, 1, 3), (7, 7), (0xc000_0000, 0xcfff_ffff), None);
+    let s = pc.see();
+    let ecam = (0xe000_0000, 0xefff_ffff);
+    let (line, note) = with_places_above_4g(ARGS, &s, 0xb000_0000, &[], ecam);
+    assert_eq!(line, ARGS, "{note}");
+    pc.bridge((0, 1, 4), (8, 8), (0xb000_0000, 0xbfff_ffff), None);
+    let (line, note) = with_places_above_4g(ARGS, &pc.see(), 0xb000_0000, &[], ecam);
+    assert!(line.contains("npci=0x1000"), "{note}");
+}
+
+#[test]
 fn a_reserved_entry_over_the_pci_window_is_no_memory() {
     let mut s = a520(256 * MIB).see();
     // 0xd0000000 up: room for the card, but the firmware lists all of it as reserved
@@ -185,7 +200,9 @@ fn a_bar_that_stays_too_large_is_named() {
     let mut pc = a520(256 * MIB);
     pc.bar64((6, 0, 0), 0, 0x8_0000_0000, 16 * GIB);
     pc.set((6, 0, 0), 0x100, 0);
-    assert_eq!(pc.see().too_large, [((6, 0, 0), 0, 0x8_0000_0000, 16 * GIB)]);
+    let s = pc.see();
+    assert_eq!(s.too_large, [((6, 0, 0), 0, 0x8_0000_0000, 16 * GIB)]);
+    assert_eq!(with_places_above_4g(ARGS, &s, RAM_END, &RESERVED, ECAM).0, ARGS);
     // graphics in the processor: its BARs have places of their own, and no root port
     let mut pc = Pc::default();
     pc.device((0, 2, 0), 0x9a49_8086, 0x030000);
