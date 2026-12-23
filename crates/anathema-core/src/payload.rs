@@ -463,6 +463,38 @@ mod tests {
         }
     }
 
+    /// Only the chosen layout is enabled in macOS, so it has to type the Latin letters a password may hold. The
+    /// installer offers no Cyrillic, Greek, Arabic or other such layout (make-keymaps.py leaves them out); one that is
+    /// added needs U.S. enabled beside it and the input menu at the login window.
+    #[test]
+    fn every_layout_the_installer_offers_types_latin_letters() {
+        let (mut id, mut letters) = ("", std::collections::BTreeMap::<&str, String>::new());
+        for l in include_str!("../../../tools/m27/gui/installer/assets/keymaps/keymaps.txt").lines() {
+            if let Some(head) = l.strip_prefix('@') {
+                id = head.split('\t').next().unwrap();
+                letters.insert(id, String::new());
+            } else if let Some(c) = l.split(' ').nth(1).filter(|_| l.starts_with(|c: char| c.is_ascii_digit())).and_then(|v| char::from_u32(u32::from_str_radix(v, 16).ok()?)) {
+                letters.get_mut(id).unwrap().push(c);
+            }
+        }
+        for (id, has) in &letters {
+            let missing: String = ('a'..='z').filter(|c| !has.contains(*c)).collect();
+            // these two have no such keys, in the installer and in macOS alike
+            let known = match *id {
+                "az" => "w",
+                "tm" => "cqvx",
+                _ => "",
+            };
+            assert_eq!(missing, known, "{id}");
+        }
+        for id in ["us", "de", "fr", "tr", "lt"] {
+            assert!(letters.contains_key(id), "{id}");
+        }
+        for id in ["ru", "ua", "gr", "ara", "il", "bg", "rs", "th"] {
+            assert!(!letters.contains_key(id), "{id} is offered now: enable U.S. beside it");
+        }
+    }
+
     #[test]
     fn an_unknown_layout_does_not_stop_the_build_or_leave_an_old_one() {
         let d = std::env::temp_dir().join(format!("anathema-keyboard-{}", std::process::id()));
