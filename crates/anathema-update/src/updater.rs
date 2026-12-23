@@ -462,7 +462,7 @@ impl<'a> Updater<'a> {
         });
         if let Err(e) = r {
             self.log(&format!("apply error: {e}"));
-            let restored = if swap_started { self.restore(&m.version, &targets, &mut || ()) } else { self.drop_undo(&targets) };
+            let restored = if swap_started { self.restore(&m.version, &targets, &mut || ()) } else { self.drop_new(&targets) };
             match old_applied {
                 Some(b) => {
                     let _ = write_atomic(&self.paths.applied(), &b, 0o644);
@@ -611,11 +611,21 @@ impl<'a> Updater<'a> {
 
     /// The record that there is something to undo goes first, then the undo files.
     fn drop_undo(&self, targets: &[Target]) -> Result<(), String> {
+        self.drop_files(targets, |t| vec![t.prev(), t.absent(), t.prev_new(), t.new_()])
+    }
+
+    /// What an update that changed no file yet has written. The undo files are still the last update's, which can go
+    /// on being undone.
+    fn drop_new(&self, targets: &[Target]) -> Result<(), String> {
+        self.drop_files(targets, |t| vec![t.prev_new(), t.new_()])
+    }
+
+    fn drop_files(&self, targets: &[Target], which: fn(&Target) -> Vec<String>) -> Result<(), String> {
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
         remove_if(&root, PENDING)?;
         for t in targets {
-            for f in [t.prev(), t.absent(), t.prev_new(), t.new_()] {
+            for f in which(t) {
                 remove_if(&root, &f)?;
             }
         }
