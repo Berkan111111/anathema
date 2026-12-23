@@ -214,6 +214,7 @@ dependencies = [
 name = "anathema-xboot"
 version = "0.1.0"
 dependencies = [
+ "anathema-fat",
  "anathema-media",
  "crc32fast",
  "uefi",

@@ -1742,7 +1742,8 @@ mod uefi_app {
             let mut buf = self.buffer(into.len())?;
             let data = unsafe { core::slice::from_raw_parts_mut(buf.ptr_mut().cast::<u8>(), into.len()) };
             data.fill(0);
-            self.0.read_blocks(self.0.media().media_id(), at / 512, data).map_err(|e| alloc::format!("{}", e.status()))?;
+            let id = self.0.media().media_id();
+            self.0.read_blocks(id, at / 512, data).map_err(|e| alloc::format!("{}", e.status()))?;
             into.copy_from_slice(data);
             Ok(())
         }
