@@ -475,6 +475,120 @@ fn a_connection_that_was_lost_comes_back_by_itself() {
     }
 }
 
+/// The drive could not be prepared and another one is chosen: the login typed for it is the one that is installed.
+#[test]
+fn a_login_typed_again_for_another_drive_is_the_one_that_counts() {
+    let mut st = stage("speed=900,prepare=late");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    st.wait("the failure", |s| s.install.phase == Phase::Failed).unwrap();
+    st.sim.swap_disk();
+    assert!(st.click("Try again"));
+    st.wait("the drive to be refused", |s| s.install.failure.as_ref().is_some_and(|f| f.code == "prepare-check")).unwrap();
+    assert!(st.click("Choose another drive"));
+    st.wait("the stop", |s| s.install.phase == Phase::Stopped).unwrap();
+    assert!(st.click("Look again"));
+    st.settle();
+    if st.app.disk_choice.is_none() {
+        assert!(st.click("500 GB Samsung drive"));
+    }
+    assert!(st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase and install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("User name"));
+    st.key(Key::End, 0.05);
+    st.type_text("2");
+    assert!(st.click("Install"));
+    st.wait("the new login", |s| s.install.user == "ada2").unwrap();
+}
+
+/// The plug falls out in the middle of an installation, and is put back.
+#[test]
+fn a_laptop_that_loses_its_power_adapter_says_so_while_it_installs() {
+    let mut st = stage("speed=20");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    assert_eq!(st.app.screen, Screen::Install);
+    st.sim.unplugged.store(true, Ordering::SeqCst);
+    st.wait("the battery to be noticed", |s| s.hw.on_battery == Some(true)).unwrap();
+    assert!(st.app.backend.state(|s| s.install.phase == Phase::Running));
+    st.sim.unplugged.store(false, Ordering::SeqCst);
+    st.wait("the power to be noticed", |s| s.hw.on_battery != Some(true)).unwrap();
+}
+
+/// The router is away for a while in the middle of the download: the installation waits, goes on by itself and finishes,
+/// by cable and by Wi-Fi.
+#[test]
+fn a_download_outlasts_a_lost_connection_without_a_click() {
+    for net in ["wired", "wifi"] {
+        let mut st = stage(&format!("net={net},speed=100"));
+        if net == "wifi" {
+            st.wait("the scan", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.nets.is_empty()).unwrap();
+            assert!(st.click("Begin"));
+            assert!(st.click("FRITZ!Box 7590 KL"));
+            assert!(st.click("Password"));
+            st.type_text("correct horse");
+            assert!(st.click("Join"));
+            st.wait("the network", |s| s.net.ready()).unwrap();
+            st.app.go(Screen::Welcome);
+        }
+        to_disk_screen(&mut st);
+        confirm_and_fill_account(&mut st);
+        st.wait("the download", |s| s.install.stages.iter().any(|x| x.id == "download" && x.done > 0)).unwrap();
+        st.sim.set_internet(false);
+        st.sim.no_link.store(true, Ordering::SeqCst);
+        let waiting = |s: &State| s.install.stages.iter().any(|x| x.id == "download" && x.note == anathema_installer::backend::NO_NET);
+        st.wait("the wait", waiting).unwrap();
+        // far longer than it asks a server that does not answer: 10 minutes are 6 seconds here
+        st.wait("the loss to be seen", |s| s.net.phase == NetPhase::Offline).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        st.settle();
+        assert!(st.app.backend.state(waiting) && st.app.backend.state(|s| s.install.phase == Phase::Running));
+        assert!(st.widget("Network settings").is_some());
+        st.sim.set_internet(true);
+        st.sim.no_link.store(false, Ordering::SeqCst);
+        st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+        assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done, "{:?}", st.app.backend.state(|s| s.install.failure.clone()));
+        assert_eq!(st.sim.erased.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// The link is there, but nothing beyond the router answers: it asks for ten minutes and then says so, and the way to the
+/// network page leads back.
+#[test]
+fn a_connection_without_an_answer_is_given_up_after_a_while() {
+    let mut st = stage("speed=100");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    st.wait("the download", |s| s.install.stages.iter().any(|x| x.id == "download" && x.done > 0)).unwrap();
+    st.sim.set_internet(false);
+    st.wait("the failure", |s| s.install.phase == Phase::Failed).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.install.failure.clone()).unwrap().code, "fetch");
+    assert!(st.click("Network settings"));
+    assert_eq!(st.app.screen, Screen::Network);
+    assert!(st.click("Next"));
+    assert_eq!(st.app.screen, Screen::Install);
+    st.sim.set_internet(true);
+    assert!(st.click("Try again"));
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);
+}
+
+/// Stopping works while it waits.
+#[test]
+fn an_installation_that_waits_for_the_network_can_be_stopped() {
+    let mut st = stage("speed=100");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    st.wait("the download", |s| s.install.stages.iter().any(|x| x.id == "download" && x.done > 0)).unwrap();
+    st.sim.set_internet(false);
+    st.sim.no_link.store(true, Ordering::SeqCst);
+    st.wait("the loss", |s| s.net.phase == NetPhase::Offline).unwrap();
+    st.app.backend.send(Cmd::InstallStop);
+    st.wait("the stop", |s| s.install.phase == Phase::Stopped).unwrap();
+}
+
 /// Settings made by hand are used again when the cable is back, not thrown away for automatic ones.
 #[test]
 fn settings_by_hand_survive_a_lost_link() {
@@ -1094,4 +1208,17 @@ fn another_system_is_named_and_the_person_chooses_which_one_starts() {
         assert!(said.contains("press Esc, then F9 as the PC starts") && !said.contains(never), "{said}");
         assert_eq!(said.contains("If your PC starts Windows on Samsung SSD 870 anyway"), pick_mac, "only with macOS first: {said}");
     }
+}
+
+#[test]
+fn a_copy_of_the_chosen_drive_is_pointed_out() {
+    use anathema_installer::screens::copy_note;
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    let all = st.app.snap.disks.clone();
+    assert!(all.iter().all(|d| copy_note(&all, d).is_none()), "drives without an id are not copies of each other");
+    st.app.backend.sh.set(|s| s.disks.iter_mut().take(2).for_each(|d| d.guid = "A".into()));
+    st.settle();
+    let all = st.app.snap.disks.clone();
+    assert!(copy_note(&all, &all[0]).unwrap().contains("D1A7C4") && copy_note(&all, &all[1]).unwrap().contains("512345") && copy_note(&all, &all[2]).is_none());
 }

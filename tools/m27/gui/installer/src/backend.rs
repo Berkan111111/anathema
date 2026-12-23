@@ -186,6 +186,10 @@ impl Backend {
         std::thread::Builder::new().name("director".into()).spawn(move || {
             for cmd in rx {
                 let sh = s2.clone();
+                // here and not in the thread: the login typed for this installation may already be the next command
+                if matches!(cmd, Cmd::InstallStart { .. }) {
+                    *sh.account.lock().unwrap() = None;
+                }
                 let name = match &cmd {
                     Cmd::InstallStart { .. } | Cmd::InstallRetry => "install",
                     _ => "worker",
@@ -625,6 +629,12 @@ fn kernel_watch(sh: &Arc<Shared>) {
         for note in sh.platform.notes() {
             sh.log("info", note);
         }
+        // the power adapter comes and goes while the installer runs
+        let battery = sh.platform.machine().2;
+        if battery != sh.state.lock().unwrap().hw.on_battery {
+            sh.log(if battery == Some(true) { "warn" } else { "info" }, if battery == Some(true) { "this PC runs on its battery now" } else { "this PC has power from the wall again" });
+            sh.set(|s| s.hw.on_battery = battery);
+        }
         let (lines, n) = sh.platform.kernel_log(next);
         // what was said before the installer started is history: only what is new is passed on
         let first = next == 0;
@@ -990,6 +1000,67 @@ impl Run<'_> {
     }
 }
 
+/// The connection is there, but Apple does not answer: asked again this often, for this long.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+const GIVE_UP: Duration = Duration::from_secs(600);
+/// `Stage::note` while a stage waits for the internet connection.
+pub const NO_NET: &str = "waiting for the internet connection";
+
+impl Run<'_> {
+    /// `core`, and when it ends because the network went away, again as soon as that is back. The core keeps what it
+    /// finished. Without any connection this waits for as long as it takes: whoever left the PC alone wants it done.
+    fn core_patiently(&self, args: Vec<String>, stdin: Option<&str>, first: &'static str) -> Result<(), ()> {
+        let mut unanswered: Option<Instant> = None;
+        let mut furthest = 0;
+        loop {
+            if self.core(args.clone(), stdin, first).is_ok() {
+                return Ok(());
+            }
+            let code = self.last_error.lock().unwrap().as_ref().map(|e| e.0.clone());
+            if code.as_deref() != Some("fetch") || self.sh.stop.load(Ordering::SeqCst) {
+                return Err(());
+            }
+            // it got further than ever before: the time for giving up starts afresh
+            let (at, done) = self.sh.state.lock().unwrap().install.stages.iter().enumerate().find(|(_, s)| s.state == StageState::Active).map_or((0, 0), |(i, s)| (i, s.done));
+            if done > furthest {
+                (furthest, unanswered) = (done, None);
+            }
+            self.sh.log("warn", "the network does not answer; what is done is kept, and it goes on by itself");
+            self.sh.set(|s| s.install.stages[at].note = NO_NET.into());
+            let again = self.network_back(&mut unanswered);
+            self.sh.set(|s| s.install.stages[at].note.clear());
+            if !again {
+                return Err(());
+            }
+            *self.last_error.lock().unwrap() = None;
+            self.sh.log("info", "trying the network again");
+        }
+    }
+
+    /// Waits for the moment to try again. False: stopped, or there was a connection all the time and no answer.
+    fn network_back(&self, unanswered: &mut Option<Instant>) -> bool {
+        let real = |d: Duration| d.div_f64(self.sh.platform.time_scale().max(1.0));
+        let asked = Instant::now();
+        let mut away = false;
+        loop {
+            if self.sh.stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            if self.sh.state.lock().unwrap().net.phase != NetPhase::Online {
+                away = true;
+                *unanswered = None;
+            } else if away {
+                return true;
+            } else if unanswered.get_or_insert(asked).elapsed() >= real(GIVE_UP) {
+                return false;
+            } else if asked.elapsed() >= real(ASK_AGAIN) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 fn fresh_stages(from_drive: bool) -> Vec<Stage> {
     let title = |s: &eta::Spec| if from_drive && s.id == "download" { "Copying macOS from the USB drive…" } else { s.title };
     eta::STAGES.iter().map(|s| Stage { id: s.id, title: title(s), state: StageState::Pending, done: 0, total: 0, unit: String::new(), rate: None, secs: 0.0, left: 0.0, note: String::new() }).collect()
@@ -998,6 +1069,7 @@ fn fresh_stages(from_drive: bool) -> Vec<Stage> {
 /// `disk` is Some for a new installation and None to carry on after a failure.
 fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
     sh.stop.store(false, Ordering::SeqCst);
+    sh.core.begin();
     let resume = disk.is_none() && sh.target.lock().unwrap().is_some();
     let Some(disk) = disk.or_else(|| sh.state.lock().unwrap().install.disk.clone()) else { return };
     let (_, cpus, _) = sh.platform.machine();
@@ -1131,7 +1203,7 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
     let sha = sh.licence_sha.lock().unwrap().clone();
     let mut fetch = vec!["fetch".to_string(), "--cache".into(), cache.clone(), "--accept-license".into(), "--license-sha256".into(), sha];
     fetch.extend(media_args(sh));
-    run.core(fetch, None, "download").map_err(|()| "download".to_string())?;
+    run.core_patiently(fetch, None, "download").map_err(|()| "download".to_string())?;
     if stopped() {
         return Err("download".into());
     }
@@ -1191,7 +1263,7 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
     if !account.keyboard.is_empty() {
         build.extend(["--keyboard".to_string(), account.keyboard.clone()]);
     }
-    run.core(build, Some(&account.password), "unpack").map_err(|()| {
+    run.core_patiently(build, Some(&account.password), "unpack").map_err(|()| {
         sh.state.lock().unwrap().install.stages.iter().find(|s| s.state == StageState::Active).map(|s| s.id.to_string()).unwrap_or_else(|| "build".into())
     })?;
     if stopped() {

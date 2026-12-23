@@ -308,6 +308,14 @@ pub struct Disk {
     pub loader: bool,
     /// no partitions, but not zeros either: a whole-drive encrypted volume, or a drive whose start was damaged
     pub unrecognised: bool,
+    /// the drive's own id in its table (GPT) or its signature (MBR), empty without one: two drives with the same one are
+    /// copies of each other
+    pub guid: String,
+}
+
+/// The other drives here that are a copy of this one, or that it is a copy of.
+pub fn copies<'a>(all: &'a [Disk], d: &Disk) -> Vec<&'a Disk> {
+    all.iter().filter(|o| o.id != d.id && !d.guid.is_empty() && o.guid == d.guid).collect()
 }
 
 /// What the PC's firmware was told about the new system when the installation ended.
@@ -791,6 +799,7 @@ pub struct Stage {
     pub secs: f64,
     /// seconds it is still expected to take
     pub left: f64,
+    /// what holds this stage up (`backend::NO_NET`), empty when nothing does
     pub note: String,
 }
 
@@ -1132,7 +1141,7 @@ mod place_tests {
     use super::*;
 
     fn gpt_disk(parts: Vec<Part>, size: u64) -> Disk {
-        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false }
+        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() }
     }
     fn part(number: u32, start_gib: u64, gib: u64, kind: &str, name: &str, fs: &str) -> Part {
         Part { number, start: start_gib * GIB, size: gib * GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: kind == "EFI system" || kind == "Microsoft reserved" || kind == "Windows recovery", blank: false, pending: false }

@@ -270,7 +270,7 @@ fn handle(app: &mut App, m: Msg) {
             for d in list {
                 if d["ok"].as_bool().unwrap_or(false) {
                     app.rows.push(Row::of(&d));
-                } else if d["reason"] == "not-alone" {
+                } else if d["reason"] == "not-alone" || d["reason"] == "sector-size" {
                     let r = Row::of(&d);
                     app.alike.push(format!("{} ({}, {:.1} GB): {}", r.name(), r.id, r.size as f64 / 1e9, d["why"].as_str().unwrap_or("")));
                 } else if !d["system"].as_bool().unwrap_or(true) || d["reason"] == "internal-disk" {

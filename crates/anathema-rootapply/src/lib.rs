@@ -609,13 +609,11 @@ impl Applier {
         self.t.chmod(&format!("{cd}.plist"), 0o644);
         self.t.chown(&format!("{cd}.plist"), 0, 0);
 
-        // Without a GPU the saver's video keeps two cores busy and the screen never comes back. This is only the default,
-        // for the login window too: what a person sets in System Settings is their own and comes first.
-        say("== no screen saver unless somebody turns it on");
+        // At the login window nobody's session is open, so there is nothing to lock, and its saver is Apple's video, which
+        // keeps two cores busy without a GPU. In a session the saver stays on, it is the only idle lock.
+        say("== no screen saver at the login window");
         let ss = "/Library/Preferences/com.apple.screensaver";
-        for key in ["idleTime", "loginWindowIdleTime"] {
-            self.defaults(ss, key, Value::Integer(0.into()))?;
-        }
+        self.defaults(ss, "loginWindowIdleTime", Value::Integer(0.into()))?;
         self.t.chmod(&format!("{ss}.plist"), 0o644);
         self.t.chown(&format!("{ss}.plist"), 0, 0);
 
@@ -756,6 +754,11 @@ impl Applier {
         self.t.mkdir_p(&s)?;
         let idx = fs::read(pay.join("Index.plist")).context("reading Index.plist")?;
         self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, None)?;
+        // macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which
+        // needs a GPU and stays white here
+        let s = "/Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store";
+        self.t.mkdir_p(s)?;
+        self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, Some(0))?;
 
         say("== fix273t: the home belongs to the user; container roots exist");
         self.t.chown_r(&uh, 501, 20);

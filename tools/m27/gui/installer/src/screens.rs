@@ -783,6 +783,9 @@ impl App {
                     picked = Some(d.clone());
                 }
                 // what a card cannot hold, because a card is one big button: the choices under the chosen drive
+                if let Some(note) = copy_note(&disks, d).filter(|_| selected) {
+                    w::notice(ui, Tone::Note, "There are two of this drive.", &note, |_| {});
+                }
                 if selected && !regions.is_empty() {
                     ui.horizontal(|ui| {
                         ui.add_space(S12);
@@ -1062,6 +1065,7 @@ impl App {
                 w::text(ui, Type::State, INK, line);
             }
         }
+        let no_net = i.phase == Phase::Running && i.active().is_some_and(|s| s.note == crate::backend::NO_NET);
         if i.phase != Phase::Stopped {
             w::progress(ui, Some(i.fraction), failed);
             // Step {n} of {m}  /  {done} of {total}  /  {percent}%: the parts that are not known are left out
@@ -1078,7 +1082,8 @@ impl App {
             parts.push(format!("{:.0}%", i.fraction * 100.0));
             w::text_nowrap(ui, Type::SysLabel, INK2, parts.join(SEP));
             if i.phase == Phase::Running {
-                let now = i.step_time.as_ref().map(|t| format!(" {}{}", upper_first(t), if t.ends_with('.') { "" } else { "." })).unwrap_or_default();
+                // while it waits for the internet, nobody knows how long the step takes
+                let now = i.step_time.as_ref().filter(|_| !no_net).map(|t| format!(" {}{}", upper_first(t), if t.ends_with('.') { "" } else { "." })).unwrap_or_default();
                 w::para(ui, Type::Small, INK2, format!("{} in all.{now}", upper_first(crate::eta::IN_ALL)));
             }
         }
@@ -1090,6 +1095,15 @@ impl App {
                 ("Working a little slower to keep this PC cool.", "It was getting hot. This takes somewhat longer; nothing is wrong. Good airflow helps: keep the vents clear.")
             };
             w::notice(ui, Tone::Note, title, text, |_| {});
+        }
+        if i.phase == Phase::Running && self.snap.hw.on_battery == Some(true) {
+            w::notice(ui, Tone::Warn, "This PC is running on its battery.", "Plug in the power adapter. If the battery runs out, the installation has to start again.", |_| {});
+        }
+        if no_net {
+            w::notice(ui, Tone::Note, "Waiting for the internet connection.", "It goes on by itself as soon as the connection is back. Everything done so far is kept.", |_| {});
+        }
+        if (no_net || (failed && i.failure.as_ref().is_some_and(|f| matches!(f.code.as_str(), "fetch" | "network")))) && w::link(ui, "Network settings").clicked() {
+            self.go(Screen::Network);
         }
         // every step, those behind and those ahead
         ui.scope(|ui| {
@@ -1111,7 +1125,7 @@ impl App {
         if i.phase == Phase::Running {
             let copying = self.snap.media.is_some() && i.stages.iter().any(|s| s.id == "download" && s.state != StageState::Done);
             let keep = if copying { "Keep this PC awake and plugged in, and leave the installer’s USB drive in until macOS has been copied from it." } else { "Keep this PC awake and plugged in." };
-            let said = w::para(ui, Type::Body, INK2, format!("{keep} Nothing more is needed from you until it is done."));
+            let said = w::para(ui, Type::Body, INK2, if no_net { keep.to_string() } else { format!("{keep} Nothing more is needed from you until it is done.") });
             w::status(ui, keep, said.rect);
         }
         if let Some(Ok(_)) = &i.log_copy {
@@ -1327,6 +1341,16 @@ fn suggest_user(full: &str) -> String {
 pub fn which_drive(d: &Disk) -> String {
     let serial: Vec<char> = d.serial.trim().chars().collect();
     format!("{}  /  {}  /  serial ending {}", d.model, bus_name(d), serial[serial.len().saturating_sub(6)..].iter().collect::<String>())
+}
+
+/// A copy of this drive is in the PC too: easy to take one for the other, and perhaps the two halves of a mirror.
+pub fn copy_note(all: &[Disk], d: &Disk) -> Option<String> {
+    let end = |d: &Disk| {
+        let s: Vec<char> = d.serial.trim().chars().collect();
+        s[s.len().saturating_sub(6)..].iter().collect::<String>()
+    };
+    let names: Vec<String> = copies(all, d).iter().map(|o| format!("the {} with the serial number ending in {}", o.friendly(), end(o))).collect();
+    (!names.is_empty()).then(|| format!("This drive has a copy in this PC: {}. This one’s serial number ends in {}. They may belong together as a mirror (RAID): then changing one damages both. Go on only if you know that they don’t, and that this is the right one.", names.join(" and "), end(d)))
 }
 
 pub fn bus_name(d: &Disk) -> &'static str {

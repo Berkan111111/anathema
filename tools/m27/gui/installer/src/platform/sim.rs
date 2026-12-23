@@ -130,6 +130,10 @@ pub struct Sim {
     /// tests: the cable or the access point is gone, and the router does not hand out addresses (yet)
     pub no_link: AtomicBool,
     pub no_answer: AtomicBool,
+    /// tests: a laptop without its power adapter
+    pub unplugged: AtomicBool,
+    /// tests: nothing beyond the router answers, so the core's downloads fail
+    no_internet: PathBuf,
     /// the interfaces that are asked for an address and have none
     asking: Mutex<std::collections::HashSet<String>>,
     wifi_joined: AtomicBool,
@@ -151,12 +155,21 @@ pub struct Sim {
 }
 
 impl Sim {
+    /// Tests: whether anything beyond the router answers.
+    pub fn set_internet(&self, there: bool) {
+        if there {
+            let _ = std::fs::remove_file(&self.no_internet);
+        } else {
+            std::fs::write(&self.no_internet, b"").expect("the simulated PC's folder");
+        }
+    }
+
     pub fn new(sc: Scenario) -> Sim {
         // one folder for each simulated PC: tests run many of them in one process, at the same time
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -203,6 +216,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "11".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sda".into(),
@@ -218,6 +232,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "12".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sdb".into(),
@@ -233,6 +248,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "13".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sdc".into(),
@@ -248,6 +264,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "14".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sdd".into(),
@@ -263,6 +280,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "15".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
     ]
 }
@@ -400,7 +418,7 @@ impl Platform for Sim {
         }
         d[2].unrecognised = self.sc.unrecognised;
         if self.sc.blank_usb {
-            d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false });
+            d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false, guid: String::new() });
         }
         if self.sc.no_disks {
             d.retain(|d| d.refusal.is_some());
@@ -409,9 +427,9 @@ impl Platform for Sim {
     }
     fn machine(&self) -> (u64, usize, Option<bool>) {
         if self.sc.weak_pc {
-            (3_900, 2, self.sc.battery.then_some(true))
+            (3_900, 2, self.unplugged.load(Ordering::SeqCst).then_some(true))
         } else {
-            (16_000, 8, self.sc.battery.then_some(true))
+            (16_000, 8, self.unplugged.load(Ordering::SeqCst).then_some(true))
         }
     }
     fn cpu_id(&self) -> Option<(u32, u32)> {
@@ -424,6 +442,7 @@ impl Platform for Sim {
     fn core(&self) -> CoreCmd {
         let me = std::env::current_exe().unwrap_or_default();
         let mut env = vec![("FAKE_CORE_SPEED".to_string(), self.sc.speed.to_string())];
+        env.push(("FAKE_CORE_NO_INTERNET".into(), self.no_internet.display().to_string()));
         if let Some(f) = &self.sc.fail {
             env.push(("FAKE_CORE_FAIL".into(), f.clone()));
         }
