@@ -58,6 +58,8 @@ pub struct Shared {
     licence_sha: Mutex<String>,
     macos_size: Mutex<Option<u64>>,
     busy_net: AtomicBool,
+    /// the interfaces that were asked for an address since their link came up, without an answer
+    net_tried: Mutex<std::collections::HashSet<String>>,
     busy_licence: AtomicBool,
     busy_hw: AtomicBool,
     busy_install: AtomicBool,
@@ -145,6 +147,7 @@ impl Backend {
             licence_sha: Mutex::new(String::new()),
             macos_size: Mutex::new(None),
             busy_net: AtomicBool::new(false),
+            net_tried: Mutex::default(),
             busy_licence: AtomicBool::new(false),
             busy_hw: AtomicBool::new(false),
             busy_install: AtomicBool::new(false),
@@ -378,11 +381,12 @@ fn offline(sh: &Shared, problem: Option<String>) {
 
 fn online(sh: &Arc<Shared>, iface: &str, ip: Ipv4, manual: bool) {
     sh.log("info", format!("network: {iface} is up at {} (router {}, DNS {}){}", ip.address, ip.gateway, ip.dns, if manual { ", set by hand" } else { "" }));
-    // one connection at a time: whatever was used before lets go of its address
-    let before = sh.state.lock().unwrap().net.active.clone();
-    if let Some(b) = before.filter(|b| b != iface) {
-        sh.platform.release(&b);
+    // one connection at a time: whatever was used before lets go of its address, and whatever is still being asked for
+    // one stops, or its late answer would take over
+    for i in sh.platform.ifaces().iter().filter(|i| i.name != iface) {
+        sh.platform.release(&i.name);
     }
+    sh.net_tried.lock().unwrap().clear();
     sh.set(|s| {
         s.net.phase = NetPhase::Online;
         s.net.active = Some(iface.to_string());
@@ -450,6 +454,7 @@ fn net_dhcp(sh: &Arc<Shared>, iface: &str) -> bool {
         }
         Err(e) => {
             sh.log("warn", format!("network: no address on {iface}: {e}"));
+            sh.net_tried.lock().unwrap().insert(iface.to_string());
             false
         }
     }
@@ -460,7 +465,10 @@ fn net_static(sh: &Arc<Shared>, iface: &str, ip: Ipv4) {
     sh.platform.link_up(iface);
     match sh.platform.apply_static(iface, &ip) {
         Ok(()) => online(sh, iface, ip, true),
-        Err(e) => offline(sh, Some(format!("Those settings could not be used: {e}."))),
+        Err(e) => {
+            sh.log("warn", format!("network settings: {e}"));
+            offline(sh, Some("Those settings didn’t work. Check the numbers and try again.".into()))
+        }
     }
 }
 
@@ -526,6 +534,9 @@ fn wifi_scan(sh: &Arc<Shared>) {
         return;
     }
     let r = sh.platform.wifi_scan(&iface);
+    if let Err(e) = &r {
+        sh.log("warn", format!("wifi: looking for networks failed: {e}"));
+    }
     sh.set(|s| {
         s.net.wifi.scanning = false;
         s.net.wifi.scanned = true;
@@ -537,7 +548,7 @@ fn wifi_scan(sh: &Arc<Shared>) {
                 nets.retain(|n| !n.ssid.is_empty() && seen.insert(n.ssid.clone()));
                 s.net.wifi.nets = nets;
             }
-            Err(e) => s.net.wifi.error = Some(format!("Looking for Wi-Fi networks failed: {e}.")),
+            Err(_) => s.net.wifi.error = Some("Couldn’t look for Wi-Fi networks. Try again, or use a cable.".into()),
         }
     });
 }
@@ -557,7 +568,6 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
             sh.set(|s| {
                 s.net.wifi.joining = None;
                 if !ok {
-                    s.net.wifi.connected = None;
                     s.net.wifi.error = Some(format!("Joined \"{}\", but the network did not give this PC an address.", net.ssid));
                     s.net.phase = NetPhase::Offline;
                 }
@@ -568,7 +578,10 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
                 JoinError::WrongPassword => "That password did not work. Check it and try again.".to_string(),
                 JoinError::NotFound => format!("\"{}\" is no longer in range.", net.ssid),
                 JoinError::Timeout => format!("\"{}\" did not answer in time. Try again, or move closer to the router.", net.ssid),
-                JoinError::Other(t) => format!("Could not join \"{}\": {t}.", net.ssid),
+                JoinError::Other(t) => {
+                    sh.log("warn", format!("wifi: joining failed: {t}"));
+                    format!("Couldn’t join \"{}\". Check the password and try again, or use a cable.", net.ssid)
+                }
             };
             sh.log("warn", format!("wifi: {text}"));
             sh.set(|s| {
@@ -590,8 +603,8 @@ fn fetch_b43(sh: &Arc<Shared>, legacy: bool) {
     let r = sh.platform.fetch_b43_firmware(legacy, &note);
     sh.set(|s| {
         s.net.wifi.fetching = None;
-        if let Err(e) = &r {
-            s.net.wifi.error = Some(format!("The firmware could not be fetched: {e}."));
+        if r.is_err() {
+            s.net.wifi.error = Some("The Wi-Fi files couldn’t be downloaded. Check the cable or phone connection and try again.".into());
         }
     });
     if let Err(e) = &r {
@@ -603,7 +616,6 @@ fn fetch_b43(sh: &Arc<Shared>, legacy: bool) {
     }
 }
 
-/// Follows cables being plugged in and pulled out, so the user never has to press "try again" for that.
 /// What the kernel says about heat, hardware faults, the power button and going down goes into the installer's own
 /// log as it happens (the whole kernel log is there for the asking: `logs --source kernel`).
 fn kernel_watch(sh: &Arc<Shared>) {
@@ -631,38 +643,85 @@ fn kernel_watch(sh: &Arc<Shared>) {
     }
 }
 
+/// Follows cables being plugged in and pulled out and a Wi-Fi network going and coming back, so the user never has to
+/// press "try again" for that. A router that restarts brings the link back long before it hands out addresses: after the
+/// one attempt somebody waits for, the question stays open, and an answer that comes later is taken then.
 fn net_watch(sh: &Arc<Shared>) {
-    let mut had_link = false;
+    // settings by hand are used again when their link comes back
+    let mut by_hand: Option<(String, Ipv4)> = None;
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let ifs = refresh_ifaces(sh);
-        let link = ifs.iter().any(|i| i.kind != IfKind::Wifi && i.carrier);
-        let (phase, active, wifi_known) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.active.clone(), s.net.wifi.iface.is_some()) };
+        let (phase, active, ip, manual, wifi_known) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.active.clone(), s.net.ip.clone(), s.net.manual, s.net.wifi.iface.is_some()) };
         // a Wi-Fi adapter that appears later (a USB one plugged in, a driver that took its time) is scanned at once
         if phase == NetPhase::Offline && !wifi_known && ifs.iter().any(|i| i.kind == IfKind::Wifi) {
             sh.log("info", "network: a Wi-Fi adapter appeared");
             let sh = sh.clone();
             std::thread::spawn(move || wifi_prepare(&sh));
         }
+        // a link that went away gets a new attempt when it is back
+        let linked = |n: &str| ifs.iter().any(|i| i.name == n && i.carrier);
+        sh.net_tried.lock().unwrap().retain(|n| linked(n));
         match phase {
-            NetPhase::Offline if link && !had_link => {
-                sh.log("info", "network: a cable was plugged in");
-                let sh = sh.clone();
-                std::thread::spawn(move || net_auto_then_wifi(&sh));
+            NetPhase::Offline if !sh.busy_net.load(Ordering::SeqCst) => {
+                let up: Vec<String> = ifs.iter().filter(|i| i.carrier).map(|i| i.name.clone()).collect();
+                let new = { let tried = sh.net_tried.lock().unwrap(); up.iter().find(|n| !tried.contains(*n)).cloned() };
+                if let Some(name) = new {
+                    let fixed = by_hand.clone().filter(|(n, _)| *n == name).map(|(_, ip)| ip);
+                    let sh = sh.clone();
+                    std::thread::spawn(move || guarded(&sh.busy_net, || net_back(&sh, &name, fixed)));
+                } else if let Some((name, ip)) = up.into_iter().find_map(|n| sh.platform.lease(&n).map(|ip| (n, ip))) {
+                    let sh = sh.clone();
+                    std::thread::spawn(move || {
+                        guarded(&sh.busy_net, || {
+                            if sh.state.lock().unwrap().net.phase == NetPhase::Offline {
+                                online(&sh, &name, ip, false);
+                            }
+                        })
+                    });
+                }
             }
             NetPhase::Online => {
-                let gone = active.as_ref().is_some_and(|a| !ifs.iter().any(|i| &i.name == a && i.carrier));
+                if let Some(a) = &active {
+                    by_hand = manual.then(|| (a.clone(), ip));
+                }
+                let gone = active.as_ref().is_some_and(|a| !linked(a));
                 if gone && !sh.busy_net.load(Ordering::SeqCst) {
                     offline(sh, Some("The network connection was lost.".into()));
                 }
             }
             _ => {}
         }
-        had_link = link;
+    }
+}
+
+/// A cable was plugged in, or a connection that was lost has its link again.
+fn net_back(sh: &Arc<Shared>, iface: &str, fixed: Option<Ipv4>) {
+    sh.log("info", format!("network: {iface} has a link"));
+    // one attempt for each time the link comes up, however it ends
+    sh.net_tried.lock().unwrap().insert(iface.to_string());
+    if let Some(ip) = fixed {
+        return net_static(sh, iface, ip);
+    }
+    if !net_dhcp(sh, iface) {
+        offline(sh, Some("This PC has a link to the network, but no address yet. It keeps asking. If you just restarted your router, wait a moment.".into()));
     }
 }
 
 // ---- this PC, the licence ------------------------------------------------------------------------------------
+
+/// Intel family 6 models of the 12th to 14th generation Core processors: Alder Lake (0x97, 0x9a) and Raptor Lake
+/// (0xb7, 0xba, 0xbf).
+const STOPS_STARTING: [u32; 5] = [0x97, 0x9a, 0xb7, 0xba, 0xbf];
+/// Low-power Pentium, Celeron and Atom: Bonnell and Saltwell (0x1c, 0x26, 0x27, 0x35, 0x36), Silvermont (0x37, 0x4a,
+/// 0x4d), Airmont (0x4c, 0x5a), Goldmont (0x5c, 0x5f, 0x7a), Tremont (0x86, 0x96, 0x9c, Lakefield's 0x8a) and Gracemont
+/// alone (0xbe, the N100). A Pentium N3710 (0x4c) stopped right after the loader handed over; the others are its kin.
+const LOW_POWER: [u32; 18] = [0x1c, 0x26, 0x27, 0x35, 0x36, 0x37, 0x4a, 0x4d, 0x4c, 0x5a, 0x5c, 0x5f, 0x7a, 0x86, 0x96, 0x9c, 0x8a, 0xbe];
+
+/// Whether macOS most likely doesn't start on this Intel processor, by family and model.
+fn most_likely_stops((family, model): (u32, u32)) -> bool {
+    family == 6 && (STOPS_STARTING.contains(&model) || LOW_POWER.contains(&model))
+}
 
 fn hw_check(sh: &Arc<Shared>) {
     sh.set(|s| {
@@ -689,6 +748,14 @@ fn hw_check(sh: &Arc<Shared>) {
         CoreEvent::Text(t) => sh.core_log("info", t),
         _ => {}
     });
+    // the core marks every Intel model the macOS kernel has no entry for. The loader presents those as an older one, and
+    // only the 12th to 14th generation and the low-power ones are known to stop all the same; the others are simply untried
+    let id = sh.platform.cpu_id();
+    for i in &mut items {
+        if i.item == "cpu" && i.status == Support::Unsupported && i.detail.contains("kernel does not know") && !id.is_some_and(most_likely_stops) {
+            i.status = Support::Unknown;
+        }
+    }
     let error = match r {
         Ok(0) => None,
         Ok(c) => Some(format!("the hardware check stopped (exit {c})")),
@@ -1259,6 +1326,7 @@ fn ticker(run: &Run, done: &AtomicBool) {
     let mut n = 0u32;
     let mut cooling = crate::cooling::Cooling::default();
     let mut no_speed_control = false;
+    let mut calm = eta::Calm::default();
     while !done.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(250));
         let dt = last.elapsed().as_secs_f64() * sh.platform.time_scale();
@@ -1319,6 +1387,16 @@ fn ticker(run: &Run, done: &AtomicBool) {
             for st in i.stages.iter_mut().filter(|st| st.state == StageState::Active) {
                 st.secs += dt;
             }
+            let copying = i.stages.iter().any(|st| st.id == "download" && st.title.starts_with("Copying"));
+            i.step_time = i.stages.iter().position(|st| st.state == StageState::Active).and_then(|k| {
+                let st = &i.stages[k];
+                match calm.see(k, now, st.done, st.total, st.id == "download") {
+                    eta::StepTime::Unknown => None,
+                    eta::StepTime::Left(words) => Some(format!("{} left in this step", words)),
+                    eta::StepTime::Waiting if copying => Some("Waiting for the USB drive. The time will show when it moves again.".into()),
+                    eta::StepTime::Waiting => Some("Waiting for the download. The time will show when it moves again.".into()),
+                }
+            });
             let (left, rough, fraction) = est.update(&mut i.stages, now);
             i.eta = Some(left);
             i.eta_rough = rough;
@@ -1337,4 +1415,22 @@ fn ticker(run: &Run, done: &AtomicBool) {
         let _ = sh.platform.set_speed(100);
     }
     sh.set(|s| s.install.cooling = crate::cooling::Cooling::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::most_likely_stops;
+
+    #[test]
+    fn low_power_and_12th_to_14th_generation_processors_get_the_warning() {
+        // Pentium N3710 (the reported one), Celeron N3350, N4020, N5105, an Atom Z3735F, the N100, i5-12400, i5-1340P
+        for m in [0x4c, 0x5c, 0x7a, 0x9c, 0x37, 0xbe, 0x97, 0xba] {
+            assert!(most_likely_stops((6, m)), "{m:#x}");
+        }
+        // the kernel's own list, and models nobody has told us about (11th generation, Broadwell-E)
+        for m in [0x3c, 0x8e, 0x9e, 0xa5, 0x8c, 0xa7, 0x4f] {
+            assert!(!most_likely_stops((6, m)), "{m:#x}");
+        }
+        assert!(!most_likely_stops((25, 0x4c)), "another family's model with the same number");
+    }
 }

@@ -442,6 +442,61 @@ fn the_network_wizard_appears_only_when_the_cable_fails() {
     assert_eq!(st.app.backend.state(|s| s.net.ip.dns.clone()), "10.20.0.1", "an empty DNS field means the router");
 }
 
+/// The router restarts: the link is back long before anything hands out addresses. The installer goes on asking and is
+/// connected again without anybody touching it, by cable and by Wi-Fi.
+#[test]
+fn a_connection_that_was_lost_comes_back_by_itself() {
+    for net in ["wired", "wifi"] {
+        let mut st = stage(&format!("net={net},speed=900"));
+        if net == "wifi" {
+            st.wait("the scan", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.nets.is_empty()).unwrap();
+            assert!(st.click("Begin"));
+            assert!(st.click("FRITZ!Box 7590 KL"));
+            assert!(st.click("Password"));
+            st.type_text("correct horse");
+            assert!(st.click("Join"));
+        }
+        st.wait("the network", |s| s.net.ready()).unwrap();
+        st.sim.no_link.store(true, Ordering::SeqCst);
+        st.sim.no_answer.store(true, Ordering::SeqCst);
+        st.wait("the loss", |s| s.net.phase == NetPhase::Offline).unwrap();
+        st.sim.no_link.store(false, Ordering::SeqCst);
+        st.wait("the attempt without an answer", |s| s.net.phase == NetPhase::Offline && s.net.problem.as_deref().is_some_and(|p| p.contains("keeps asking"))).unwrap();
+        st.sim.no_answer.store(false, Ordering::SeqCst);
+        st.wait("the late answer", |s| s.net.ready()).unwrap();
+        if net == "wifi" {
+            assert_eq!(st.app.backend.state(|s| s.net.wifi.connected.clone()).as_deref(), Some("FRITZ!Box 7590 KL"));
+        }
+        // a short drop, with an answer at once
+        st.sim.no_link.store(true, Ordering::SeqCst);
+        st.wait("the second loss", |s| s.net.phase == NetPhase::Offline).unwrap();
+        st.sim.no_link.store(false, Ordering::SeqCst);
+        st.wait("the connection", |s| s.net.ready()).unwrap();
+    }
+}
+
+/// Settings made by hand are used again when the cable is back, not thrown away for automatic ones.
+#[test]
+fn settings_by_hand_survive_a_lost_link() {
+    let mut st = stage("net=nodhcp,speed=900");
+    st.wait("the attempt", |s| s.net.phase == NetPhase::Offline).unwrap();
+    assert!(st.click("Begin"));
+    assert!(st.click("Settings by hand"));
+    assert!(st.click("IP address"));
+    st.type_text("10.20.0.57");
+    assert!(st.click("Router"));
+    st.type_text("10.20.0.1");
+    assert!(st.click("Use these settings"));
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    // the watch looks every two seconds
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    st.sim.no_link.store(true, Ordering::SeqCst);
+    st.wait("the loss", |s| s.net.phase == NetPhase::Offline).unwrap();
+    st.sim.no_link.store(false, Ordering::SeqCst);
+    st.wait("the network again", |s| s.net.ready()).unwrap();
+    assert_eq!(st.app.backend.state(|s| (s.net.ip.address.clone(), s.net.manual)), ("10.20.0.57".to_string(), true));
+}
+
 /// Settings by hand are taken while the installer is still looking for Wi-Fi networks. (They were dropped without a
 /// word: the scan that follows a failed automatic attempt held the network guard for as long as it ran.)
 #[test]
@@ -560,7 +615,7 @@ fn a_processor_the_kernel_does_not_know_gets_a_warning_and_a_safe_main_button() 
     st.wait("the hardware check", |s| s.hw.done).unwrap();
     st.settle();
     let warn = st.app.wont_start().expect("a warning for this processor");
-    assert!(warn.why.contains("doesn’t know this PC’s processor") && warn.why.contains("12th generation") && warn.why.contains("macOS won’t start"), "{}", warn.why);
+    assert!(warn.why.starts_with("macOS most likely doesn’t start on this processor"), "{}", warn.why);
     assert!(warn.why.contains("i5-13400"), "the processor is named: {}", warn.why);
     // there is no plain "Next": the two buttons are the safe one and the deliberate one
     assert!(st.widget("Next").is_none());
@@ -595,7 +650,7 @@ fn try_anyway_goes_on_is_recorded_and_the_erase_question_says_it_again() {
     assert_eq!(st.app.screen, Screen::Disk);
     st.wait("the disks", |s| s.disks_loaded).unwrap();
     // the warning is still what the erase question will say
-    assert_eq!(st.app.wont_start().map(|w| w.short), Some("macOS probably won’t start on this PC’s processor.".to_string()));
+    assert_eq!(st.app.wont_start().map(|w| w.short), Some("macOS most likely doesn’t start on this PC’s processor.".to_string()));
 }
 
 /// The sample PC (a Haswell Intel) sees no warning and the plain "Next".
@@ -643,6 +698,37 @@ fn a_full_name_the_core_would_refuse_is_refused_on_the_account_screen() {
     st.key(Key::Backspace, 0.05);
     assert!(st.click("Install"));
     assert_eq!(st.app.screen, Screen::Install);
+}
+
+/// Apple's own names are taken in any spelling: the drive does not tell Shared from shared, and the core would stop at the
+/// very end.
+#[test]
+fn a_user_name_macos_has_already_is_refused_on_the_account_screen() {
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account_as(&mut st, "Shared");
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("User name"));
+    st.key(Key::End, 0.05);
+    st.type_text("1");
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Install);
+}
+
+fn confirm_and_fill_account_as(st: &mut Stage, user: &str) {
+    assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase and install"));
+    assert!(st.click("User name"));
+    st.type_text(user);
+    assert!(st.click("Full name"));
+    st.type_text("Ada Lovelace");
+    assert!(st.click("Password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Repeat password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Install"));
 }
 
 // ---- installing beside other systems, starting over, the log on the stick, a blank USB drive -------------------------

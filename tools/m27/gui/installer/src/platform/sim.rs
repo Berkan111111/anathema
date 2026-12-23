@@ -127,6 +127,11 @@ impl Scenario {
 
 pub struct Sim {
     pub sc: Scenario,
+    /// tests: the cable or the access point is gone, and the router does not hand out addresses (yet)
+    pub no_link: AtomicBool,
+    pub no_answer: AtomicBool,
+    /// the interfaces that are asked for an address and have none
+    asking: Mutex<std::collections::HashSet<String>>,
     wifi_joined: AtomicBool,
     b43_fetched: AtomicBool,
     static_ok: AtomicBool,
@@ -151,7 +156,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { sc, wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -284,8 +289,8 @@ impl Platform for Sim {
     }
 
     fn ifaces(&self) -> Vec<Iface> {
-        let wired = |carrier| Iface { name: "enp3s0".into(), kind: IfKind::Wired, carrier, driver: "r8169".into() };
-        let wifi = || Iface { name: "wlan0".into(), kind: IfKind::Wifi, carrier: self.wifi_joined.load(Ordering::SeqCst), driver: "iwlwifi".into() };
+        let wired = |carrier| Iface { name: "enp3s0".into(), kind: IfKind::Wired, carrier: carrier && !self.no_link.load(Ordering::SeqCst), driver: "r8169".into() };
+        let wifi = || Iface { name: "wlan0".into(), kind: IfKind::Wifi, carrier: self.wifi_joined.load(Ordering::SeqCst) && !self.no_link.load(Ordering::SeqCst), driver: "iwlwifi".into() };
         match self.sc.net {
             SimNet::Wired | SimNet::NoDhcp | SimNet::Blocked | SimNet::NoDns => vec![wired(true), wifi()],
             SimNet::Wifi => vec![wired(false), wifi()],
@@ -298,23 +303,33 @@ impl Platform for Sim {
     fn link_up(&self, _iface: &str) {}
     fn dhcp(&self, iface: &str, _wait: Duration) -> Result<Ipv4, String> {
         self.pause(1.5);
+        self.asking.lock().unwrap().insert(iface.to_string());
+        self.lease(iface).ok_or_else(|| "no answer from a DHCP server yet".to_string())
+    }
+    fn lease(&self, iface: &str) -> Option<Ipv4> {
+        if self.no_link.load(Ordering::SeqCst) || self.no_answer.load(Ordering::SeqCst) || !self.asking.lock().unwrap().contains(iface) {
+            return None;
+        }
         let lease = Ipv4 { address: "192.168.1.57".into(), mask: "255.255.255.0".into(), gateway: "192.168.1.1".into(), dns: "192.168.1.1".into() };
         match (self.sc.net, iface) {
-            (SimNet::NoDhcp, _) => Err("no answer from a DHCP server".into()),
-            (_, "wlan0") if self.wifi_joined.load(Ordering::SeqCst) => Ok(Ipv4 { address: "192.168.178.23".into(), gateway: "192.168.178.1".into(), dns: "192.168.178.1".into(), ..lease }),
-            (SimNet::Wired | SimNet::Blocked | SimNet::NoDns, "enp3s0") => Ok(lease),
-            _ => Err("no link".into()),
+            (SimNet::NoDhcp, _) => None,
+            (_, "wlan0") if self.wifi_joined.load(Ordering::SeqCst) => Some(Ipv4 { address: "192.168.178.23".into(), gateway: "192.168.178.1".into(), dns: "192.168.178.1".into(), ..lease }),
+            (SimNet::Wired | SimNet::Blocked | SimNet::NoDns, "enp3s0") => Some(lease),
+            _ => None,
         }
     }
-    fn apply_static(&self, _iface: &str, ip: &Ipv4) -> Result<(), String> {
+    fn apply_static(&self, iface: &str, ip: &Ipv4) -> Result<(), String> {
         self.pause(0.5);
+        self.release(iface);
         if ip.address.parse::<std::net::Ipv4Addr>().is_err() {
             return Err(format!("{} is not an IPv4 address", ip.address));
         }
         self.static_ok.store(true, Ordering::SeqCst);
         Ok(())
     }
-    fn release(&self, _iface: &str) {}
+    fn release(&self, iface: &str) {
+        self.asking.lock().unwrap().remove(iface);
+    }
     fn wifi_gaps(&self) -> Vec<WifiGap> {
         match self.sc.net {
             SimNet::B43 if !self.b43_fetched.load(Ordering::SeqCst) => vec![WifiGap::NeedsB43Firmware { chip: "Broadcom BCM4322".into(), legacy: false }],

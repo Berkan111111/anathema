@@ -50,8 +50,9 @@ const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 "#;
-/// Names the whole system; system-vX.Y.Z releases compare to it.
-const SYSTEM_VERSION: &str = "0.1.0";
+/// Names the whole system; system-vX.Y.Z releases compare to it. It is the version of the installer that ships these
+/// files, or a fresh install would be offered an older update (a test in anathema-flash compares the two).
+pub const SYSTEM_VERSION: &str = "0.1.2";
 const LOADER_MANIFEST: &str = include_str!("../../anathema-xboot/Cargo.toml");
 
 /// YYYY-MM-DD (UTC) of a Unix time.
@@ -607,6 +608,16 @@ impl Applier {
         self.defaults(cd, "useIOP_onIG", Value::Boolean(false))?;
         self.t.chmod(&format!("{cd}.plist"), 0o644);
         self.t.chown(&format!("{cd}.plist"), 0, 0);
+
+        // Without a GPU the saver's video keeps two cores busy and the screen never comes back. This is only the default,
+        // for the login window too: what a person sets in System Settings is their own and comes first.
+        say("== no screen saver unless somebody turns it on");
+        let ss = "/Library/Preferences/com.apple.screensaver";
+        for key in ["idleTime", "loginWindowIdleTime"] {
+            self.defaults(ss, key, Value::Integer(0.into()))?;
+        }
+        self.t.chmod(&format!("{ss}.plist"), 0o644);
+        self.t.chown(&format!("{ss}.plist"), 0, 0);
 
         // .AppleSetupDone stays removed: WindowServer then lets windows order in before login, and
         // loginwindow still finds the local user, so no Setup Assistant runs
