@@ -69,7 +69,7 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 7] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 9] = [
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
     ("AnathemaEM.kext", "net.summyt.anathema.em"),
@@ -77,10 +77,16 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 7] = [
     ("AnathemaRE.kext", "net.summyt.anathema.re"),
     ("AnathemaHDA.kext", "net.summyt.anathema.hda"),
     ("AnathemaFB.kext", "net.summyt.anathema.fb"),
+    // Intel Wi-Fi, one of the two (both match the same cards): a real Wi-Fi interface, or a plain Ethernet one to try a card
+    ("AnxWiFi80211.kext", IO80211_DRIVER),
+    ("AnathemaWiFi.kext", "net.summyt.anathema.wifi"),
 ];
 /// Our Ethernet drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
 /// cards, so a bundle carries one of the two.
-const NET_DRIVERS: [&str; 4] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re"];
+const NET_DRIVERS: [&str; 6] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re", IO80211_DRIVER, "net.summyt.anathema.wifi"];
+const IO80211_DRIVER: &str = "net.summyt.anathema.io80211";
+/// What the native Wi-Fi driver is linked against; without that driver nothing in the collection needs them.
+const IO80211_ROOTS: [&str; 3] = ["com.apple.iokit.IOSkywalkFamily", "com.apple.driver.corecapture", "com.apple.iokit.IO80211Family"];
 /// The networking stack (with the entitlement shim below) and Apple's own drivers: RTL8125, USB adapters, VirtIO.
 const NET_ROOTS: [&str; 5] = [
     "com.apple.iokit.IONetworkingFamily",
@@ -100,7 +106,7 @@ const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 6;
+const LINK_REV: u32 = 7;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
@@ -365,6 +371,9 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     }
     if net {
         roots.extend(NET_ROOTS.map(str::to_string));
+    }
+    if have.iter().any(|(_, id)| *id == IO80211_DRIVER) {
+        roots.extend(IO80211_ROOTS.map(str::to_string));
     }
     if have.iter().any(|(_, id)| id.ends_with(".hda")) {
         roots.push(AUDIO_ROOT.to_string());
