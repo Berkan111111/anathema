@@ -175,19 +175,41 @@ fn no_cut_in_the_loaders_undo_on(kind: FatType) {
     });
 }
 
-/// The loader went back, and the power goes again while the helper takes note of it: somebody still says so.
+/// The loader went back, or an update was cut half way, and the power goes again while the helper takes care of it:
+/// somebody still says so.
 #[test]
-fn no_cut_after_the_loaders_undo_loses_the_message() {
+fn no_second_cut_loses_the_message() {
     let (env, mut op) = (Env::new(), Opener::new(standard_image()));
+    let applied = env.root().join("Library/Anathema/Updates/applied.json");
+    op.watch = vec![env.install_path(), applied.clone()];
+    let (before, old) = (op.mem.deep_clone(), set(&snapshot(&op.mem)));
+    apply(&env, &op);
+    let (new, mut half) = (set(&snapshot(&op.mem)), None);
+    cuts(&before, &op, &mut |_, m, files| {
+        let now = set(&snapshot(m));
+        if half.is_none() && now != old && now != new {
+            half = Some(m.deep_clone());
+            std::fs::write(env.install_path(), files[0].as_ref().unwrap()).unwrap();
+            std::fs::write(&applied, files[1].as_ref().unwrap()).unwrap();
+        }
+    });
+    no_cut_loses_the_message(&env, Opener::new(half.unwrap()), "Installing update 0.2.0 was interrupted, so the earlier version was restored. Restart your Mac to finish.");
+
+    let (env, op) = (Env::new(), Opener::new(standard_image()));
     apply(&env, &op);
     while start(&mut Firmware(&op)) != Loader::RolledBack {}
+    no_cut_loses_the_message(&env, op, "Update 0.2.0 did not start, so Anathema went back to 0.1.0.");
+}
+
+fn no_cut_loses_the_message(env: &Env, mut op: Opener, says: &str) {
     let updates = env.root().join("Library/Anathema/Updates");
     op.watch = vec![env.install_path(), updates.join("applied.json"), updates.join("status.json")];
     op.log.lock().unwrap().clear();
     let before = op.mem.deep_clone();
-    assert_eq!(updater(&env, &op, "two").confirm(), Outcome::Done);
-    assert_eq!(Image(op.mem.clone()).exists(ROLLED_BACK), Some(false));
-    const SAYS: &str = "Update 0.2.0 did not start, so Anathema went back to 0.1.0.";
+    assert_eq!(updater(env, &op, "two").confirm(), Outcome::Done);
+    assert!(!snapshot(&op.mem).keys().any(|k| k.ends_with(".prev") || k.contains("/update-")));
+    let last = env.install();
+    assert_eq!(last["system"], "0.1.0");
     cuts(&before, &op, &mut |at, m, files| {
         let e = Env::new();
         let updates = e.root().join("Library/Anathema/Updates");
@@ -196,7 +218,7 @@ fn no_cut_after_the_loaders_undo_loses_the_message() {
             f.iter().for_each(|f| std::fs::write(path, f).unwrap());
         }
         updater(&e, &Opener::new(m.clone()), "three").confirm();
-        assert_eq!((e.status()["message"].as_str(), e.install()["system"].as_str()), (Some(SAYS), Some("0.1.0")), "{at}");
+        assert_eq!((e.status()["message"].as_str(), e.install()), (Some(says), last.clone()), "{at}");
     });
 }
 
