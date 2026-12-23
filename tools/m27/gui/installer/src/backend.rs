@@ -49,6 +49,8 @@ pub struct Shared {
     licence_sha: Mutex<String>,
     macos_size: Mutex<Option<u64>>,
     busy_net: AtomicBool,
+    /// the interfaces that were asked for an address since their link came up, without an answer
+    net_tried: Mutex<std::collections::HashSet<String>>,
     busy_licence: AtomicBool,
     busy_hw: AtomicBool,
     busy_install: AtomicBool,
@@ -136,6 +138,7 @@ impl Backend {
             licence_sha: Mutex::new(String::new()),
             macos_size: Mutex::new(None),
             busy_net: AtomicBool::new(false),
+            net_tried: Mutex::default(),
             busy_licence: AtomicBool::new(false),
             busy_hw: AtomicBool::new(false),
             busy_install: AtomicBool::new(false),
@@ -320,11 +323,12 @@ fn offline(sh: &Shared, problem: Option<String>) {
 
 fn online(sh: &Arc<Shared>, iface: &str, ip: Ipv4, manual: bool) {
     sh.log("info", format!("network: {iface} is up at {} (router {}, DNS {}){}", ip.address, ip.gateway, ip.dns, if manual { ", set by hand" } else { "" }));
-    // one connection at a time: whatever was used before lets go of its address
-    let before = sh.state.lock().unwrap().net.active.clone();
-    if let Some(b) = before.filter(|b| b != iface) {
-        sh.platform.release(&b);
+    // one connection at a time: whatever was used before lets go of its address, and whatever is still being asked for
+    // one stops, or its late answer would take over
+    for i in sh.platform.ifaces().iter().filter(|i| i.name != iface) {
+        sh.platform.release(&i.name);
     }
+    sh.net_tried.lock().unwrap().clear();
     sh.set(|s| {
         s.net.phase = NetPhase::Online;
         s.net.active = Some(iface.to_string());
@@ -392,6 +396,7 @@ fn net_dhcp(sh: &Arc<Shared>, iface: &str) -> bool {
         }
         Err(e) => {
             sh.log("warn", format!("network: no address on {iface}: {e}"));
+            sh.net_tried.lock().unwrap().insert(iface.to_string());
             false
         }
     }
@@ -499,7 +504,6 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
             sh.set(|s| {
                 s.net.wifi.joining = None;
                 if !ok {
-                    s.net.wifi.connected = None;
                     s.net.wifi.error = Some(format!("Joined \"{}\", but the network did not give this PC an address.", net.ssid));
                     s.net.phase = NetPhase::Offline;
                 }
@@ -545,7 +549,6 @@ fn fetch_b43(sh: &Arc<Shared>, legacy: bool) {
     }
 }
 
-/// Follows cables being plugged in and pulled out, so the user never has to press "try again" for that.
 /// What the kernel says about heat, hardware faults, the power button and going down goes into the installer's own
 /// log as it happens (the whole kernel log is there for the asking: `logs --source kernel`).
 fn kernel_watch(sh: &Arc<Shared>) {
@@ -573,34 +576,68 @@ fn kernel_watch(sh: &Arc<Shared>) {
     }
 }
 
+/// Follows cables being plugged in and pulled out and a Wi-Fi network going and coming back, so the user never has to
+/// press "try again" for that. A router that restarts brings the link back long before it hands out addresses: after the
+/// one attempt somebody waits for, the question stays open, and an answer that comes later is taken then.
 fn net_watch(sh: &Arc<Shared>) {
-    let mut had_link = false;
+    // settings by hand are used again when their link comes back
+    let mut by_hand: Option<(String, Ipv4)> = None;
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let ifs = refresh_ifaces(sh);
-        let link = ifs.iter().any(|i| i.kind != IfKind::Wifi && i.carrier);
-        let (phase, active, wifi_known) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.active.clone(), s.net.wifi.iface.is_some()) };
+        let (phase, active, ip, manual, wifi_known) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.active.clone(), s.net.ip.clone(), s.net.manual, s.net.wifi.iface.is_some()) };
         // a Wi-Fi adapter that appears later (a USB one plugged in, a driver that took its time) is scanned at once
         if phase == NetPhase::Offline && !wifi_known && ifs.iter().any(|i| i.kind == IfKind::Wifi) {
             sh.log("info", "network: a Wi-Fi adapter appeared");
             let sh = sh.clone();
             std::thread::spawn(move || wifi_prepare(&sh));
         }
+        // a link that went away gets a new attempt when it is back
+        let linked = |n: &str| ifs.iter().any(|i| i.name == n && i.carrier);
+        sh.net_tried.lock().unwrap().retain(|n| linked(n));
         match phase {
-            NetPhase::Offline if link && !had_link => {
-                sh.log("info", "network: a cable was plugged in");
-                let sh = sh.clone();
-                std::thread::spawn(move || net_auto_then_wifi(&sh));
+            NetPhase::Offline if !sh.busy_net.load(Ordering::SeqCst) => {
+                let up: Vec<String> = ifs.iter().filter(|i| i.carrier).map(|i| i.name.clone()).collect();
+                let new = { let tried = sh.net_tried.lock().unwrap(); up.iter().find(|n| !tried.contains(*n)).cloned() };
+                if let Some(name) = new {
+                    let fixed = by_hand.clone().filter(|(n, _)| *n == name).map(|(_, ip)| ip);
+                    let sh = sh.clone();
+                    std::thread::spawn(move || guarded(&sh.busy_net, || net_back(&sh, &name, fixed)));
+                } else if let Some((name, ip)) = up.into_iter().find_map(|n| sh.platform.lease(&n).map(|ip| (n, ip))) {
+                    let sh = sh.clone();
+                    std::thread::spawn(move || {
+                        guarded(&sh.busy_net, || {
+                            if sh.state.lock().unwrap().net.phase == NetPhase::Offline {
+                                online(&sh, &name, ip, false);
+                            }
+                        })
+                    });
+                }
             }
             NetPhase::Online => {
-                let gone = active.as_ref().is_some_and(|a| !ifs.iter().any(|i| &i.name == a && i.carrier));
+                if let Some(a) = &active {
+                    by_hand = manual.then(|| (a.clone(), ip));
+                }
+                let gone = active.as_ref().is_some_and(|a| !linked(a));
                 if gone && !sh.busy_net.load(Ordering::SeqCst) {
                     offline(sh, Some("The network connection was lost.".into()));
                 }
             }
             _ => {}
         }
-        had_link = link;
+    }
+}
+
+/// A cable was plugged in, or a connection that was lost has its link again.
+fn net_back(sh: &Arc<Shared>, iface: &str, fixed: Option<Ipv4>) {
+    sh.log("info", format!("network: {iface} has a link"));
+    // one attempt for each time the link comes up, however it ends
+    sh.net_tried.lock().unwrap().insert(iface.to_string());
+    if let Some(ip) = fixed {
+        return net_static(sh, iface, ip);
+    }
+    if !net_dhcp(sh, iface) {
+        offline(sh, Some("This PC has a link to the network, but no address yet. It keeps asking. If you just restarted your router, wait a moment.".into()));
     }
 }
 
