@@ -106,7 +106,7 @@ say "removed _PanicOnCrash from $n plists"
 
 say "== fix5/fix68: daemons that crash in QEMU (the crash reporters stay on, as in m27_apply.rs)"
 for j in com.apple.AirPlayXPCHelper com.apple.analyticsd com.apple.audioanalyticsd \
-	com.apple.ecosystemanalyticsd com.apple.icloud.searchpartyd com.apple.mobileassetd \
+	com.apple.ecosystemanalyticsd com.apple.icloud.searchpartyd \
 	com.apple.security.cryptexd com.apple.watchdogd com.apple.wifianalyticsd; do off $LD/$j.plist; done
 
 # m27_apply.rs system_fixes: what makes the desktop work without hand fixes

@@ -526,7 +526,7 @@ pub const EARLY_VM_PATCHES: &[Patch] = &[
     },
 ];
 
-// opt-in (xargs.txt has anxcsrint=1), applied after AMFI_STANDIN_PATCHES since it rewrites its csrctl stub. Off by
+// opt-in (boot argument anx_apple_internal=1; the old name anxcsrint=1 is in every installed xargs.txt and does nothing now), applied after AMFI_STANDIN_PATCHES since it rewrites its csrctl stub. Off by
 // default, for tests: it tells every program that this is a Mac inside Apple (os_variant_allows_internal_security_policies),
 // which also sends mobileassetd to servers that only exist there, so no dictionary, voice or other asset ever arrives.
 // It dates from 3 December, when a loginwindow of our own had to get past SecurityAgent's check of its caller.

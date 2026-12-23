@@ -525,7 +525,6 @@ impl Applier {
             "com.apple.audioanalyticsd",
             "com.apple.ecosystemanalyticsd",
             "com.apple.icloud.searchpartyd",
-            "com.apple.mobileassetd",
             "com.apple.security.cryptexd",
             "com.apple.watchdogd",
             "com.apple.wifianalyticsd",
