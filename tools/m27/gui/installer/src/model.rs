@@ -411,6 +411,20 @@ pub fn unread_line(on: &str, old: bool) -> String {
     }
 }
 
+/// The Done screen, where the other system keeps starting first: said before what the first start of macOS is like.
+/// Picking “Anathema” in the boot menu opens our start menu, which goes on to the other system after five seconds.
+/// None in every other case, where `start_text` is what is said.
+pub fn installed_other_first(o: &Outcome, vendor: &str) -> Option<String> {
+    if o.unread || !o.kept || o.asked != Start::Other {
+        return None;
+    }
+    let key = match boot_menu_key(vendor) {
+        Some(k) => format!("press {k}"),
+        None => "press the boot-menu key (F12 on most PCs; F8, F9, F11 or Esc on others)".into(),
+    };
+    Some(format!("When you restart, this PC starts {}, as before. To start macOS: turn on the PC, {key}, choose Anathema, and then choose macOS before the five seconds are over. {FROM_FILE} If macOS starts by itself all the same, start this installer again and choose “Change which system starts first”.", o.other))
+}
+
 /// What the Done screen says about starting the two systems: only what the PC kept.
 pub fn start_text(o: &Outcome, vendor: &str) -> String {
     let key = press_key(vendor);
