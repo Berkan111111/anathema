@@ -131,14 +131,25 @@ fn pcs_with_room_keep_their_boot_line() {
 
 #[test]
 fn macos_may_move_the_other_devices() {
-    // 0xb0000000-0xdfffffff, in it a device with 256 MiB: in the middle it leaves two holes of 256 MiB, but macOS can
-    // move it to one end (seen in QEMU). With a second one there is no room, wherever they lie
+    // 0xaf000000-0xdfffffff, in it a device with 256 MiB: in the middle it leaves two holes of 256 MiB, but macOS can
+    // move it to one end, and the small ones to 0xaf000000 (seen in QEMU). With a second one there is no room, wherever they lie
     let mut pc = a520(256 * MIB);
     pc.bridge((0, 1, 3), (7, 7), (0xc000_0000, 0xcfff_ffff), None);
     let s = pc.see();
     let ecam = (0xe000_0000, 0xefff_ffff);
-    let (line, note) = with_places_above_4g(ARGS, &s, 0xb000_0000, &[], ecam);
+    let (line, note) = with_places_above_4g(ARGS, &s, 0xaf00_0000, &[], ecam);
     assert_eq!(line, ARGS, "{note}");
+    // a card that needs 256 MiB and no more: the last large piece would do, but macOS puts the small devices there first
+    // (an Arc in QEMU: main's boot line and a still picture)
+    let ram_end = 0xb000_0000;
+    let mut arc = Pc::default();
+    arc.bridge((0, 1, 0), (1, 1), (0xd000_0000, 0xd11f_ffff), Some((0x8_0000_0000, 0x8_0fff_ffff)));
+    arc.device((1, 0, 0), 0x56a0_8086, 0x030000);
+    arc.bar64((1, 0, 0), 2, 0x8_0000_0000, 256 * MIB);
+    arc.bridge((0, 1, 3), (7, 7), (0xc000_0000, 0xcfff_ffff), None);
+    arc.bridge((0, 1, 4), (8, 8), (0xb000_0000, 0xbfff_ffff), None);
+    let (line, note) = with_places_above_4g(ARGS, &arc.see(), ram_end, &[], ecam);
+    assert!(note.contains("needs 256 MiB") && line.contains("npci=0x1000"), "{note}");
     pc.bridge((0, 1, 4), (8, 8), (0xb000_0000, 0xbfff_ffff), None);
     let (line, note) = with_places_above_4g(ARGS, &pc.see(), 0xb000_0000, &[], ecam);
     assert!(line.contains("npci=0x1000"), "{note}");

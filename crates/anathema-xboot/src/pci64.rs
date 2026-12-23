@@ -218,17 +218,35 @@ pub fn holes(ram_end: u64, taken: &[Range]) -> Vec<Range> {
     out
 }
 
-/// Whether all of them find a place, the most demanding first
-pub fn fits(needs: &[Need], ram_end: u64, taken: &[Range]) -> bool {
-    let mut needs = needs.to_vec();
+/// Gives each of them a place in this order, in the first piece that will do or in the smallest one, and adds it to
+/// `taken`. False if one finds none.
+fn place(needs: &mut [Need], ram_end: u64, taken: &mut Vec<Range>, smallest: bool) -> bool {
     needs.sort_by_key(|n| core::cmp::Reverse((n.align, n.size)));
-    let mut taken = taken.to_vec();
     needs.iter().all(|n| {
-        let place = holes(ram_end, &taken).into_iter().find_map(|(from, to)| {
-            let start = from.next_multiple_of(n.align.max(1));
-            (start.checked_add(n.size)? <= to + 1).then_some(start)
-        });
-        place.map(|p| taken.push((p, p + n.size - 1))).is_some()
+        let start = |h: &Range| {
+            let start = h.0.next_multiple_of(n.align.max(1));
+            (start.checked_add(n.size)? <= h.1 + 1).then_some(start)
+        };
+        let mut good: Vec<Range> = holes(ram_end, taken).into_iter().filter(|h| start(h).is_some()).collect();
+        if smallest {
+            good.sort_by_key(|h| h.1 - h.0);
+        }
+        good.first().and_then(start).map(|p| taken.push((p, p + n.size - 1))).is_some()
+    })
+}
+
+/// Whether the cards fit into what is free now
+pub fn fits(cards: &[Need], ram_end: u64, taken: &[Range]) -> bool {
+    place(&mut cards.to_vec(), ram_end, &mut taken.to_vec(), false)
+}
+
+/// Whether the cards fit if macOS gives all the others new places. It does that if a card has no room, and it places the
+/// others first (seen in its log), so one small device in the last large piece is enough to spoil it. Which piece it
+/// takes for a small one is not simply the smallest, so the cards have to fit either way.
+pub fn fits_anew(cards: &[Need], others: &[Need], ram_end: u64, fixed: &[Range]) -> bool {
+    [false, true].into_iter().all(|smallest| {
+        let mut taken = fixed.to_vec();
+        place(&mut others.to_vec(), ram_end, &mut taken, smallest) && place(&mut cards.to_vec(), ram_end, &mut taken, smallest)
     })
 }
 
@@ -252,7 +270,7 @@ pub fn with_places_above_4g(args: &str, s: &Survey, ram_end: u64, reserved: &[Ra
     let all: Vec<Range> = fixed.iter().chain(&s.taken).copied().collect();
     // IOPCIFamily first leaves everything where it is; if a device has no room then, it places all of them anew
     let homeless = s.homeless.iter().map(|&size| Need { card: (0, 0, 0), size, align: size });
-    let anew: Vec<Need> = s.needs.iter().copied().chain(s.taken.iter().map(movable)).chain(homeless).collect();
+    let others: Vec<Need> = s.taken.iter().map(movable).chain(homeless).collect();
     let why = match s.needs.iter().max_by_key(|n| n.size) {
         _ if choice == Some("1") => String::from("anxpci64=1"),
         // places above 4 GiB do not help there: IOPCIFamily refuses the size itself
@@ -267,7 +285,7 @@ pub fn with_places_above_4g(args: &str, s: &Survey, ram_end: u64, reserved: &[Ra
                 "graphics card {:02x}:{:02x}.{} is above 4 GiB and needs {} MiB in one piece, largest free piece below {:#x}-{:#x}",
                 b, d, f, n.size >> 20, hole.0, hole.1
             );
-            if s.homeless.is_empty() && fits(&s.needs, ram_end, &all) || fits(&anew, ram_end, &fixed) {
+            if s.homeless.is_empty() && fits(&s.needs, ram_end, &all) || fits_anew(&s.needs, &others, ram_end, &fixed) {
                 return (args.into(), format!("pci64: {}: fits, boot line left alone", text));
             }
             text
