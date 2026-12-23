@@ -1674,8 +1674,6 @@ void aot_icall(cpu_t *c, u64 target) {
  * happen on arm64: Preview's CoreUSDEdit is in the arm64 cache only, and opening one of its menus asks whether the
  * document is a UsdDocument. Without the library a class is nil (isKindOfClass: says no), a function returns 0 and a
  * constant is 0, so only the feature is missing. The blob's layout: link.rs lazy_load_for_x86. */
-void _dyld_lazy_load(u32 *loaded, const void *mh);
-_Bool dlopen_preflight(const char *);
 void aot_dyld_lazy_load(u32 *loaded, const void *mh) {
     const u8 *base = mh, *p = base + 32, *info = NULL;
     u64 text = 0, linkedit = 0; /* linkedit: what to add to a file offset in there */
@@ -1689,9 +1687,16 @@ void aot_dyld_lazy_load(u32 *loaded, const void *mh) {
         }
     }
     const char *path = info ? (const char *)info + *(const u32 *)info : NULL;
-    if (!path || dlopen_preflight(path)) {
-        _dyld_lazy_load(loaded, mh);
+    /* looked up here: only three of 1008 programs come this way, the others need no import of them */
+    _Bool (*exists)(const char *) = (_Bool (*)(const char *))dlsym(RTLD_DEFAULT, "dlopen_preflight");
+    void (*load)(u32 *, const void *) = (void (*)(u32 *, const void *))dlsym(RTLD_DEFAULT, "_dyld_lazy_load");
+    if (load && (!path || !exists || exists(path))) {
+        load(loaded, mh);
         return;
+    }
+    if (!path) {
+        aot_err("m27aot[%s]: a lazily loaded library without its description\n", aot_name);
+        aot_die();
     }
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&lock);
