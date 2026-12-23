@@ -1,0 +1,355 @@
+use crate::font::{GLYPHS, H, W};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use anathema_start_menu::*;
+use core::time::Duration;
+use uefi::boot::{self, LoadImageSource, SearchType};
+use uefi::prelude::*;
+use uefi::proto::console::gop::{BltOp, BltPixel, BltRegion, GraphicsOutput};
+use uefi::proto::console::text::{Key, ScanCode};
+use uefi::proto::device_path::{build, DevicePath, DeviceSubType, DeviceType};
+use uefi::proto::loaded_image::LoadedImage;
+use uefi::proto::media::file::{File, FileAttribute, FileMode};
+use uefi::proto::media::fs::SimpleFileSystem;
+use uefi::runtime::{self, ResetType, VariableAttributes, VariableVendor};
+use uefi::{cstr16, guid, CString16, Handle};
+
+
+/// Where the loader is beside us; the updater looks for it there.
+const LOADER: &str = "\\EFI\\Anathema\\BOOTX64.EFI";
+/// An update helper from before that place existed writes a new loader over the copy of this menu here. It is then
+/// the newest one, and its own rollback puts the menu back if it does not start.
+const FALLBACK: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+const SETTINGS: &str = "\\anathema\\start.cfg";
+const OURS: VariableVendor = VariableVendor(guid!("a9a7be3a-6a2c-4f6e-9a5a-3c1d0b7e2f11"));
+
+fn file_exists(device: Handle, path: &str) -> bool {
+    read(device, path, 1).is_some()
+}
+
+/// The first `max` bytes of a file on a volume.
+fn read(device: Handle, path: &str, max: usize) -> Option<Vec<u8>> {
+    let mut fs = boot::open_protocol_exclusive::<SimpleFileSystem>(device).ok()?;
+    let mut root = fs.open_volume().ok()?;
+    let name = CString16::try_from(path).ok()?;
+    let mut file = root.open(&name, FileMode::Read, FileAttribute::empty()).ok()?.into_regular_file()?;
+    let mut buf = vec![0u8; max];
+    let n = file.read(&mut buf).ok()?;
+    buf.truncate(n);
+    (n > 0).then_some(buf)
+}
+
+fn partition_signature(path: &DevicePath) -> Option<[u8; 16]> {
+    path.node_iter()
+        .find(|n| n.device_type() == DeviceType::MEDIA && n.sub_type() == DeviceSubType::MEDIA_HARD_DRIVE)
+        .and_then(|n| n.data().get(20..36)?.try_into().ok())
+}
+
+/// The volume with this partition id, if it is there.
+fn volume(partition: [u8; 16]) -> Option<Handle> {
+    let all = boot::locate_handle_buffer(SearchType::from_proto::<SimpleFileSystem>()).ok()?;
+    all.iter().copied().find(|h| boot::open_protocol_exclusive::<DevicePath>(*h).ok().and_then(|p| partition_signature(&p)) == Some(partition))
+}
+
+fn variable(name: &uefi::CStr16, vendor: &VariableVendor) -> Option<Vec<u8>> {
+    let mut buf = [0u8; 1024];
+    runtime::get_variable(name, vendor, &mut buf).ok().map(|(d, _)| d.to_vec())
+}
+
+fn boot_name(n: u16) -> CString16 {
+    CString16::try_from(format!("Boot{n:04X}").as_str()).unwrap()
+}
+
+/// The other system's own boot entry: the one that starts exactly its file. Looked for in the order first.
+fn entry_for(s: &Settings) -> Option<u16> {
+    let order: Vec<u16> = variable(cstr16!("BootOrder"), &VariableVendor::GLOBAL_VARIABLE).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    order.into_iter().find(|n| {
+        variable(&boot_name(*n), &VariableVendor::GLOBAL_VARIABLE).is_some_and(|v| {
+            // attributes (4), path list length (2), the label, then the device path
+            let Some(len) = v.get(4..6).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize) else { return false };
+            let mut at = 6;
+            while v.get(at..at + 2).is_some_and(|u| u != [0, 0]) {
+                at += 2;
+            }
+            let Some(mut list) = v.get(at + 2..at + 2 + len) else { return false };
+            let (mut same_partition, mut same_file) = (false, false);
+            while list.len() >= 4 {
+                let n = u16::from_le_bytes([list[2], list[3]]) as usize;
+                if n < 4 || n > list.len() || list[0] == 0x7f {
+                    break;
+                }
+                let data = &list[4..n];
+                if list[0] == 4 && list[1] == 1 {
+                    same_partition = data.get(20..36) == Some(&s.partition[..]);
+                }
+                if list[0] == 4 && list[1] == 4 {
+                    let path: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+                    same_file = String::from_utf16_lossy(&path).eq_ignore_ascii_case(&s.path);
+                }
+                list = &list[n..];
+            }
+            same_partition && same_file
+        })
+    })
+}
+
+/// Loads a program from a volume by its full device path, so that it knows which volume it is on, and starts it.
+fn start_file(device: Handle, path: &str) -> uefi::Result {
+    let base = boot::open_protocol_exclusive::<DevicePath>(device)?;
+    let name = CString16::try_from(path).map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))?;
+    let mut storage = Vec::new();
+    let mut builder = build::DevicePathBuilder::with_vec(&mut storage);
+    for node in base.node_iter() {
+        builder = builder.push(&node).map_err(|_| uefi::Error::from(Status::OUT_OF_RESOURCES))?;
+    }
+    let full = builder.push(&build::media::FilePath { path_name: &name }).and_then(|b| b.finalize()).map_err(|_| uefi::Error::from(Status::OUT_OF_RESOURCES))?;
+    let image = boot::load_image(boot::image_handle(), LoadImageSource::FromDevicePath { device_path: full, boot_policy: uefi::proto::BootPolicy::ExactMatch })?;
+    drop(base);
+    boot::start_image(image)
+}
+
+fn now() -> u64 {
+    // seconds that only need to be right relative to a minute ago
+    runtime::get_time().map(|t| ((((t.year() as u64 * 12 + t.month() as u64) * 31 + t.day() as u64) * 24 + t.hour() as u64) * 60 + t.minute() as u64) * 60 + t.second() as u64).unwrap_or(0)
+}
+
+fn attempt() -> Option<(u8, u64)> {
+    let v = variable(cstr16!("AnathemaStart"), &OURS)?;
+    Some((*v.first()?, u64::from_le_bytes(v.get(1..9)?.try_into().ok()?)))
+}
+
+fn remember(a: Option<(u8, u64)>) -> bool {
+    let mut v = Vec::new();
+    if let Some((count, at)) = a {
+        v.push(count);
+        v.extend(at.to_le_bytes());
+    }
+    let attr = VariableAttributes::NON_VOLATILE | VariableAttributes::BOOTSERVICE_ACCESS | VariableAttributes::RUNTIME_ACCESS;
+    runtime::set_variable(cstr16!("AnathemaStart"), &OURS, attr, &v).is_ok() || a.is_none()
+}
+
+// ---- drawing: our own letters, scaled to the screen ------------------------------------------------------------------
+
+struct Screen {
+    gop: Option<boot::ScopedProtocol<GraphicsOutput>>,
+}
+
+impl Screen {
+    fn open() -> Screen {
+        let gop = boot::get_handle_for_protocol::<GraphicsOutput>().ok().and_then(|h| boot::open_protocol_exclusive::<GraphicsOutput>(h).ok());
+        Screen { gop }
+    }
+
+    /// Lines of text in the middle of the screen; the chosen one is shown dark on light.
+    fn show(&mut self, lines: &[(String, bool)]) {
+        let Some(gop) = self.gop.as_mut() else {
+            // no picture: the firmware's own text is better than nothing
+            uefi::system::with_stdout(|o| {
+                let _ = o.clear();
+            });
+            for (text, chosen) in lines {
+                uefi::println!("{}{}", if *chosen { "> " } else { "  " }, text);
+            }
+            return;
+        };
+        let (width, height) = gop.current_mode_info().resolution();
+        let widest = lines.iter().map(|l| l.0.len() + 4).max().unwrap_or(1) * W;
+        // about the same share of the screen at every size, and never wider than it
+        let scale = (height / 540).min(width / widest.max(1)).max(1);
+        let _ = gop.blt(BltOp::VideoFill { color: BltPixel::new(17, 17, 17), dest: (0, 0), dims: (width, height) });
+        let row = H * scale * 3 / 2;
+        let top = height.saturating_sub(row * lines.len()) / 2;
+        for (i, (text, chosen)) in lines.iter().enumerate() {
+            if text.is_empty() {
+                continue;
+            }
+            let text: String = text.chars().take(width / (W * scale)).collect();
+            let (w, h) = ((text.len() + 4) * W * scale, H * scale);
+            let w = w.min(width);
+            let (fg, bg) = if *chosen { (BltPixel::new(17, 17, 17), BltPixel::new(235, 235, 235)) } else { (BltPixel::new(235, 235, 235), BltPixel::new(17, 17, 17)) };
+            let mut px = vec![bg; w * h];
+            for (k, c) in text.chars().enumerate() {
+                let g = &GLYPHS[(c as usize).checked_sub(32).filter(|i| *i < 95).unwrap_or(31)];
+                for y in 0..h {
+                    for x in 0..W * scale {
+                        if g[y / scale] >> (x / scale) & 1 != 0 {
+                            let at = y * w + (k + 2) * W * scale + x;
+                            if (k + 2) * W * scale + x < w {
+                                px[at] = fg;
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = gop.blt(BltOp::BufferToVideo { buffer: &px, src: BltRegion::Full, dest: (width.saturating_sub(w) / 2, top + i * row), dims: (w, h) });
+        }
+    }
+}
+
+enum Pressed {
+    Up,
+    Down,
+    Enter,
+    Number(usize),
+    Other,
+}
+
+fn key() -> Option<Pressed> {
+    let k = uefi::system::with_stdin(|i| i.read_key().ok().flatten())?;
+    Some(match k {
+        Key::Special(ScanCode::UP) => Pressed::Up,
+        Key::Special(ScanCode::DOWN) => Pressed::Down,
+        Key::Printable(c) => match char::from(c) {
+            '\r' => Pressed::Enter,
+            d @ ('1' | '2' | '3') => Pressed::Number(d as usize - '1' as usize),
+            _ => Pressed::Other,
+        },
+        _ => Pressed::Other,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Item {
+    Other,
+    MacOs,
+    /// the other system started from here, when the firmware does not restart into it
+    Direct,
+}
+
+pub fn run() -> Status {
+    // the input is not reset: a key pressed while the firmware was starting counts
+    let _ = boot::set_watchdog_timer(0, 0x10000, None);
+    let own = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).ok().and_then(|l| l.device());
+    let settings = own.and_then(|d| read(d, SETTINGS, 2048)).and_then(|b| parse(core::str::from_utf8(&b).ok()?));
+    let macos = |screen: &mut Screen| {
+        screen.show(&[("Starting macOS".into(), false)]);
+        match own {
+            Some(d) => {
+                let newer = read(d, FALLBACK, 4 << 20).is_some_and(|b| is_loader(&b));
+                start_file(d, if newer { FALLBACK } else { LOADER }).err().map(|e| e.status())
+            }
+            None => Some(Status::NOT_FOUND),
+        }
+    };
+    let mut screen = Screen::open();
+    // the other system, if its file is where the settings say
+    let other = settings.as_ref().filter(|s| volume(s.partition).is_some_and(|v| file_exists(v, &s.path)));
+    let mut note = String::new();
+    if let (None, Some(s)) = (other, settings.as_ref()) {
+        note = format!("{} was not found.", s.name);
+    } else if settings.is_none() && own.is_some_and(|d| read(d, SETTINGS, 1).is_some()) {
+        note = "The start-up settings could not be read.".into();
+    }
+    // nothing to choose and nothing wrong
+    if settings.is_none() && note.is_empty() {
+        if let Some(status) = macos(&mut screen) {
+            note = format!("macOS could not be started ({status:?}).");
+        }
+    }
+    let entry = other.and_then(entry_for);
+    let mut items: Vec<Item> = vec![];
+    if other.is_some() {
+        items.push(if entry.is_some() { Item::Other } else { Item::Direct });
+    }
+    items.push(Item::MacOs);
+    let macos_first = settings.as_ref().is_some_and(|s| s.macos_first);
+    let mut at = if macos_first { items.len() - 1 } else { 0 };
+    // coming straight back twice: the firmware does not restart into what it is asked for
+    let looping = other.is_some() && entry.is_some() && !macos_first && may_restart(attempt(), now()).is_none();
+    if looping {
+        items.insert(1, Item::Direct);
+        note = "This PC does not restart into the other system by itself.".into();
+        at = 1;
+    }
+    // a countdown only for a plain case: settings read, the default there, no loop, and never for the direct start
+    let mut left = (note.is_empty() && items.get(at).is_some_and(|i| *i != Item::Direct) && other.is_some()).then_some(SECONDS * 10);
+    let name = settings.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+    loop {
+        let label = |i: Item| match i {
+            Item::Other => name.clone(),
+            Item::MacOs => "macOS".into(),
+            Item::Direct => format!("{name}, started from here"),
+        };
+        let mut lines: Vec<(String, bool)> = vec![];
+        match left {
+            Some(t) => lines.push((format!("Starting {} in {}", label(items[at]), t.div_ceil(10)), false)),
+            None => lines.push(("Which system should start?".into(), false)),
+        }
+        if !note.is_empty() {
+            lines.push((note.clone(), false));
+        }
+        lines.push((String::new(), false));
+        for (i, item) in items.iter().enumerate() {
+            lines.push((format!("{}  {}", i + 1, label(*item)), i == at));
+        }
+        lines.push((String::new(), false));
+        lines.push(("Arrows and Enter, or the number".into(), false));
+        if items.get(at) == Some(&Item::Direct) {
+            lines.push(("Windows with BitLocker may ask for its recovery key this way.".into(), false));
+        }
+        screen.show(&lines);
+        let mut chosen = None;
+        let mut redraw = false;
+        while !redraw && chosen.is_none() {
+            match key() {
+                Some(p) => {
+                    left = None;
+                    redraw = true;
+                    match p {
+                        Pressed::Up => at = at.saturating_sub(1),
+                        Pressed::Down => at = (at + 1).min(items.len() - 1),
+                        Pressed::Enter => chosen = Some(items[at]),
+                        Pressed::Number(n) if n < items.len() => chosen = Some(items[n]),
+                        _ => {}
+                    }
+                }
+                None => {
+                    boot::stall(Duration::from_millis(100));
+                    if let Some(t) = left.as_mut() {
+                        *t -= 1;
+                        if *t == 0 {
+                            chosen = Some(items[at]);
+                        } else {
+                            redraw = *t % 10 == 0;
+                        }
+                    }
+                }
+            }
+        }
+        let Some(choice) = chosen else { continue };
+        left = None;
+        match choice {
+            Item::MacOs => {
+                remember(None);
+                if let Some(status) = macos(&mut screen) {
+                    note = format!("macOS could not be started ({status:?}).");
+                }
+            }
+            Item::Other => {
+                // the guard is written first: without it a firmware that ignores BootNext would loop
+                let next = may_restart(attempt(), now()).unwrap_or((1, now()));
+                let attr = VariableAttributes::NON_VOLATILE | VariableAttributes::BOOTSERVICE_ACCESS | VariableAttributes::RUNTIME_ACCESS;
+                if remember(Some(next)) && entry.is_some_and(|n| runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, attr, &n.to_le_bytes()).is_ok()) {
+                    screen.show(&[(format!("Starting {name}"), false)]);
+                    runtime::reset(ResetType::COLD, Status::SUCCESS, None);
+                }
+                note = "This PC did not take the request to restart.".into();
+                if !items.contains(&Item::Direct) {
+                    items.push(Item::Direct);
+                }
+            }
+            Item::Direct => {
+                remember(None);
+                screen.show(&[(format!("Starting {name}"), false)]);
+                let path = settings.as_ref().map(|s| s.path.clone()).unwrap_or_default();
+                if let Some(v) = settings.as_ref().and_then(|s| volume(s.partition)) {
+                    if let Err(e) = start_file(v, &path) {
+                        note = format!("{name} could not be started ({:?}).", e.status());
+                    }
+                }
+            }
+        }
+    }
+}

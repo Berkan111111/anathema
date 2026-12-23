@@ -25,9 +25,10 @@ pub const GLOBAL_VARIABLE: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
 /// non-volatile, boot service and runtime access: what the firmware keeps across restarts
 pub const ATTRIBUTES: u32 = 0x07;
 pub const LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
-/// Where our loader goes when the PC has another system: a path no firmware looks at by itself, so no firmware makes an
-/// entry of its own for the drive and puts it first.
-pub const OWN_PATH: &str = "\\EFI\\Anathema\\BOOTX64.EFI";
+/// Our entry beside another system starts the start menu, which starts what the person chose. The loader itself is at
+/// `\EFI\Anathema\BOOTX64.EFI`, where the updater looks for it; the menu is also at the removable path, so that a
+/// firmware which picks the drive by itself lands in it too.
+pub const OWN_PATH: &str = "\\EFI\\Anathema\\menu.efi";
 
 /// The file name of the variable `Boot0003` in the efivarfs folder.
 pub fn entry_file(number: u16) -> String {

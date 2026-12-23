@@ -797,13 +797,18 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
     // with another system in this PC the loader goes to its own path: a firmware makes an entry of its own for a drive
     // that has a file at the removable path, and many put that entry first
     let other = scan(&target.disk, &target.place);
-    if !matches!(other, Scan::None) {
+    if let Scan::Named(o) = &other {
+        // the loader moves beside the menu; the menu takes the removable path and has the person's choice
         let pending = Path::new(mnt).join("anathema").join(LOADER_PENDING);
+        let menu = menu_program()?;
         fs::create_dir_all(pending.join("Anathema")).map_err(err("the loader's folder"))?;
         fs::rename(pending.join("BOOT/BOOTX64.EFI"), pending.join("Anathema/BOOTX64.EFI")).map_err(err("placing the loader"))?;
-        let _ = fs::remove_dir(pending.join("BOOT"));
+        fs::write(pending.join("Anathema/menu.efi"), &menu).map_err(err("placing the start menu"))?;
+        fs::write(pending.join("BOOT/BOOTX64.EFI"), &menu).map_err(err("placing the start menu"))?;
+        let settings = crate::bootmove::settings(&o.loader, &o.name, *CHOSEN.lock().unwrap() == Start::MacOs);
+        fs::write(Path::new(mnt).join("anathema/start.cfg"), settings).map_err(err("the start menu's settings"))?;
         unsafe { libc::sync() };
-        note(&format!("another system is in this PC: the loader goes to {}", efi::OWN_PATH));
+        note("another system is in this PC: the start menu is in place of the loader, and starts what was chosen");
     }
     note(&format!("boot files written: {} (the loader is not named yet)", human_size(bytes)));
     Ok(())
@@ -1001,12 +1006,9 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
                     }
                 }
             }
-            Scan::Unclear(_) => {
-                // nothing is moved for a system that cannot be named: ours is listed last
-                let r = efi::add_listed(vars, &ours.option(efi::OWN_PATH), target.unique[0]);
-                *OUTCOME.lock().unwrap() = Some(Outcome { other: "your other system".into(), asked: Start::Other, kept: false });
-                Some(r)
-            }
+            // something that cannot be named gets no menu and nothing of it is moved: the drive stays as one that is
+            // alone, and the screens say that the BIOS decides
+            Scan::Unclear(_) => Some(efi::add_entry_among(vars, &ours.option(efi::LOADER_PATH), target.unique[0], Some(&present_partitions()))),
         }
     })
     .flatten()
@@ -1113,6 +1115,12 @@ pub fn other_system(disk: &Disk, place: &Place) -> OtherSystem {
         Scan::Named(f) => OtherSystem::Named { name: f.name, on: f.on },
         Scan::Unclear(on) => OtherSystem::Unclear { on },
     }
+}
+
+/// The start menu, as the installer image carries it.
+fn menu_program() -> Result<Vec<u8>, String> {
+    let at = "/usr/share/anathema/start-menu.efi";
+    fs::read(at).map_err(err(at)).and_then(|b| if b.is_empty() { Err(format!("{at} is empty")) } else { Ok(b) })
 }
 
 fn dev_of_disk(id: &str) -> PathBuf {
