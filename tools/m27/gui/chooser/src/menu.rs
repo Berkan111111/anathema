@@ -60,6 +60,29 @@ fn variable(name: &uefi::CStr16, vendor: &VariableVendor) -> Option<Vec<u8>> {
     runtime::get_variable(name, vendor, &mut buf).ok().map(|(d, _)| d.to_vec())
 }
 
+/// Gives every device its drivers. A firmware in a hurry (Fast Boot) does that only for the drive it starts from: the
+/// other system's drive is then not there, nor is a USB keyboard.
+fn connect_all() {
+    for h in boot::locate_handle_buffer(SearchType::AllHandles).iter().flat_map(|b| b.iter()) {
+        let _ = boot::connect_controller(*h, &[], None, true);
+    }
+}
+
+/// The other system's boot partition with its loader on it. A drive that has just been switched on may need a moment.
+fn find_other(s: &Settings) -> Option<Handle> {
+    for wait in 0..12 {
+        if let Some(v) = volume(s.partition).filter(|v| file_exists(*v, &s.path)) {
+            return Some(v);
+        }
+        if wait % 4 == 0 {
+            connect_all();
+        } else {
+            boot::stall(Duration::from_millis(400));
+        }
+    }
+    None
+}
+
 fn boot_name(n: u16) -> CString16 {
     CString16::try_from(format!("Boot{n:04X}").as_str()).unwrap()
 }
@@ -273,9 +296,12 @@ pub fn run() -> Status {
             None => Some(Status::NOT_FOUND),
         }
     };
+    // before the screen is taken: this can bring a display and a keyboard too
+    connect_all();
     let mut screen = Screen::open();
     // the other system, if its file is where the settings say
-    let other = settings.as_ref().filter(|s| volume(s.partition).is_some_and(|v| file_exists(v, &s.path)));
+    let other_volume = settings.as_ref().and_then(find_other);
+    let other = settings.as_ref().filter(|_| other_volume.is_some());
     let mut note = String::new();
     if let (None, Some(s)) = (other, settings.as_ref()) {
         note = format!("{} was not found.", s.name);
