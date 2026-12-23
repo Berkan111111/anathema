@@ -1285,3 +1285,30 @@ fn shutting_down_after_changing_what_starts_first_does_not_say_nothing_changed()
     let said = st.app.power_question();
     assert!(said.starts_with("Your change to which system starts first is kept."), "{said}");
 }
+
+/// Two drives of one model: the list and the sentence before the installation say which is which.
+#[test]
+fn two_drives_of_one_model_are_told_apart_by_their_serial_numbers() {
+    let mut st = stage("speed=900,other,twins");
+    to_disk_screen(&mut st);
+    for label in ["500 GB Samsung drive (serial ending 512345)", "500 GB Samsung drive (serial ending 777777)"] {
+        assert!(st.widget(label).is_some(), "{label}");
+    }
+    assert!(st.click("500 GB Samsung drive (serial ending 512345)"));
+    st.settle();
+    st.wait("the look for other systems", |s| !matches!(s.other, OtherSystem::Looking)).unwrap();
+    let named = st.app.backend.state(|s| match &s.other {
+        OtherSystem::Named { name, .. } => name.clone(),
+        o => panic!("{o:?}"),
+    });
+    assert_eq!(named, "Ubuntu on 500 GB Samsung drive (serial ending 777777)");
+    // a drive that nothing could be mixed up with keeps its short name
+    let all = st.app.backend.state(|s| s.disks.clone());
+    let hdd = all.iter().find(|d| d.id == "sdb").unwrap();
+    assert_eq!(drive_name(&all, hdd), hdd.friendly());
+    // six characters that are the same on both are not enough
+    let mut twins = vec![all[0].clone(), all[1].clone()];
+    twins[0].serial = "AAAA1512345".into();
+    twins[1].serial = "AAAA2512345".into();
+    assert_eq!(serial_end(&twins, &twins[0]), "1512345");
+}

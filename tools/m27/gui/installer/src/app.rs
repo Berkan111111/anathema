@@ -431,7 +431,7 @@ impl App {
 
     /// Before a stop.
     pub fn stop_question(&self) -> String {
-        let drive = self.snap.install.disk.as_ref().map(|d| format!("your {}", d.friendly())).unwrap_or_else(|| "the drive".to_string());
+        let drive = self.snap.install.disk.as_ref().map(|d| format!("your {}", drive_name(&self.snap.disks, d))).unwrap_or_else(|| "the drive".to_string());
         let fetched = if self.snap.media.is_some() { "copying" } else { "download" };
         match self.written_beside() {
             (true, true) => format!("If you stop now, the space on {drive} that was set aside for macOS is left empty and unusable until you install again. Everything else on it is as it was. To install later you start again from the beginning, {fetched} included."),

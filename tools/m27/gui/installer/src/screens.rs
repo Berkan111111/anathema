@@ -747,7 +747,8 @@ impl App {
                 let ok = offered(d);
                 let selected = self.disk_choice.as_deref() == Some(&d.id) && ok;
                 let regions = d.regions();
-                let (r, _) = w::card(ui, ("disk", &d.id), &d.friendly(), selected, ok, |ui| {
+                let name = drive_name(&disks, d);
+                let (r, _) = w::card(ui, ("disk", &d.id), &name, selected, ok, |ui| {
                     ui.spacing_mut().item_spacing.y = S4;
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -760,6 +761,10 @@ impl App {
                             w::text_nowrap(ui, Type::SysBodyBold, if ok { INK } else { MUTED }, if !ok { "Unavailable" } else if selected { "Selected" } else { "Select" });
                         });
                     });
+                    // on a line of its own, so that a narrow screen never cuts it off
+                    if name != d.friendly() {
+                        w::text(ui, Type::SysBodyBold, if ok { INK } else { MUTED }, format!("Serial number ending {}", serial_end(&disks, d)));
+                    }
                     if let Some(why) = d.refusal.as_ref().filter(|_| !ok) {
                         w::text(ui, Type::Small, MUTED, refusal_text(why));
                     } else {
@@ -875,7 +880,7 @@ impl App {
         let typed: Option<u64> = self.size_text.trim().parse::<u64>().ok().filter(|v| (min_gb..=max_gb).contains(v));
         let mut close = escape;
         w::modal(ctx, "size", "macOS size", 520.0, |ui| {
-            w::para(ui, Type::Body, INK2, format!("Choose how much of your {} macOS gets. What is left stays free for another system or for later.", d.friendly()));
+            w::para(ui, Type::Body, INK2, format!("Choose how much of your {} macOS gets. What is left stays free for another system or for later.", drive_name(&self.snap.disks, &d)));
             let mut on = self.macos_size.is_none();
             if w::tick(ui, &mut on, &format!("Recommended: {}", human_size(def))).clicked() {
                 self.macos_size = None;
@@ -1166,7 +1171,7 @@ impl App {
         let i = self.snap.install.clone();
         let user = if i.user.is_empty() { self.user.clone() } else { i.user.clone() };
         w::text(ui, Type::State, INK, format!("{MACOS} is installed."));
-        let on = i.disk.as_ref().map(|d| format!(" It is on your {}.", d.friendly())).unwrap_or_default();
+        let on = i.disk.as_ref().map(|d| format!(" It is on your {}.", drive_name(&self.snap.disks, d))).unwrap_or_default();
         w::para(ui, Type::Title, INK2, format!("It took {}.{on} Your login on the new system is “{user}”.", spoken_duration(i.elapsed)));
         w::text(ui, Type::SysLabel, MUTED, self.snap.versions.plain_line());
         w::rule(ui);

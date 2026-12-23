@@ -318,6 +318,34 @@ pub fn copies<'a>(all: &'a [Disk], d: &Disk) -> Vec<&'a Disk> {
     all.iter().filter(|o| o.id != d.id && !d.guid.is_empty() && o.guid == d.guid).collect()
 }
 
+/// Other drives here that a person would call the same as `d`: the same make and size, or the same model.
+fn alike<'a>(all: &'a [Disk], d: &'a Disk) -> impl Iterator<Item = &'a Disk> {
+    all.iter().filter(move |o| o.id != d.id && o.refusal != Some(Refusal::BootMedium) && (o.model == d.model || o.friendly() == d.friendly()))
+}
+
+/// The end of the serial number: six characters, as the loader and the text installer show, and more where six do not
+/// tell two of them apart.
+pub fn serial_end(all: &[Disk], d: &Disk) -> String {
+    let end = |d: &Disk, n: usize| {
+        let s: Vec<char> = d.serial.trim().chars().collect();
+        s[s.len().saturating_sub(n)..].iter().collect::<String>()
+    };
+    let mut n = 6;
+    while n < d.serial.trim().chars().count() && alike(all, d).any(|o| end(o, n) == end(d, n)) {
+        n += 1;
+    }
+    end(d, n)
+}
+
+/// What a drive is called in a list or a sentence: with the end of its serial number where it could be taken for another.
+pub fn drive_name(all: &[Disk], d: &Disk) -> String {
+    if alike(all, d).next().is_some() && !d.serial.trim().is_empty() {
+        format!("{} (serial ending {})", d.friendly(), serial_end(all, d))
+    } else {
+        d.friendly()
+    }
+}
+
 /// What the PC's firmware was told about the new system when the installation ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum BootEntry {
