@@ -71,7 +71,12 @@ impl Sink for Plain {
                     println!("  {}. {s}", i + 1);
                 }
             }
-            Event::Error { text, hint, .. } => eprintln!("\nerror: {text}\n{hint}"),
+            Event::Error { code, text, hint, details, .. } => {
+                eprintln!("\nerror: {text}\n{hint}");
+                if !details.is_empty() {
+                    eprintln!("\ndetails (code {code}):\n{details}");
+                }
+            }
             Event::Done => {}
         }
     }
