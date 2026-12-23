@@ -337,6 +337,9 @@ impl Platform for Linux {
         }
         (lines, next)
     }
+    fn resize_bar_on(&self) -> bool {
+        sensors::resize_bar_on(std::path::Path::new("/sys/bus/pci/devices"))
+    }
     fn cpu_id(&self) -> Option<(u32, u32)> {
         let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let field = |key: &str| info.lines().find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix(':')?.trim().parse::<u32>().ok());

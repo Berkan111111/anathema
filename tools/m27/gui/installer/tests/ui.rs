@@ -1361,3 +1361,31 @@ fn at_640_by_480_change_which_system_starts_first_keeps_its_answers_on_the_scree
         assert!(w.y >= 0.0 && w.y + w.h <= 480.0, "{answer} at {} {}", w.y, w.h);
     }
 }
+
+/// The words of the notices on "Check this PC" and on the last page.
+fn said_before_and_after(scenario: &str) -> (String, String) {
+    let mut st = tall_stage(scenario);
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    assert!(st.click("Begin"));
+    st.wait("the hardware check", |s| s.hw.done).unwrap();
+    st.settle();
+    assert_eq!(st.app.screen, Screen::ThisPc);
+    let words = |st: &Stage| st.app.last_widgets.iter().filter(|w| w.kind == "status").map(|w| w.label.clone()).collect::<Vec<_>>().join("\n");
+    let before = words(&st);
+    st.app.go(Screen::Done);
+    st.settle();
+    (before, words(&st))
+}
+
+/// Resize BAR stopped macOS on real PCs: said with its other names, and as a fact where it is seen to be on.
+#[test]
+fn resize_bar_is_said_before_the_installation_and_again_on_the_last_page() {
+    for (scenario, before_title, after_title) in [("speed=900", "Check that Resize BAR is off.", "try this first: turn off Resize BAR"), ("speed=900,rebar", "Resize BAR is on.", "Resize BAR is on. Turn it off first.")] {
+        let (before, after) = said_before_and_after(scenario);
+        for (page, title) in [(before, before_title), (after, after_title)] {
+            for words in [title, "Re-Size BAR", "Smart Access Memory", "Above 4G Decoding"] {
+                assert!(page.contains(words), "{scenario}: {words}: {page}");
+            }
+        }
+    }
+}

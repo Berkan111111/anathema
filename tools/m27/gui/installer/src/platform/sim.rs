@@ -72,11 +72,13 @@ pub struct Scenario {
     pub media: bool,
     /// the second drive is the same model as the first
     pub twins: bool,
+    /// Resize BAR is on
+    pub rebar: bool,
 }
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, twins: false }
+        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, twins: false, rebar: false }
     }
 }
 
@@ -124,6 +126,7 @@ impl Scenario {
                 "nostick" => sc.no_stick = true,
                 "media" => sc.media = true,
                 "twins" => sc.twins = true,
+                "rebar" => sc.rebar = true,
                 _ => return Err(format!("unknown scenario key {k}")),
             }
         }
@@ -442,6 +445,9 @@ impl Platform for Sim {
         } else {
             (16_000, 8, self.unplugged.load(Ordering::SeqCst).then_some(true))
         }
+    }
+    fn resize_bar_on(&self) -> bool {
+        self.sc.rebar
     }
     fn cpu_id(&self) -> Option<(u32, u32)> {
         // an i5-13400 (Raptor Lake) or the sample PC's i5-4570 (Haswell)
