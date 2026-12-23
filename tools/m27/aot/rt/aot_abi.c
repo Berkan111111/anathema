@@ -935,7 +935,7 @@ typedef struct tentry {
     asig *sig;
 } tentry;
 
-enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT, P_GETIMP };
+enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT, P_GETIMP, P_VATWIN };
 typedef struct plan {
     u64 cls, sel;
     int kind;
@@ -972,21 +972,40 @@ static const struct { const char *cls; varsel v; } class_varsel[] = {
     { "PQLConnection", { "execute:", 1, 1, 2 } },
     { "PQLConnection", { "fetch:", 1, 1, 2 } },
     { "PQLConnection", { "fetchObjectOfClass:sql:", 2, 2, 2 } },
+    /* iWork's set of properties (Books): ints, the last one 0 */
+    { "TSSPropertySet", { "initWithProperties:", 1, 0, 0 } },
 };
 
-static const varsel *find_class_varsel(u64 cls, const char *name) {
+/* Variadic methods whose arguments only the callee knows the types of: iWork's property maps take property, value, property,
+ * value ..., where the property says whether its value is an int, a double or an object. Their va_list twin does the same and
+ * can be given the arm stack whole; the class method is a new object made with it, autoreleased. */
+static const struct { const char *cls, *sel, *twin; int make; } class_vatwin[] = {
+    { "TSSPropertyMap", "initWithPropertiesAndValues:", "initWithFirstKey:andArgumentList:", 0 },
+    { "TSSPropertyMap", "propertyMapWithPropertiesAndValues:", "initWithFirstKey:andArgumentList:", 1 },
+};
+
+static int is_kind(u64 cls, const char *name) {
     static const char *(*clsname)(u64);
     static u64 (*superclass)(u64);
-    for (u64 i = 0; i < sizeof class_varsel / sizeof *class_varsel; i++) {
-        if (strcmp(class_varsel[i].v.sel, name)) continue;
-        if (!clsname) {
-            superclass = rt_sym("class_getSuperclass");
-            clsname = rt_sym("class_getName");
-        }
-        for (u64 c = cls; c; c = superclass(c))
-            if (!strcmp(clsname(c), class_varsel[i].cls)) return &class_varsel[i].v;
+    if (!clsname) {
+        superclass = rt_sym("class_getSuperclass");
+        clsname = rt_sym("class_getName");
     }
+    for (; cls; cls = superclass(cls))
+        if (!strcmp(clsname(cls), name)) return 1;
+    return 0;
+}
+
+static const varsel *find_class_varsel(u64 cls, const char *name) {
+    for (u64 i = 0; i < sizeof class_varsel / sizeof *class_varsel; i++)
+        if (!strcmp(class_varsel[i].v.sel, name) && is_kind(cls, class_varsel[i].cls)) return &class_varsel[i].v;
     return NULL;
+}
+
+static int find_vatwin(u64 cls, const char *name) {
+    for (int i = 0; i < (int)(sizeof class_vatwin / sizeof *class_vatwin); i++)
+        if (!strcmp(class_vatwin[i].sel, name) && is_kind(cls, class_vatwin[i].cls)) return i;
+    return -1;
 }
 
 /* A method no table knows whose selector ends in "format:" and whose last argument is an object or a C string may take
@@ -1036,6 +1055,12 @@ static plan *make_plan(u64 cls, u64 sel, void *m) {
         p->kind = !vs->fmt ? P_VAINT : vs->kind == 1 ? P_VACFMT : P_VAFMT;
         p->a = 2 + vs->fixed;
         p->b = vs->fmt ? 1 + vs->fmt : 0;
+        return p;
+    }
+    int tw = sn ? find_vatwin(cls, sn) : -1;
+    if (tw >= 0) {
+        p->kind = P_VATWIN;
+        p->a = tw;
         return p;
     }
     if (!m && cls && getClassMethodish) m = getClassMethodish(cls, sel);
@@ -1302,6 +1327,27 @@ static void run_plan(cpu_t *c, u64 target, u64 stret_target, plan *p) {
     case P_VACFMT:
         aot_call_fmt(c, target, (u32)p->a, (u32)p->b, 0);
         return;
+    case P_VATWIN: {
+        static u64 (*regsel)(const char *), (*alloc)(u64), (*autorelease)(u64), send, super, super2;
+        if (!__atomic_load_n(&send, __ATOMIC_ACQUIRE)) {
+            regsel = rt_sym("sel_registerName");
+            alloc = rt_sym("objc_alloc");
+            autorelease = rt_sym("objc_autorelease");
+            super = (u64)rt_sym("objc_msgSendSuper");
+            super2 = (u64)rt_sym("objc_msgSendSuper2");
+            __atomic_store_n(&send, (u64)rt_sym("objc_msgSend"), __ATOMIC_RELEASE);
+        }
+        struct { u32 gp, fp; void *ov, *rs; } va = { 48, 304, (void *)c->sp, 0 };
+        u64 first = c->x[2]; /* alloc may run arm code (a subclass's allocWithZone:) on this cpu_t */
+        if (target == super || target == super2) c->x[0] = ((objc_super_s *)c->x[0])->receiver;
+        if (class_vatwin[p->a].make) c->x[0] = alloc(c->x[0]);
+        c->x[1] = regsel(class_vatwin[p->a].twin);
+        c->x[2] = first;
+        c->x[3] = (u64)&va;
+        aot_call_generic(c, send);
+        if (class_vatwin[p->a].make && !CEXC(c)) c->x[0] = autorelease(c->x[0]);
+        return;
+    }
     case P_TAKESVA: {
         struct { u32 gp, fp; void *ov, *rs; } va = { 48, 304, (void *)c->x[p->a], 0 };
         c->x[p->a] = (u64)&va;
