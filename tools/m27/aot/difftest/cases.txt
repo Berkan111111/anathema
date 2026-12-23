@@ -6,6 +6,8 @@
 ../tests/fixedpoint_test.c
 ../tests/flags_test.c
 ../tests/go_resume_test.c
+../tests/fnptr_call_test.c flags="-O1 -w -framework CoreFoundation"
+../tests/fnptr_var_test.c
 ../tests/gss_oid_test.c flags="-O1 -framework GSS"
 ../tests/mach_vm_map_test.c flags=-O2
 ../tests/midi_packets_test.c flags="-O1 -framework CoreMIDI -framework CoreFoundation"
@@ -17,6 +19,7 @@
 ../tests/packed_stack_test.c flags="-O2 -framework CoreFoundation -framework Accelerate"
 ../tests/satshift_test.c flags=-O2
 ../tests/setjmp_test.c
+../tests/short_last_test.c xlib=short_last_lib.c:libsl.dylib
 ../tests/signal_regs_test.c
 ../tests/simple_valist_test.c flags=-O2
 ../tests/sret_callback_test.c flags=-O2 lib=sret_callback_lib.c:libsrcb.dylib
