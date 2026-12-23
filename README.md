@@ -17,6 +17,7 @@
   <a href="#build-and-test"><b>Build</b></a> ·
   <a href="docs/install.md"><b>Install</b></a> ·
   <a href="docs/hardware.md"><b>Hardware</b></a> ·
+  <a href="docs/troubleshooting.md"><b>Troubleshooting</b></a> ·
   <a href="FAQ.md"><b>FAQ</b></a> ·
   <a href="PROGRESS.md"><b>Progress</b></a> ·
   <a href="docs/product-plan.md"><b>Roadmap</b></a> ·
@@ -43,9 +44,15 @@ Project founder riftaway7-code continues to lead development under the [summythq
 
 ## Where it stands
 
-A [four-CPU QEMU test](PROGRESS.md#reading-the-results) reached Finder, Dock and the menu bar clock on 26C62 using only macOS 27 inputs. The Dell OptiPlex 9020 reached password login and the installer agreement on an older image. A complete install and reboot of 26C62 on a PC remain unverified.
+As of December 23, 2026:
 
-Start with the [tester guide](docs/install.md) and [hardware reports](docs/hardware.md). The [product roadmap](docs/product-plan.md) tracks installer and update work. The [branch guide](ARCHITECTURE.md#work-on-other-branches) covers work outside `main`.
+1. The first beta of the installer, 0.1.2, is [out](https://github.com/summythq/anathema/releases). It puts macOS 27.3 on a PC from a USB drive, and macOS comes straight from Apple.
+2. At least nine real PCs have reached the desktop. Others stop while macOS starts, above all with newer and low-power Intel processors.
+3. Most PCs have no graphics acceleration. Built-in Wi-Fi, laptop keyboards and touchpads don't work yet.
+4. Privacy permissions and apps' sandbox don't protect you yet. Use it for testing only.
+5. The new start menu, which keeps your other system starting first, has not been tried on a real PC with Windows.
+
+Read [before you install](docs/troubleshooting.md#stay-safe-while-you-use-this-beta), [which PCs work](docs/hardware.md), [what to do when something goes wrong](docs/troubleshooting.md) and [how the PC decides what starts](docs/start-menu.md). [PROGRESS.md](PROGRESS.md) is the engineering log, and the [release checklist](docs/release-checklist.md) says how a version goes out.
 
 ## How it works
 
@@ -78,7 +85,7 @@ The build produces `target/x86_64-unknown-uefi/release/anathema-xboot.efi`. Thes
 
 ## Try it / help
 
-* 🔌 Test on real hardware: see the [install guide](docs/install.md) and the [hardware list](docs/hardware.md). Ask for help in the Discord `#hardware-support` channel and file structured reports in `#hardware-reports`.
+* 🔌 Test on real hardware: get the installer from the [releases](https://github.com/summythq/anathema/releases) and see the [hardware list](docs/hardware.md). Developer builds are covered by the [install guide](docs/install.md). Ask for help in the Discord `#hardware-support` channel and file structured reports in `#hardware-reports`.
 * 🛠️ Pick a task from [PROGRESS.md](PROGRESS.md) and say so in `dev-talk`.
 * 📦 Keep Apple software out of the repository. Build inputs depend on the pipeline you use.
 
