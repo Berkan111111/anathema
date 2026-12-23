@@ -349,7 +349,7 @@ pub fn arrange(vars: &Path, ours: &[u8], partition: [u8; 16], other: &Loader, ma
     let entry = |found: Option<u16>, option: &[u8], whose: &str| -> Result<u16, String> {
         let number = match found {
             Some(n) => n,
-            None => free_number(&names()).ok_or("no free entry number")?,
+            None => new_number(vars, &names()).ok_or("no free entry number")?,
         };
         if read_value(vars, &entry_file(number)).as_deref() != Some(option) {
             write_var(vars, &entry_file(number), &variable(option)).map_err(|e| format!("writing the boot entry for {whose}: {e}"))?;
@@ -384,34 +384,6 @@ pub fn arrange(vars: &Path, ours: &[u8], partition: [u8; 16], other: &Loader, ma
     }
     let first = fs::read(vars.join(order_file())).ok().and_then(|f| parse_order(&f).first().copied());
     Ok(Arranged { ours: ours_n, other: other_n, kept, first })
-}
-
-/// Our entry at the END of the boot order and nothing else: beside something that cannot be named, so nothing of it is
-/// moved. No BootNext. Read back; if anything else changed, the old order is written back.
-pub fn add_listed(vars: &Path, option: &[u8], partition: [u8; 16]) -> BootEntry {
-    let names: Vec<String> = fs::read_dir(vars).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-    let Some(number) = ours_numbers(vars, partition).first().copied().or_else(|| free_number(&names)) else { return BootEntry::None { why: "no free entry number".into() } };
-    let before = others(vars, number);
-    if write_var(vars, &entry_file(number), &variable(option)).is_err() || read_value(vars, &entry_file(number)).as_deref() != Some(option) {
-        return BootEntry::None { why: "the firmware did not keep the boot entry".into() };
-    }
-    let once = |why: &str| BootEntry::OnceOnly { number, why: why.into() };
-    let Ok(file) = fs::read(vars.join(order_file())) else { return once("this PC keeps no boot order") };
-    let order = parse_order(&file);
-    if order.is_empty() {
-        return once("this PC's boot order is empty");
-    }
-    let mut wanted = order.clone();
-    if !wanted.contains(&number) {
-        wanted.push(number);
-    }
-    let written = write_var(vars, &order_file(), &order_bytes(&file[..4], &wanted)).is_ok();
-    let now = fs::read(vars.join(order_file())).map(|f| parse_order(&f)).unwrap_or_default();
-    if !written || now != wanted || others(vars, number) != before {
-        let _ = write_var(vars, &order_file(), &file);
-        return once("the firmware did not keep the new boot order");
-    }
-    BootEntry::Listed { number }
 }
 
 /// What a firmware puts behind the path of an entry it made itself (seen on two ASUS boards with AMI firmware: the

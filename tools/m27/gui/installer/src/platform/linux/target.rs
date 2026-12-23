@@ -805,6 +805,9 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
         fs::rename(pending.join("BOOT/BOOTX64.EFI"), pending.join("Anathema/BOOTX64.EFI")).map_err(err("placing the loader"))?;
         fs::write(pending.join("Anathema/menu.efi"), &menu).map_err(err("placing the start menu"))?;
         fs::write(pending.join("BOOT/BOOTX64.EFI"), &menu).map_err(err("placing the start menu"))?;
+        for folder in ["BOOT", "Anathema"] {
+            fs::write(pending.join(folder).join(crate::bootmove::HIDE_FROM_OPENCORE), "Disabled").map_err(err("placing the start menu"))?;
+        }
         let settings = crate::bootmove::settings(&o.loader, &o.name, *CHOSEN.lock().unwrap() == Start::MacOs);
         fs::write(Path::new(mnt).join("anathema/start.cfg"), settings).map_err(err("the start menu's settings"))?;
         unsafe { libc::sync() };
@@ -1214,9 +1217,10 @@ pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String
         },
         None => None,
     };
+    let menu = if start.is_some() { menu_program()? } else { vec![] };
     let (kept, said) = with_esp(disk, true, |root, esp| {
         with_efivars(|vars| match (&other, start) {
-            (Some(o), Some(s)) => crate::bootmove::choose(root, vars, esp, &o.loader, s == Start::MacOs).map(|(a, said)| (a.kept, said)),
+            (Some(o), Some(s)) => crate::bootmove::choose(root, vars, esp, &menu, &o.loader, &o.name, s == Start::MacOs).map(|(a, said)| (a.kept, said)),
             _ => crate::bootmove::move_back(root, vars, esp).map(|said| (true, said)),
         })
         .ok_or("this PC did not start in UEFI mode".to_string())?

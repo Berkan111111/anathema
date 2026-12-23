@@ -23,6 +23,8 @@ const LOADER: &str = "\\EFI\\Anathema\\BOOTX64.EFI";
 /// the newest one, and its own rollback puts the menu back if it does not start.
 const FALLBACK: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 const SETTINGS: &str = "\\anathema\\start.cfg";
+/// OpenCore's own variables.
+const OPENCORE: VariableVendor = VariableVendor(guid!("4d1fda02-38c7-4a6a-9cc6-4bcca8b30102"));
 const OURS: VariableVendor = VariableVendor(guid!("a9a7be3a-6a2c-4f6e-9a5a-3c1d0b7e2f11"));
 
 fn file_exists(device: Handle, path: &str) -> bool {
@@ -216,9 +218,38 @@ enum Item {
     MacOs,
     /// the other system started from here, when the firmware does not restart into it
     Direct,
+    Restart,
+}
+
+/// Whether OpenCore is running and started us: the program that loaded us is OpenCore's, or OpenCore has left its
+/// variables for this start (volatile ones: a kept copy from another start says nothing).
+fn under_opencore() -> bool {
+    // the parent is the second field of the protocol (after the revision, at offset 8); the crate does not give it out
+    let parent: Option<Handle> = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).ok().and_then(|l| unsafe { *(core::ptr::from_ref::<LoadedImage>(&l).cast::<u8>().add(8).cast::<Option<Handle>>()) });
+    let by_parent = parent.and_then(|p| boot::open_protocol_exclusive::<LoadedImage>(p).ok()).is_some_and(|l| {
+        l.file_path().is_some_and(|path| {
+            let mut name = String::new();
+            for n in path.node_iter().filter(|n| n.device_type() == DeviceType::MEDIA && n.sub_type() == DeviceSubType::MEDIA_FILE_PATH) {
+                name.extend(n.data().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).filter_map(|u| char::from_u32(u.into())));
+            }
+            is_opencore(&name)
+        })
+    });
+    let by_variable = [cstr16!("opencore-version"), cstr16!("boot-path")].iter().any(|name| {
+        let mut buf = [0u8; 1024];
+        runtime::get_variable(name, &OPENCORE, &mut buf).is_ok_and(|(_, attr)| !attr.contains(VariableAttributes::NON_VOLATILE))
+    });
+    by_parent || by_variable
 }
 
 pub fn run() -> Status {
+    // the installer knows the program as the menu by this text, so it has to stay in it
+    core::hint::black_box(MARKER);
+    // OpenCore decides what starts, and asking the firmware to restart into it only comes back here. "Not found" makes
+    // it go on to its own choice or its picker; "success" would start us again for ever with the picker off
+    if under_opencore() {
+        return Status::NOT_FOUND;
+    }
     // the input is not reset: a key pressed while the firmware was starting counts
     let _ = boot::set_watchdog_timer(0, 0x10000, None);
     let own = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).ok().and_then(|l| l.device());
@@ -248,10 +279,16 @@ pub fn run() -> Status {
             note = format!("macOS could not be started ({status:?}).");
         }
     }
+    // OpenCore is never started from here: it cannot be started twice, and stops the PC when it is
+    let direct_ok = settings.as_ref().is_some_and(|s| !is_opencore(&s.path));
     let entry = other.and_then(entry_for);
     let mut items: Vec<Item> = vec![];
     if other.is_some() {
-        items.push(if entry.is_some() { Item::Other } else { Item::Direct });
+        if entry.is_some() {
+            items.push(Item::Other);
+        } else if direct_ok {
+            items.push(Item::Direct);
+        }
     }
     items.push(Item::MacOs);
     let macos_first = settings.as_ref().is_some_and(|s| s.macos_first);
@@ -259,18 +296,24 @@ pub fn run() -> Status {
     // coming straight back twice: the firmware does not restart into what it is asked for
     let looping = other.is_some() && entry.is_some() && !macos_first && may_restart(attempt(), now()).is_none();
     if looping {
-        items.insert(1, Item::Direct);
+        if direct_ok {
+            items.insert(1, Item::Direct);
+        }
         note = "This PC does not restart into the other system by itself.".into();
-        at = 1;
+        at = 1.min(items.len() - 1);
     }
     // a countdown only for a plain case: settings read, the default there, no loop, and never for the direct start
     let mut left = (note.is_empty() && items.get(at).is_some_and(|i| *i != Item::Direct) && other.is_some()).then_some(SECONDS * 10);
+    if !note.is_empty() {
+        items.push(Item::Restart);
+    }
     let name = settings.as_ref().map(|s| s.name.clone()).unwrap_or_default();
     loop {
         let label = |i: Item| match i {
             Item::Other => name.clone(),
             Item::MacOs => "macOS".into(),
             Item::Direct => format!("{name}, started from here"),
+            Item::Restart => "Restart this PC".into(),
         };
         let mut lines: Vec<(String, bool)> = vec![];
         match left {
@@ -321,10 +364,14 @@ pub fn run() -> Status {
         let Some(choice) = chosen else { continue };
         left = None;
         match choice {
+            Item::Restart => runtime::reset(ResetType::COLD, Status::SUCCESS, None),
             Item::MacOs => {
                 remember(None);
                 if let Some(status) = macos(&mut screen) {
                     note = format!("macOS could not be started ({status:?}).");
+                    if !items.contains(&Item::Restart) {
+                        items.push(Item::Restart);
+                    }
                 }
             }
             Item::Other => {
@@ -336,7 +383,7 @@ pub fn run() -> Status {
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
                 }
                 note = "This PC did not take the request to restart.".into();
-                if !items.contains(&Item::Direct) {
+                if direct_ok && !items.contains(&Item::Direct) {
                     items.push(Item::Direct);
                 }
             }

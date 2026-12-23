@@ -15,9 +15,11 @@ pub const WINDOW: u64 = 90;
 /// an updater would take it for the loader and write over it.
 pub fn is_loader(data: &[u8]) -> bool {
     let has = |n: &[u8]| data.windows(n.len()).any(|w| w == n);
-    // the two strings are put together here, so that neither is in this program
-    let prefix: alloc::vec::Vec<u8> = ["anathema-", "xboot: "].concat().into_bytes();
-    let kernel: alloc::vec::Vec<u8> = ["\\anathema\\", "xkernel"].concat().encode_utf16().flat_map(u16::to_le_bytes).collect();
+    // put together while running, from halves the compiler cannot join, so that neither string is in this program
+    use core::hint::black_box;
+    // (stored back to front: stored forwards, the two halves ended up side by side)
+    let prefix: alloc::vec::Vec<u8> = black_box(b" :toobx-amehtana").iter().rev().copied().collect();
+    let kernel: alloc::vec::Vec<u8> = [black_box("\\anathema\\"), black_box("xkernel")].concat().encode_utf16().flat_map(u16::to_le_bytes).collect();
     data.starts_with(b"MZ") && has(&prefix) && has(&kernel)
 }
 
@@ -70,6 +72,12 @@ pub fn write(s: &Settings) -> String {
     alloc::format!("default={}\nname={}\npart={part}\npath={}\n", if s.macos_first { "macos" } else { "other" }, s.name, s.path)
 }
 
+/// Whether a path names OpenCore's own program.
+pub fn is_opencore(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    p.ends_with("opencore.efi") || p.contains("\\efi\\oc\\")
+}
+
 /// The loop guard. `last` is what was remembered at the last restart into the other system: how many times in a row,
 /// and when. Returns what to remember before restarting once more, or None: we keep coming back, stop trying.
 pub fn may_restart(last: Option<(u8, u64)>, now: u64) -> Option<(u8, u64)> {
@@ -90,6 +98,12 @@ mod tests {
         for bad in ["", "default=other", "default=both\nname=a\npart=00000000000000000000000000000000\npath=\\a", "default=other\nname=a\npart=zz\npath=\\a"] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn opencore_is_told_by_its_path() {
+        assert!(is_opencore("\\EFI\\OC\\OpenCore.efi") && is_opencore("\\EFI\\oc\\Bootstrap.efi"));
+        assert!(!is_opencore("\\EFI\\Microsoft\\Boot\\bootmgfw.efi") && !is_opencore(""));
     }
 
     #[test]

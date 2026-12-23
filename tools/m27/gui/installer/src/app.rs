@@ -1126,7 +1126,7 @@ impl App {
                             };
                             start_choice(ui, name, &mut self.start_choice);
                             if name.starts_with("OpenCore") {
-                                w::para(ui, Type::Small, INK2, "OpenCore has its own menu and picks its own default, whatever is chosen here. To change it, highlight a system in that menu and press Ctrl+Enter, if its settings allow it.");
+                                w::para(ui, Type::Small, INK2, "OpenCore decides on this PC which system starts. Anathema does not appear in its menu: start macOS from the PC’s boot menu.");
                             }
                             buttons(ui, &mut |ui| {
                                 let r = w::button(ui, Btn::Primary, "Continue", true);

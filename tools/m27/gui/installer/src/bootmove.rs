@@ -11,7 +11,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const FALLBACK: &str = "EFI/BOOT/BOOTX64.EFI";
+/// the loader beside the start menu, where the updater looks for it
 const OWN: &str = "EFI/Anathema/BOOTX64.EFI";
+const MENU: &str = "EFI/Anathema/menu.efi";
+const SETTINGS: &str = "anathema/start.cfg";
+/// A file of this name beside a program, holding "Disabled", keeps OpenCore from listing or starting it by itself
+/// (measured with OpenCore 1.0.8 in the firmware simulator).
+pub const HIDE_FROM_OPENCORE: &str = ".contentVisibility";
 /// The boot order as it was before the first move, kept on our boot partition for the way back.
 const SAVED: &str = "anathema/boot-order-before.txt";
 
@@ -30,6 +36,37 @@ impl Esp {
     }
 }
 
+/// `start.cfg`, as the start menu reads it.
+pub fn settings(other: &efi::Loader, name: &str, macos_first: bool) -> String {
+    let part: String = other.unique.iter().map(|b| format!("{b:02x}")).collect();
+    let name: String = name.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect();
+    format!("default={}\nname={name}\npart={part}\npath={}\n", if macos_first { "macos" } else { "other" }, other.path)
+}
+
+/// The start menu says who it is.
+pub fn is_menu(bytes: &[u8]) -> bool {
+    bytes.windows(19).any(|w| w == b"anathema-start-menu")
+}
+
+/// A file that is whole or not there: written beside, flushed, read back, then given its name.
+fn put(root: &Path, to: &str, bytes: &[u8]) -> Result<(), String> {
+    let to = root.join(to);
+    let dir = to.parent().expect("a file in a folder");
+    fs::create_dir_all(dir).map_err(|e| format!("making a folder: {e}"))?;
+    let beside: PathBuf = dir.join("PUT.NEW");
+    let write = || -> std::io::Result<()> {
+        let mut f = fs::File::create(&beside)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        if fs::read(&beside)? != bytes {
+            return Err(std::io::Error::other("it did not read back as written"));
+        }
+        fs::rename(&beside, &to)?;
+        fs::File::open(dir)?.sync_all()
+    };
+    write().map_err(|e| format!("writing {}: {e}", to.display()))
+}
+
 /// Our loader says who it is: its log prefix, and the UTF-16 path of the kernel it loads.
 pub fn is_our_loader(bytes: &[u8]) -> bool {
     let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
@@ -46,24 +83,9 @@ pub fn places(root: &Path) -> (bool, bool) {
     (ours_at(root, FALLBACK), ours_at(root, OWN))
 }
 
-/// A copy that is whole or not there: written beside, flushed, read back, then given its name.
 fn copy(root: &Path, from: &str, to: &str) -> Result<(), String> {
-    let (from, to) = (root.join(from), root.join(to));
-    let bytes = fs::read(&from).map_err(|e| format!("reading the loader: {e}"))?;
-    let dir = to.parent().expect("a file in a folder");
-    fs::create_dir_all(dir).map_err(|e| format!("making a folder: {e}"))?;
-    let beside: PathBuf = dir.join("LOADER.NEW");
-    let write = || -> std::io::Result<()> {
-        let mut f = fs::File::create(&beside)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        if fs::read(&beside)? != bytes {
-            return Err(std::io::Error::other("it did not read back as written"));
-        }
-        fs::rename(&beside, &to)?;
-        fs::File::open(dir)?.sync_all()
-    };
-    write().map_err(|e| format!("copying the loader: {e}"))
+    let bytes = fs::read(root.join(from)).map_err(|e| format!("reading the loader: {e}"))?;
+    put(root, to, &bytes)
 }
 
 fn order(vars: &Path) -> Option<Vec<u16>> {
@@ -78,9 +100,13 @@ fn set_order(vars: &Path, wanted: &[u16]) -> Result<(), String> {
     (order(vars).as_deref() == Some(wanted)).then_some(()).ok_or_else(|| "the firmware did not keep the boot order".to_string())
 }
 
-/// Moves our loader off the removable path, if it is still there, and puts the two systems in the chosen order.
-/// Returns what the firmware holds afterwards and what was done, one line each.
-pub fn choose(root: &Path, vars: &Path, esp: Esp, other: &efi::Loader, macos_first: bool) -> Result<(efi::Arranged, Vec<String>), String> {
+/// Puts the start menu in the loader's place, if it is not there yet, and the two systems in the chosen order.
+/// Every step leaves something that starts: the loader's second copy, the menu's settings, the menu, the entry that
+/// starts it, and only then the menu over the loader at the removable path.
+pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Loader, name: &str, macos_first: bool) -> Result<(efi::Arranged, Vec<String>), String> {
+    if is_our_loader(menu) || !is_menu(menu) {
+        return Err("the start menu program is not usable. Nothing was changed".into());
+    }
     let (at_fallback, at_own) = places(root);
     if !at_fallback && !at_own {
         return Err("our loader is not on this boot partition. Nothing was changed".into());
@@ -91,18 +117,22 @@ pub fn choose(root: &Path, vars: &Path, esp: Esp, other: &efi::Loader, macos_fir
         let text: Vec<String> = o.iter().map(|n| format!("{n:04X}")).collect();
         fs::write(&saved, text.join(" ")).map_err(|e| format!("saving the old boot order: {e}. Nothing was changed"))?;
     }
+    // a loader at the removable path is the newest one there is: it was installed or updated there
     if at_fallback {
         copy(root, FALLBACK, OWN)?;
         said.push(format!("the loader was copied to {OWN}"));
     }
-    // a PC that does not take the entries keeps the loader where it was too
+    put(root, SETTINGS, settings(other, name, macos_first).as_bytes())?;
+    put(root, &format!("EFI/Anathema/{HIDE_FROM_OPENCORE}"), b"Disabled")?;
+    put(root, MENU, menu)?;
     let done = efi::arrange(vars, &esp.option(efi::OWN_PATH), esp.unique, other, macos_first)?;
-    said.push(format!("boot entries: macOS Boot{:04X}, {} Boot{:04X}; {}", done.ours, other.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
-    if at_fallback {
-        fs::rename(root.join(FALLBACK), root.join("anathema/removed-fallback.efi")).map_err(|e| format!("taking the loader from the removable path: {e}"))?;
-        said.push(format!("{FALLBACK} is gone from this boot partition, so the PC no longer picks it up by itself"));
+    said.push(format!("boot entries: Anathema Boot{:04X}, {} Boot{:04X}; {}", done.ours, other.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
+    let theirs = root.join(FALLBACK).exists() && !at_fallback && !fs::read(root.join(FALLBACK)).is_ok_and(|b| is_menu(&b));
+    if !theirs {
+        put(root, &format!("EFI/BOOT/{HIDE_FROM_OPENCORE}"), b"Disabled")?;
+        put(root, FALLBACK, menu)?;
+        said.push(format!("the start menu is at {FALLBACK}: whatever picks this drive gets the chosen system"));
     }
-    said.extend(efi::remove_firmware_fallback(vars, esp.unique));
     Ok((done, said))
 }
 
@@ -112,7 +142,8 @@ pub fn move_back(root: &Path, vars: &Path, esp: Esp) -> Result<Vec<String>, Stri
     if !at_fallback && !at_own {
         return Err("our loader is not on this boot partition. Nothing was changed".into());
     }
-    if !at_fallback && root.join(FALLBACK).exists() {
+    let menu_there = fs::read(root.join(FALLBACK)).is_ok_and(|b| is_menu(&b));
+    if !at_fallback && !menu_there && root.join(FALLBACK).exists() {
         return Err(format!("there is another system's file at {FALLBACK}. Nothing was changed"));
     }
     let mut said: Vec<String> = efi::snapshot(vars).into_iter().map(|l| format!("before: {l}")).collect();
@@ -135,6 +166,9 @@ pub fn move_back(root: &Path, vars: &Path, esp: Esp) -> Result<Vec<String>, Stri
     }
     if at_own {
         fs::remove_file(root.join(OWN)).map_err(|e| format!("removing the second copy: {e}"))?;
+    }
+    for f in [MENU.to_string(), SETTINGS.to_string(), format!("EFI/Anathema/{HIDE_FROM_OPENCORE}"), format!("EFI/BOOT/{HIDE_FROM_OPENCORE}")] {
+        let _ = fs::remove_file(root.join(f));
     }
     Ok(said)
 }
@@ -179,32 +213,59 @@ mod tests {
     fn win() -> efi::Loader {
         efi::Loader { label: "Windows Boot Manager".into(), partition: 1, first_lba: 2048, sectors: 204_800, unique: [1; 16], path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into() }
     }
+    const THE_MENU: &[u8] = b"MZ....anathema-start-menu 1....";
+
+    fn pick(root: &Path, vars: &Path, macos_first: bool) -> Result<(), String> {
+        choose(root, vars, ESP, THE_MENU, &win(), "Windows on a drive", macos_first).map(|_| ())
+    }
+    fn is_menu_at(root: &Path, path: &str) -> bool {
+        fs::read(root.join(path)).is_ok_and(|b| is_menu(&b))
+    }
 
     #[test]
-    fn either_system_can_be_first_and_the_way_back_restores_it() {
+    fn the_menu_takes_the_loaders_place_and_the_way_back_restores_it() {
         let (root, vars) = beta1("there");
-        choose(&root, &vars, ESP, &win(), false).unwrap();
+        pick(&root, &vars, false).unwrap();
         assert_eq!(places(&root), (false, true));
+        assert!(is_menu_at(&root, FALLBACK) && is_menu_at(&root, MENU));
+        assert!(fs::read_to_string(root.join(SETTINGS)).unwrap().starts_with("default=other\nname=Windows on a drive\npart=0101"));
+        assert_eq!(fs::read_to_string(root.join("EFI/BOOT/.contentVisibility")).unwrap(), "Disabled");
         assert_eq!(order(&vars), Some(vec![0, 1]));
         assert!(!vars.join(efi::next_file()).exists());
         assert_eq!(fs::read(vars.join(efi::entry_file(0))).unwrap(), efi::variable(&windows()));
-        choose(&root, &vars, ESP, &win(), true).unwrap();
+        assert_eq!(fs::read(vars.join(efi::entry_file(1))).unwrap(), efi::variable(&ESP.option(efi::OWN_PATH)));
+        pick(&root, &vars, true).unwrap();
         assert_eq!((places(&root), order(&vars)), ((false, true), Some(vec![1, 0])));
         move_back(&root, &vars, ESP).unwrap();
         assert_eq!(places(&root), (true, false));
+        assert!(!root.join(MENU).exists() && !root.join("EFI/BOOT/.contentVisibility").exists());
         assert_eq!(order(&vars), Some(vec![1, 0]));
         assert_eq!(fs::read(vars.join(efi::entry_file(1))).unwrap(), efi::variable(&ESP.option(efi::LOADER_PATH)));
+    }
+
+    /// An old update helper writes a new loader over the menu: it is the one that is kept when the choice is made again.
+    #[test]
+    fn a_loader_written_over_the_menu_becomes_the_loader() {
+        let (root, vars) = beta1("updated");
+        pick(&root, &vars, false).unwrap();
+        let mut newer = loader();
+        newer.extend(b"newer");
+        fs::write(root.join(FALLBACK), &newer).unwrap();
+        pick(&root, &vars, false).unwrap();
+        assert_eq!(fs::read(root.join(OWN)).unwrap(), newer);
+        assert!(is_menu_at(&root, FALLBACK));
     }
 
     #[test]
     fn nothing_of_somebody_elses_is_moved_or_replaced() {
         let (root, vars) = beta1("notours");
         fs::write(root.join(FALLBACK), b"MZ another system").unwrap();
-        assert!(choose(&root, &vars, ESP, &win(), false).is_err());
+        assert!(pick(&root, &vars, false).is_err());
         assert_eq!(fs::read(root.join(FALLBACK)).unwrap(), b"MZ another system");
         fs::create_dir_all(root.join("EFI/Anathema")).unwrap();
         fs::write(root.join(OWN), loader()).unwrap();
         assert!(move_back(&root, &vars, ESP).is_err());
+        pick(&root, &vars, false).unwrap();
         assert_eq!(fs::read(root.join(FALLBACK)).unwrap(), b"MZ another system");
     }
 
@@ -216,29 +277,33 @@ mod tests {
             fs::set_permissions(vars.join(f), fs::Permissions::from_mode(0o444)).unwrap();
         }
         if unsafe { libc::geteuid() } != 0 {
-            assert!(choose(&root, &vars, ESP, &win(), false).is_err());
+            assert!(pick(&root, &vars, false).is_err());
             assert!(places(&root).0, "still where a firmware finds it");
         }
     }
 
-    /// A power cut: whatever step it stops after, the loader is somewhere that something points at.
+    /// A power cut: whatever step it stops after, something that is pointed at starts macOS or the menu.
     #[test]
     fn every_stop_on_the_way_leaves_a_system_that_starts() {
         let can_start = |root: &Path, vars: &Path| {
-            let (fallback, own) = places(root);
             let entry = fs::read(vars.join(efi::entry_file(1))).unwrap();
-            fallback || (own && entry == efi::variable(&ESP.option(efi::OWN_PATH)) && order(vars).unwrap().contains(&1))
+            let by_path = places(root).0 || is_menu_at(root, FALLBACK) && places(root).1;
+            let by_entry = entry == efi::variable(&ESP.option(efi::OWN_PATH)) && is_menu_at(root, MENU) && places(root).1;
+            by_path || by_entry
         };
         // the states between the steps of choose, in order
         let (root, vars) = beta1("cut");
         assert!(can_start(&root, &vars));
         copy(&root, FALLBACK, OWN).unwrap();
         assert!(can_start(&root, &vars));
+        super::put(&root, SETTINGS, b"x").unwrap();
+        super::put(&root, MENU, THE_MENU).unwrap();
+        assert!(can_start(&root, &vars));
         efi::arrange(&vars, &ESP.option(efi::OWN_PATH), ESP.unique, &win(), false).unwrap();
         assert!(can_start(&root, &vars));
-        fs::rename(root.join(FALLBACK), root.join("anathema/removed-fallback.efi")).unwrap();
+        super::put(&root, FALLBACK, THE_MENU).unwrap();
         assert!(can_start(&root, &vars));
-        // and of the way back: the fallback copy comes first
+        // and of the way back: the loader goes to the removable path first
         copy(&root, OWN, FALLBACK).unwrap();
         assert!(can_start(&root, &vars));
         fs::write(vars.join(efi::entry_file(1)), efi::variable(&ESP.option(efi::LOADER_PATH))).unwrap();
