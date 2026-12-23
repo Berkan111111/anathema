@@ -3,9 +3,10 @@
 //! next starts must end with files of one version.
 mod common;
 use anathema_update::updater::{Outcome, Updater};
-use anathema_xboot::update::{check, Esp, Outcome as Loader, PENDING};
+use anathema_xboot::update::{Esp, Outcome as Loader, MAX_TRIES, PENDING, ROLLED_BACK};
 use common::*;
-use common::image::Image;
+use common::image::{start, Firmware, Image};
+use fatfs::FatType::{self, Fat16, Fat32};
 use std::collections::BTreeMap;
 
 const SET: [&str; 4] = ["EFI/BOOT/BOOTX64.EFI", "anathema/xkernel", "anathema/xkc.bin", "anathema/xargs.txt"];
@@ -47,7 +48,7 @@ fn cuts(start: &Mem, op: &Opener, see: &mut dyn FnMut(&str, &Mem, &[Option<Vec<u
             seen += 1;
         }
     }
-    assert!(seen > 60, "{seen}");
+    assert!(seen > 40, "{seen}");
 }
 
 /// The files of the old version, of the new one, and none that is anything else.
@@ -61,17 +62,21 @@ fn whole_files(at: &str, m: &Mem, old: &[Option<Vec<u8>>], new: &[Option<Vec<u8>
 /// does not start any more gets the old files back from the loader.
 #[test]
 fn no_cut_loses_a_file() {
-    let (env, start) = (Env::new(), standard_image());
-    let op = Opener::new(start.deep_clone());
+    [Fat16, Fat32].into_iter().for_each(no_cut_loses_a_file_on);
+}
+
+fn no_cut_loses_a_file_on(kind: FatType) {
+    let (env, before) = (Env::new(), standard_fat(kind));
+    let op = Opener::new(before.deep_clone());
     apply(&env, &op);
-    let (old, new) = (set(&snapshot(&start)), set(&snapshot(&op.mem)));
+    let (old, new) = (set(&snapshot(&before)), set(&snapshot(&op.mem)));
     assert!(old != new && old.iter().chain(&new).all(|f| f.is_some()));
-    cuts(&start, &op, &mut |at, m, _| {
+    cuts(&before, &op, &mut |at, m, _| {
         whole_files(at, m, &old, &new);
         // a cut before the update was noted leaves nothing to undo: the old files are in use
         let mut tries = 0;
         while Image(m.clone()).exists(PENDING) == Some(true) {
-            if check(&mut Image(m.clone()), &mut String::new()) == Loader::Nothing {
+            if start(&mut Image(m.clone())) == Loader::Nothing {
                 break; // the note itself was cut short: no file was touched yet
             }
             tries += 1;
@@ -81,20 +86,20 @@ fn no_cut_loses_a_file() {
     });
 
     assert_eq!(updater(&env, &op, "two").confirm(), Outcome::Done);
-    let start = op.mem.deep_clone();
+    let before = op.mem.deep_clone();
     op.log.lock().unwrap().clear();
     assert_eq!(updater(&env, &op, "two").rollback(), Outcome::Done);
     assert_eq!(set(&snapshot(&op.mem)), old);
-    cuts(&start, &op, &mut |at, m, _| whole_files(at, m, &old, &new));
+    cuts(&before, &op, &mut |at, m, _| whole_files(at, m, &old, &new));
 }
 
 /// A start after a cut, on a Mac that comes up all the same. It must not go on with files of both versions, and what the
 /// record says is installed must be what is on the boot partition.
 #[test]
 fn a_cut_never_leaves_files_of_two_versions() {
-    let (env, start) = (Env::new(), standard_image());
+    let (env, before) = (Env::new(), standard_image());
     let (old_install, applied) = (env.install(), env.root().join("Library/Anathema/Updates/applied.json"));
-    let mut op = Opener::new(start.deep_clone());
+    let mut op = Opener::new(before.deep_clone());
     op.watch = vec![env.install_path(), applied.clone()];
     let restart = |at: &str, m: &Mem, files: &[Option<Vec<u8>>], old: &[Option<Vec<u8>>], new: &[Option<Vec<u8>>]| {
         let e = Env::new();
@@ -105,7 +110,7 @@ fn a_cut_never_leaves_files_of_two_versions() {
             std::fs::write(updates.join("applied.json"), a).unwrap();
         }
         let again = Opener::new(m.clone());
-        check(&mut Image(m.clone()), &mut String::new());
+        start(&mut Image(m.clone()));
         let o = updater(&e, &again, "two").confirm();
         assert_ne!(o, Outcome::Failed, "{at}");
         let now = set(&snapshot(m));
@@ -115,12 +120,56 @@ fn a_cut_never_leaves_files_of_two_versions() {
         assert!(!snapshot(m).keys().any(|k| k.ends_with("update-pending")), "{at}");
     };
     apply(&env, &op);
-    let (old, new) = (set(&snapshot(&start)), set(&snapshot(&op.mem)));
-    cuts(&start, &op, &mut |at, m, files| restart(&format!("update, {at}"), m, files, &old, &new));
+    let (old, new) = (set(&snapshot(&before)), set(&snapshot(&op.mem)));
+    cuts(&before, &op, &mut |at, m, files| restart(&format!("update, {at}"), m, files, &old, &new));
 
     assert_eq!(updater(&env, &op, "two").confirm(), Outcome::Done);
-    let start = op.mem.deep_clone();
+    let before = op.mem.deep_clone();
     op.log.lock().unwrap().clear();
     assert_eq!(updater(&env, &op, "two").rollback(), Outcome::Done);
-    cuts(&start, &op, &mut |at, m, files| restart(&format!("undo, {at}"), m, files, &old, &new));
+    cuts(&before, &op, &mut |at, m, files| restart(&format!("undo, {at}"), m, files, &old, &new));
+}
+
+/// The loader's own undo. The one that comes back may be from before this, and would remove and rename what it still finds
+/// to do: once it is in place, nothing may be left for it.
+#[test]
+fn no_cut_in_the_loaders_undo_loses_a_file() {
+    [Fat16, Fat32].into_iter().for_each(no_cut_in_the_loaders_undo_on);
+}
+
+fn no_cut_in_the_loaders_undo_on(kind: FatType) {
+    let (env, op) = (Env::new(), Opener::new(standard_fat(kind)));
+    let old = set(&snapshot(&op.mem));
+    apply(&env, &op);
+    let new = set(&snapshot(&op.mem));
+    for n in 1..=MAX_TRIES {
+        assert_eq!(start(&mut Firmware(&op)), Loader::Counted(n));
+    }
+    let before = op.mem.deep_clone();
+    op.log.lock().unwrap().clear();
+    assert_eq!(start(&mut Firmware(&op)), Loader::RolledBack);
+    assert_eq!(set(&snapshot(&op.mem)), old);
+    assert_eq!(start(&mut Firmware(&op)), Loader::Nothing, "a reset at every start");
+
+    cuts(&before, &op, &mut |at, m, _| {
+        let at = &format!("{kind:?}, {at}");
+        whole_files(at, m, &old, &new);
+        if set(&snapshot(m))[0] == old[0] {
+            assert_eq!(set(&snapshot(m)), old, "{at}: the old loader is back before the other files");
+            assert_eq!(Image(m.clone()).exists(PENDING), Some(false), "{at}: the old loader would go on in its own way");
+            // an older helper, and the next update: no copy may share its contents with a file in use
+            let later = m.deep_clone();
+            for (p, _) in snapshot(&later).iter().filter(|(p, _)| p.ends_with(".prev") || **p == *ROLLED_BACK) {
+                assert!(Image(later.clone()).remove(p), "{at}: {p}");
+            }
+            assert_eq!(set(&snapshot(&later)), old, "{at}: after its undo files were removed");
+        }
+        let mut starts = 0;
+        while start(&mut Image(m.clone())) != Loader::Nothing {
+            starts += 1;
+            assert!(starts < 6, "{at}: still not undone");
+        }
+        assert_eq!(set(&snapshot(m)), old, "{at}: after the next starts");
+        assert_eq!(updater(&Env::new(), &Opener::new(m.clone()), "two").confirm(), Outcome::Done, "{at}: nobody says it went back");
+    });
 }

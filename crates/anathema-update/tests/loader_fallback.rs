@@ -1,8 +1,8 @@
 //! The helper and the loader agree on the ESP: the real loader check runs on the image the real helper wrote.
 mod common;
 use anathema_update::updater::{Outcome, Updater};
-use anathema_xboot::update::{check, Outcome as Loader};
-use common::image::Image;
+use anathema_xboot::update::Outcome as Loader;
+use common::image::{start, Image};
 use common::*;
 
 fn updater<'a>(env: &Env, op: &'a Opener, session: &str) -> Updater<'a> {
@@ -27,11 +27,10 @@ fn an_update_that_never_boots_is_undone_and_reported() {
     apply(&env, &op, "0.2.0");
 
     let mut esp = Image(mem.clone());
-    let mut log = String::new();
     for n in 1..=3 {
-        assert_eq!(check(&mut esp, &mut log), Loader::Counted(n), "{log}");
+        assert_eq!(start(&mut esp), Loader::Counted(n));
     }
-    assert_eq!(check(&mut esp, &mut log), Loader::RolledBack, "{log}");
+    assert_eq!(start(&mut esp), Loader::RolledBack);
 
     let u = updater(&env, &op, "after-fallback");
     assert_eq!(u.confirm(), Outcome::Done);
@@ -57,9 +56,9 @@ fn only_a_restart_confirms_an_update() {
     assert_eq!(updater(&env, &op, "before-restart").confirm(), Outcome::Nothing);
     assert!(snapshot(&mem).contains_key("anathema/update-pending"));
 
-    assert_eq!(check(&mut Image(mem.clone()), &mut String::new()), Loader::Counted(1));
+    assert_eq!(start(&mut Image(mem.clone())), Loader::Counted(1));
     assert_eq!(updater(&env, &op, "after-restart").confirm(), Outcome::Done);
     assert_eq!(env.status()["state"], "confirmed");
     assert!(!snapshot(&mem).contains_key("anathema/update-pending"));
-    assert_eq!(check(&mut Image(mem.clone()), &mut String::new()), Loader::Nothing);
+    assert_eq!(start(&mut Image(mem.clone())), Loader::Nothing);
 }

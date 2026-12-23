@@ -158,12 +158,16 @@ impl EspOpener for Opener {
 
 /// A FAT32 image (one sector per cluster, so a small image still counts as FAT32).
 pub fn make_image(mib: usize, files: &[(&str, &[u8])]) -> Mem {
+    make_fat(fatfs::FatType::Fat32, mib, files)
+}
+
+pub fn make_fat(kind: fatfs::FatType, mib: usize, files: &[(&str, &[u8])]) -> Mem {
     let mut buf = vec![0u8; mib << 20];
     {
         let mut c = Cursor::new(&mut buf[..]);
         fatfs::format_volume(
             &mut c,
-            fatfs::FormatVolumeOptions::new().fat_type(fatfs::FatType::Fat32).bytes_per_cluster(512),
+            fatfs::FormatVolumeOptions::new().fat_type(kind).bytes_per_cluster(512),
         )
         .unwrap();
     }
@@ -204,9 +208,13 @@ pub fn standard_files() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 pub fn standard_image() -> Mem {
+    standard_fat(fatfs::FatType::Fat32)
+}
+
+pub fn standard_fat(kind: fatfs::FatType) -> Mem {
     let f = standard_files();
     let refs: Vec<(&str, &[u8])> = f.iter().map(|(p, d)| (*p, d.as_slice())).collect();
-    make_image(36, &refs)
+    make_fat(kind, if kind == fatfs::FatType::Fat16 { 16 } else { 36 }, &refs)
 }
 
 /// path -> contents of every file on the image, directories skipped.

@@ -1,5 +1,6 @@
-use super::Mem;
-use anathema_xboot::update::Esp;
+use super::{Mem, Opener};
+use anathema_update::{blockdev::Dev, esp::EspOpener};
+use anathema_xboot::update::{check, take_back, Esp, Outcome};
 use std::io::{Read, Write};
 
 /// The loader's view of the test image.
@@ -34,5 +35,72 @@ impl Esp for Image {
         let fs = self.fs();
         let root = fs.root_dir();
         root.rename(from, &root, to).is_ok()
+    }
+    fn disk(&mut self) -> Option<Box<dyn anathema_fat::Disk + '_>> {
+        Some(Box::new(self.0.clone()))
+    }
+}
+
+/// One start of the loader as far as the update goes, with what it does before a reset.
+pub fn start(esp: &mut impl Esp) -> Outcome {
+    let (o, mut log) = (check(esp, &mut String::new()), String::new());
+    if o == Outcome::RolledBack {
+        assert!(take_back(esp, &mut log), "{log}");
+    }
+    o
+}
+
+/// The same view with every write in the log of `Opener`. A call is on the drive when it returns, not before.
+pub struct Firmware<'a>(pub &'a Opener);
+
+impl Firmware<'_> {
+    fn fs(&self) -> fatfs::FileSystem<Box<dyn Dev>> {
+        fatfs::FileSystem::new(self.0.open().unwrap(), fatfs::FsOptions::new()).unwrap()
+    }
+    fn on_the_drive(&self, ok: bool) -> bool {
+        self.0.settle().unwrap();
+        ok
+    }
+}
+
+impl Esp for Firmware<'_> {
+    fn read(&mut self, p: &str) -> Option<Vec<u8>> {
+        Image(self.0.mem.clone()).read(p)
+    }
+    fn exists(&mut self, p: &str) -> Option<bool> {
+        Image(self.0.mem.clone()).exists(p)
+    }
+    fn write(&mut self, p: &str, data: &[u8]) -> bool {
+        let fs = self.fs();
+        let ok = fs.root_dir().create_file(p).is_ok_and(|mut f| f.truncate().is_ok() && f.write_all(data).is_ok());
+        fs.unmount().unwrap();
+        self.on_the_drive(ok)
+    }
+    fn remove(&mut self, p: &str) -> bool {
+        let fs = self.fs();
+        let ok = fs.root_dir().remove(p).is_ok();
+        fs.unmount().unwrap();
+        self.on_the_drive(ok)
+    }
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        let fs = self.fs();
+        let ok = fs.root_dir().rename(from, &fs.root_dir(), to).is_ok();
+        fs.unmount().unwrap();
+        self.on_the_drive(ok)
+    }
+    fn disk(&mut self) -> Option<Box<dyn anathema_fat::Disk + '_>> {
+        Some(Box::new(Settled(self.0)))
+    }
+}
+
+struct Settled<'a>(&'a Opener);
+
+impl anathema_fat::Disk for Settled<'_> {
+    fn read(&mut self, at: u64, into: &mut [u8]) -> Result<(), String> {
+        anathema_fat::Disk::read(&mut self.0.open()?, at, into)
+    }
+    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), String> {
+        anathema_fat::Disk::write(&mut self.0.open()?, at, from)?;
+        self.0.settle()
     }
 }

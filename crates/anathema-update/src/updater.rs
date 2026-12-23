@@ -734,6 +734,7 @@ impl<'a> Updater<'a> {
             root.open_file(name).map_err(fe)?.read_to_string(&mut text).map_err(fe)?;
             let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
             let v = field("version=");
+            let swaps = if rolled_back { anathema_fat::swaps(&text) } else { vec![] };
             if rolled_back {
                 // the record first: if this is cut short, the marker is still there next boot
                 let install = read_install(&self.paths)?;
@@ -746,6 +747,19 @@ impl<'a> Updater<'a> {
             } else if !self.session.is_empty() && field("session=") == self.session {
                 return Ok(None); // no restart yet
             }
+            drop(root);
+            fs.unmount().map_err(fe)?;
+            for s in &swaps {
+                // with two loaders the first to come back can have started this Mac before the second was
+                let r = anathema_fat::Fat::open(self.esp.open()?)?.finish(s, &mut || self.esp.settle());
+                if let Err(e) = r {
+                    self.log(&format!("way back: {e}"));
+                }
+            }
+            let fs = open_fs(self.esp)?;
+            let root = fs.root_dir();
+            // these hold the files of the update that did not start
+            swaps.iter().try_for_each(|s| remove_if(&root, &s.from))?;
             remove_if(&root, ROLLED_BACK)?;
             remove_if(&root, name)?;
             drop(root);
