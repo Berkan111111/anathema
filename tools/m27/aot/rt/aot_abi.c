@@ -1254,7 +1254,8 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup) {
             }
         }
     }
-    plan *p = own ? NULL : get_plan(cls, c->x[1]);
+    /* sx: the lookup may have run a class's +initialize here, and x1 is what that left */
+    plan *p = own ? NULL : get_plan(cls, sx[1]);
     memcpy(c->x, sx, sizeof sx);
     memcpy(c->v, sv, sizeof sv);
     static int trace = -1;
