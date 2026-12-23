@@ -87,3 +87,40 @@ fn no_cut_loses_a_file() {
     assert_eq!(set(&snapshot(&op.mem)), old);
     cuts(&start, &op, &mut |at, m, _| whole_files(at, m, &old, &new));
 }
+
+/// A start after a cut, on a Mac that comes up all the same. It must not go on with files of both versions, and what the
+/// record says is installed must be what is on the boot partition.
+#[test]
+fn a_cut_never_leaves_files_of_two_versions() {
+    let (env, start) = (Env::new(), standard_image());
+    let (old_install, applied) = (env.install(), env.root().join("Library/Anathema/Updates/applied.json"));
+    let mut op = Opener::new(start.deep_clone());
+    op.watch = vec![env.install_path(), applied.clone()];
+    let restart = |at: &str, m: &Mem, files: &[Option<Vec<u8>>], old: &[Option<Vec<u8>>], new: &[Option<Vec<u8>>]| {
+        let e = Env::new();
+        let updates = e.root().join("Library/Anathema/Updates");
+        std::fs::create_dir_all(&updates).unwrap();
+        std::fs::write(e.install_path(), files[0].as_ref().unwrap()).unwrap();
+        if let Some(a) = &files[1] {
+            std::fs::write(updates.join("applied.json"), a).unwrap();
+        }
+        let again = Opener::new(m.clone());
+        check(&mut Image(m.clone()), &mut String::new());
+        let o = updater(&e, &again, "two").confirm();
+        assert_ne!(o, Outcome::Failed, "{at}");
+        let now = set(&snapshot(m));
+        assert!(now == old || now == new, "{at}: files of two versions, and the helper says {}", if updates.join("status.json").exists() { e.status()["message"].to_string() } else { "nothing".into() });
+        let says = e.install()["system"].clone();
+        assert_eq!(says, if now == new { "0.2.0" } else { old_install["system"].as_str().unwrap() }, "{at}");
+        assert!(!snapshot(m).keys().any(|k| k.ends_with("update-pending")), "{at}");
+    };
+    apply(&env, &op);
+    let (old, new) = (set(&snapshot(&start)), set(&snapshot(&op.mem)));
+    cuts(&start, &op, &mut |at, m, files| restart(&format!("update, {at}"), m, files, &old, &new));
+
+    assert_eq!(updater(&env, &op, "two").confirm(), Outcome::Done);
+    let start = op.mem.deep_clone();
+    op.log.lock().unwrap().clear();
+    assert_eq!(updater(&env, &op, "two").rollback(), Outcome::Done);
+    cuts(&start, &op, &mut |at, m, files| restart(&format!("undo, {at}"), m, files, &old, &new));
+}

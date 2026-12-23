@@ -715,6 +715,11 @@ impl<'a> Updater<'a> {
     /// At boot: the system reached userspace, so the pending update works. Or the loader gave up on it and put the
     /// old files back, which is recorded here.
     pub fn confirm(&self) -> Outcome {
+        match self.finish_cut() {
+            Ok(Some(o)) => return o,
+            Ok(None) => {}
+            Err(e) => self.log(&format!("confirm error: {e}")),
+        }
         let r = (|| -> Result<Option<(String, bool)>, String> {
             let fs = open_fs(self.esp)?;
             let root = fs.root_dir();
@@ -765,6 +770,55 @@ impl<'a> Updater<'a> {
                 Outcome::Failed
             }
         }
+    }
+
+    /// An update or an undo that a power cut ended half way, on a system that starts all the same: its files are of two
+    /// versions, which were never tried together. An update goes back, an undo goes on. None: neither is the case.
+    fn finish_cut(&self) -> Result<Option<Outcome>, String> {
+        let fs = open_fs(self.esp)?;
+        let root = fs.root_dir();
+        let applied: Value = fs::read(self.paths.applied()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if !exists(&root, PENDING)? {
+            return Ok((!applied["undoing"].is_null() && !exists(&root, ROLLED_BACK)?).then(|| self.rollback()));
+        }
+        let mut text = String::new();
+        root.open_file(PENDING).map_err(fe)?.read_to_string(&mut text).map_err(fe)?;
+        let all = |k: &str| -> Vec<&str> { text.lines().filter_map(|l| l.strip_prefix(k)).collect() };
+        if !self.session.is_empty() && all("session=") == [self.session.as_str()] {
+            return Ok(None); // no restart yet
+        }
+        if !text.ends_with("end\n") {
+            // cut short while it was written, which comes before the first change
+            remove_if(&root, PENDING)?;
+            drop(root);
+            return fs.unmount().map_err(fe).map(|_| Some(Outcome::Nothing));
+        }
+        let v = all("version=").concat();
+        // with `loader=` lines the `target=` line of the loader does not say where it went
+        let (mut paths, loaders) = (all("target="), all("loader="));
+        if !loaders.is_empty() {
+            paths.retain(|p| *p != LOADER);
+            paths.extend(loaders);
+        }
+        let targets: Vec<Target> = paths.into_iter().map(Target::new).collect();
+        let mut cut = false;
+        for t in &targets {
+            cut |= exists(&root, &t.new_())?;
+        }
+        if !cut {
+            // or only after the last file, before the record said so
+            if applied["version"] == v.as_str() && applied["install"]["system"] == v.as_str() && read_install(&self.paths)? != applied["install"] {
+                write_install(&self.paths, &applied["install"])?;
+            }
+            return Ok(None);
+        }
+        drop(root);
+        fs.unmount().map_err(fe)?;
+        self.restore(&targets, true)?;
+        let _ = fs::remove_file(self.paths.applied());
+        self.log(&format!("installing update {v} was cut short, its files are taken back"));
+        self.set("rolled-back", "rollback", &v, "check", 1.0, &format!("Installing update {v} was interrupted, so the earlier version was restored. Restart your Mac to finish."));
+        Ok(Some(Outcome::Done))
     }
 
     // ---------------------------------------------------------------- queue
