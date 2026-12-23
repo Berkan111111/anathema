@@ -4,6 +4,37 @@ For anyone with a Realtek 2.5 or 5 gigabit port (RTL8125, RTL8126). Our driver, 
 card so far: **nobody has confirmed it on a real board yet**, and your result decides whether we may say it works.
 The same steps help for any other wired card.
 
+## Trying a new driver on an installed system
+
+You don't have to reinstall. The driver sits in one file on the boot partition (the kernel collection, `xkc.bin`), and
+Anathema's loader can use another one **for a single start**. If that start hangs or crashes, hold the power button: the
+next start is back on the old file by itself. macOS and your files are not touched.
+
+The new collection holds Apple's own drivers next to ours, so we can't send it to you: a small program makes it on your
+side. You need another computer, or another system on the same PC, with internet (it downloads about 240 MB), and a USB
+drive.
+
+1. **On the computer with internet**, unpack the kit we gave you, open a terminal in its folder and run
+   `./anathema-core collection --out .` (Windows: `anathema-core.exe collection --out .`). After a few minutes there is a
+   file `xkc-try.bin`. Copy it and `try-driver.sh` to the USB drive.
+2. **In macOS on the PC**, plug the USB drive in, open Terminal and run this with the drive's name in place of `USB`:
+
+   ```sh
+   sudo sh /Volumes/USB/try-driver.sh
+   ```
+
+   It says "ready". If it says anything else, nothing was changed: send us the text.
+3. **Restart**, and do the test below. Take a photo if the screen stops.
+4. **If the network works** and you want to keep it, run it once more in that same session, then restart:
+
+   ```sh
+   sudo sh /Volumes/USB/try-driver.sh keep
+   ```
+
+   To go back later: the same line with `undo`. If you do nothing, the next start is on the old driver again.
+
+## The test
+
 You need a cable to a router, and about ten minutes. Open Terminal in macOS and paste each line.
 
 1. **Which driver took the card.** Do this within a minute of logging in: the kernel's message buffer is small, and the

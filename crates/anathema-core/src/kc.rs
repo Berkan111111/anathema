@@ -298,6 +298,32 @@ fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, Path
 /// `--test-vm`: what the engine's headless sticks add for a shell over the VirtIO console (M27_HEADLESS).
 pub const TEST_VM_ROOTS: [&str; 3] = ["com.apple.iokit.IOSerialFamily", "com.apple.driver.AppleVirtIO", "com.apple.driver.ApplePVPanic"];
 
+/// `collection`: a driver tried on an installed system without reinstalling. The loader takes xkc-try.bin for one start
+/// (docs/boot-report.md), so a collection that doesn't start costs one restart.
+pub fn try_once(a: &crate::Args) -> Result<()> {
+    let out = PathBuf::from(a.need("out")?);
+    let ctx = Ctx {
+        cache: a.path("cache").unwrap_or_else(crate::default_cache),
+        out: out.clone(),
+        assets: crate::build::assets_dir(a)?,
+        jobs: 1,
+        store: anathema_media::m27::Store::Tree,
+        image_from_entries: false,
+        clang: None,
+        aot_backend: String::new(),
+        aot_glue: String::new(),
+        test_vm: false,
+        gpu: false,
+    };
+    let work = out.join("collection-work");
+    build(&ctx, &work)?;
+    let file = out.join("xkc-try.bin");
+    fs::copy(work.join("xkc.bin"), &file)?;
+    fs::remove_dir_all(&work)?;
+    ev::emit(serde_json::json!({"event": "collection", "path": file.display().to_string(), "sha256": hash::sha256(&fs::read(&file)?)}));
+    Ok(())
+}
+
 pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let k27 = kdk(&ctx.cache, &KDK_27)?;

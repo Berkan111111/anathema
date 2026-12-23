@@ -33,6 +33,8 @@ const USAGE: &str = "usage: anathema-core <command>
   fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy]
   build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES]] [--gpu]
   write-stick --disk image:PATH --confirm image:PATH --out DIR
+  collection --out DIR [--cache DIR] [--assets DIR]    only the kernel collection, as DIR/xkc-try.bin: an installed
+                          system whose loader finds it in \\anathema starts with it once, then goes back to its own
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
   licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)
 write-stick makes an image file; anathema-flash puts one on a USB drive";
@@ -133,6 +135,7 @@ fn run(argv: &[String]) -> Result<i32> {
         "build" => build::run(&a)?,
         "write-stick" => stick::run(&a)?,
         "report" => report::run(&a)?,
+        "collection" => kc::try_once(&a)?,
         // development: the volume from the entry lists against the host tree (compare.rs)
         "compare-direct" => compare::run(&a)?,
         _ => bail!("{USAGE}"),
