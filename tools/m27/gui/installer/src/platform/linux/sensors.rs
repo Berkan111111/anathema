@@ -38,6 +38,11 @@ pub fn resize_bar_on(devices: &Path) -> bool {
     })
 }
 
+/// The kinds of case the PC's own description (SMBIOS) gives to laptops, tablets and the like.
+pub fn laptop_chassis(kind: &str) -> bool {
+    matches!(kind.trim().parse::<u32>(), Ok(8 | 9 | 10 | 11 | 14 | 30 | 31 | 32))
+}
+
 pub fn read(test_file: Option<&Path>) -> Sensors {
     let mut s = Sensors::default();
     // hwmon carries the processor's own sensors (coretemp, k10temp), the board's, the drives' and, mirrored by the
@@ -149,5 +154,11 @@ mod tests {
         device("0000:03:00.0", "0x038000", "0x1002", large);
         assert!(resize_bar_on(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn laptops_are_told_by_the_case() {
+        assert!(["9", "10\n", "31"].iter().all(|k| laptop_chassis(k)));
+        assert!(!["3", "7", "", "x"].iter().any(|k| laptop_chassis(k)));
     }
 }

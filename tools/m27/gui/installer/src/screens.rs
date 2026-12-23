@@ -605,6 +605,9 @@ impl App {
             told(ui, Tone::Note, "Check that Resize BAR is off.", &format!("macOS stops while starting when it is on. {RESIZE_BAR_OFF}"));
         }
         told(ui, Tone::Note, "", SCREENS_TIP);
+        if hw.laptop {
+            told(ui, Tone::Note, "", LAPTOP_TIP);
+        }
         // rows of parts: a hairline above each; label, what it is and how it fares, the verdict as a chip
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
@@ -1212,8 +1215,9 @@ impl App {
         // read without scrolling. Beside another system the text above has already said what may start.
         let after = if i.outcome.is_some() || matches!(i.place, Place::Beside(_)) { "" } else { " No other system was found on this PC." };
         let first = if self.snap.hw.resize_bar { "If macOS doesn’t start, check that Resize BAR is really off.".to_string() } else { format!("If macOS doesn’t start, try this first: turn off Resize BAR. {RESIZE_BAR_WHERE}") };
-        told(ui, Tone::Note, "", &format!("{first} {SCREENS_TIP}"));
-        let reminder = format!("To choose what starts: switch the PC on again and press its boot-menu key as it starts (F12 on most PCs; F8, F9, F11 or Esc on others), then choose this drive.{after} Still stuck? Take a photo of the screen and ask in the Anathema Discord: discord.gg/ZSQxYC8RT7.");
+        let laptop = if self.snap.hw.laptop { format!(" {LAPTOP_TIP}") } else { String::new() };
+        told(ui, Tone::Note, "", &format!("{first} {SCREENS_TIP}{laptop}"));
+        let reminder = format!("If that isn’t it: switch the PC on again and press its boot-menu key as it starts (F12 on most PCs; F8, F9, F11 or Esc on others), then choose this drive.{after} Still stuck? Take a photo of the screen and ask in the Anathema Discord: discord.gg/ZSQxYC8RT7.");
         w::notice(ui, Tone::Note, "", &reminder, |_| {});
         if let Some(Ok(_)) = &i.log_copy {
             w::para(ui, Type::Small, INK2, "A copy of the log is on the installer’s USB drive, in the folder called logs. It has no passwords in it.");
@@ -1231,6 +1235,7 @@ impl App {
 const RESIZE_BAR_OFF: &str = "Turn it off in the PC’s setup screen (BIOS). It may also be called Re-Size BAR or Smart Access Memory. If macOS still stops, turn off Above 4G Decoding too.";
 const RESIZE_BAR_WHERE: &str = "It is in the PC’s setup screen (BIOS), and may also be called Re-Size BAR or Smart Access Memory. If macOS still stops, turn off Above 4G Decoding too.";
 pub const SCREENS_TIP: &str = "Tip: if more than one screen is connected, leave only one plugged in. One PC only started that way.";
+pub const LAPTOP_TIP: &str = "A laptop’s own keyboard and touchpad may not work in macOS. Have a USB keyboard and mouse ready.";
 
 /// The network screen's sentence when the USB drive has macOS.
 pub const OFFLINE_OK: &str = "This USB drive has a copy of macOS, so you can go on without a connection.";

@@ -1398,3 +1398,14 @@ fn more_than_one_screen_is_a_tip_before_and_after() {
         assert!(page.contains("Tip: if more than one screen is connected"), "{page}");
     }
 }
+
+/// A laptop is told before the installation that it may need a USB keyboard and mouse. A desktop is not.
+#[test]
+fn a_laptop_is_told_about_a_usb_keyboard_and_mouse() {
+    for (scenario, laptop) in [("speed=900,laptop", true), ("speed=900", false)] {
+        let (before, after) = said_before_and_after(scenario);
+        for page in [before, after] {
+            assert_eq!(page.contains("USB keyboard and mouse"), laptop, "{scenario}: {page}");
+        }
+    }
+}

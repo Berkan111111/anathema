@@ -220,6 +220,7 @@ pub struct HwCheck {
     pub on_battery: Option<bool>,
     /// a graphics card's memory window is larger than it is without Resize BAR: macOS stops while starting then
     pub resize_bar: bool,
+    pub laptop: bool,
     /// the processor as the kernel's model table sees it (CPUID family and model), for a report
     pub cpu_family: Option<u32>,
     pub cpu_model: Option<u32>,

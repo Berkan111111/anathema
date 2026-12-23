@@ -824,6 +824,7 @@ fn hw_check(sh: &Arc<Shared>) {
     sh.set(|s| {
         s.hw.running = false;
         s.hw.resize_bar = sh.platform.resize_bar_on();
+        s.hw.laptop = sh.platform.laptop();
         s.hw.done = error.is_none();
         s.hw.items = items;
         s.hw.limitations = limits;

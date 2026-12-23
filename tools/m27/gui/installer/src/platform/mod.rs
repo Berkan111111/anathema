@@ -118,6 +118,9 @@ pub trait Platform: Send + Sync {
     fn resize_bar_on(&self) -> bool {
         false
     }
+    fn laptop(&self) -> bool {
+        false
+    }
 
     // ---- network
     fn ifaces(&self) -> Vec<Iface>;
