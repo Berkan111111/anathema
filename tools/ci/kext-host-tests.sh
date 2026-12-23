@@ -32,7 +32,8 @@ one AnathemaACPIPlatform tests/ranges_test.cpp
 echo "== AnathemaAMFI/tests/run.sh"
 ANX_SANITIZE=1 bash "$K/AnathemaAMFI/tests/run.sh"
 echo "== AnathemaHDA/test/run.sh"
-bash "$K/AnathemaHDA/test/run.sh" >/dev/null
+# clang: gcc does not take a cast as a case label, which OpenBSD's azalia has
+CC=clang bash "$K/AnathemaHDA/test/run.sh" >/dev/null
 echo "ok"
 echo "== AnathemaWiFi/test/run.sh"
 bash "$K/AnathemaWiFi/test/run.sh"
