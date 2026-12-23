@@ -2214,13 +2214,14 @@ mod uefi_app {
                 return unusable_list(fault, trial_kc);
             }
         }
+        let mut kext_note = String::new();
         if want_amd_patch {
             // iopcifamily probeBusGated: never turn on pcie 10-bit tags, amd_vanilla needs this on b550/x570
             let hits = patch_pci_10bit_tags(&mut kext_blob);
             if hits == 1 {
-                println!("amd: pci 10-bit tags disabled");
+                kext_note.push_str("amd: pci 10-bit tags disabled\n");
             } else {
-                println!("amd: pci 10-bit tag site found {} times, not patched", hits);
+                let _ = writeln!(kext_note, "amd: pci 10-bit tag site found {} times, not patched", hits);
             }
         }
         // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer
@@ -2229,21 +2230,22 @@ mod uefi_app {
         if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
             for (b, d, f, cfg) in unsafe { xhci::functions(ecam, first, last) } {
                 let n = xhci::msi_vectors(cfg);
-                println!("xhci {:02x}:{:02x}.{}: {} msi vector(s)", b, d, f, n);
+                let _ = writeln!(kext_note, "xhci {:02x}:{:02x}.{}: {} msi vector(s)", b, d, f, n);
                 vectors.push(n);
             }
         }
         if vectors.contains(&1) && !xhci::intx_wanted(&vectors) {
-            println!("xhci: another xhci has more msi vectors, AppleUSBXHCIPCI keeps msi");
+            kext_note.push_str("xhci: another xhci has more msi vectors, AppleUSBXHCIPCI keeps msi\n");
         }
         if xhci::intx_wanted(&vectors) {
             let hits = patch_xhci_intx(&mut kext_blob);
             if hits == 1 {
-                println!("xhci: single msi vector, AppleUSBXHCIPCI takes intx");
+                kext_note.push_str("xhci: single msi vector, AppleUSBXHCIPCI takes intx\n");
             } else {
-                println!("xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched", hits);
+                let _ = writeln!(kext_note, "xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched: usb will take seconds per transfer", hits);
             }
         }
+        print!("{}", kext_note);
         let xkc = parse_xkc_header(&kext_blob);
         checkpoint!("kext collection: {} bytes; header recognized: {}", kext_blob.len(), xkc.is_some());
         let have_kext = xkc.is_some();
@@ -2947,6 +2949,7 @@ mod uefi_app {
                 hw.push_str("  every page is mapped writable\n");
             }
         }
+        hw.push_str(&kext_note);
         hw.push_str(&sleep_note);
         hw.push_str(&s3_note);
         if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
