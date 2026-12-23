@@ -752,6 +752,9 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
     t.say("== CMFSyncAgent off: Control Center waits for it");
     t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
+    // Apple's updates are blocked (above in apply): with softwareupdated off it asked launchd for it twice a second for good
+    t.say("== SoftwareUpdateNotificationManager off for every account");
+    t.off(&format!("{LA}/com.apple.SoftwareUpdateNotificationManager.plist"))?;
     // it needs Apple's repair frameworks, which no x86 cache has, and called a NULL import at every login
     t.say("== mobilerepaird off for every account");
     t.off(&format!("{LA}/com.apple.mobilerepaird.plist"))?;
@@ -1345,11 +1348,14 @@ mod tests {
         t.put(&cmf, b"x", 0o644).unwrap();
         let siri = format!("{LA}/com.apple.siriactionsd.plist");
         t.put(&siri, b"x", 0o644).unwrap();
+        let updates = format!("{LA}/com.apple.SoftwareUpdateNotificationManager.plist");
+        t.put(&updates, b"x", 0o644).unwrap();
         let repair = format!("{LA}/com.apple.mobilerepaird.plist");
         t.put(&repair, b"x", 0o644).unwrap();
         let find_my = format!("{LA}/com.apple.icloud.searchpartyuseragent.plist");
         t.put(&find_my, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
+        assert!(!t.exists(&updates) && t.exists(&format!("{updates}.off")));
         assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
         assert!(!t.exists(&repair) && t.exists(&format!("{repair}.off")));
         assert!(!t.exists(&find_my) && t.exists(&format!("{find_my}.off")));
