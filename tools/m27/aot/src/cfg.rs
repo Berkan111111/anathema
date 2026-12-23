@@ -1479,6 +1479,7 @@ impl Program {
     fn calls(&self) -> Calls {
         let mut c = Calls::default();
         let mut never: HashMap<u64, bool> = HashMap::new();
+        let mut frag = HashMap::new();
         let mut defs = vec![];
         for (&a, (_, ins)) in &self.insns {
             let Insn::Bl { off } = *ins else { continue };
@@ -1514,9 +1515,63 @@ impl Program {
             };
             if ok {
                 c.clobbers.insert(a, mask);
+                continue;
+            }
+            // any other callee keeps x19..x28, but for a fragment of the machine outliner, which may set one for its caller
+            // and end in a call: `ldr x20, [x8, #40]; mov w0, #2; b scratch`
+            let kept = self.sets_kept(t, 0, &mut frag).0;
+            if kept != 0 {
+                c.clobbers.insert(a, 0x7ffff | kept);
             }
         }
         c
+    }
+
+    /// Of x19..x28: the ones the code at `t` changes for its caller, that is writes without having stored them on the
+    /// stack before, and the ones it leaves stored there (an outlined prologue). Along the way that takes no conditional
+    /// branch, for 64 instructions: a function saves what it uses before that.
+    fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, (u32, u32)>) -> (u32, u32) {
+        const KEPT: u32 = 0x1ff8_0000;
+        if let Some(&v) = memo.get(&t) {
+            return v;
+        }
+        memo.insert(t, (0, 0)); // a cycle
+        let (mut set, mut saved, mut x, mut end) = (0u32, 0u32, t, false);
+        let mut defs = vec![];
+        for _ in 0..64 {
+            let Some((_, i)) = self.insns.get(&x) else { break };
+            let pair = |a: u8, b: u8| (1u32 << (a & 31) | 1 << (b & 31)) & KEPT;
+            match *i {
+                Insn::Ret { .. } => {
+                    end = true;
+                    break;
+                }
+                Insn::Br { .. } | Insn::Eret | Insn::Unsup(_) => break,
+                Insn::B { off } => {
+                    x = (x as i64 + off) as u64;
+                    continue;
+                }
+                Insn::Bl { off } if depth < 3 => {
+                    let (w, s) = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
+                    set |= w & !saved;
+                    saved |= s;
+                }
+                Insn::St { size: 3, rt, rn: SP, .. } => saved |= pair(rt, rt) & !set,
+                Insn::Stp { rt, rt2, rn: SP, .. } => saved |= pair(rt, rt2) & !set,
+                // back from the stack
+                Insn::Ld { size: 3, rt, rn: SP, .. } if pair(rt, rt) & !saved == 0 => saved &= !pair(rt, rt),
+                Insn::Ldp { rt, rt2, rn: SP, .. } if pair(rt, rt2) & !saved == 0 => saved &= !pair(rt, rt2),
+                ref i => {
+                    defs.clear();
+                    writes(i, &mut defs);
+                    set |= defs.iter().filter(|&&d| d < 31).fold(0, |m, &d| m | 1 << d) & KEPT & !saved;
+                }
+            }
+            x += 4;
+        }
+        let v = (set, if end { saved } else { 0 });
+        memo.insert(t, v);
+        v
     }
 
     /// True if no path of the function at `f` returns: no `ret`, `br` or jump out of its range, and its last
@@ -1747,6 +1802,18 @@ pub(crate) mod tests {
         let first = |code: &[u32]| Program::build(&image(code)).insns[&CODE].1.clone();
         assert!(matches!(first(&[SQADD, RET]), Insn::VInt { op: IOp::Sqadd, .. }));
         assert_eq!(first(&[SQADD, MRS_FPSR, RET]), Insn::VInterp { word: SQADD });
+    }
+
+    #[test]
+    fn an_outlined_fragment_that_ends_in_a_call_may_set_x20() {
+        // 0: adrp x20, got  1: ldr x20, [x20, #0x10]  2: bl 5  3: blr x20  4: ret  5: ldr x20, [x8, #40]  6: b 7  7: mov w0, #1; ret
+        let code = |five: u32| [0x9000_0034, 0xf940_0a94, 0x9400_0003, 0xd63f_0280, RET, five, 0x1400_0001, 0x5280_0020, RET];
+        assert!(Program::build(&image(&code(0xf940_1514))).resolved.is_empty());
+        // with `ldr x9, [x8, #40]` there x20 is the caller's
+        assert!(matches!(Program::build(&image(&code(0xf940_1509))).resolved.get(&(CODE + 12)), Some(Resolved::Import(0))));
+        // a function that saves x20 first: 5: stp x20, x19, [sp, #-16]!  6: mov x20, x0  7: ldp x20, x19, [sp], #16; b 9; 9: mov w0, #1; ret
+        let saves = [0x9000_0034, 0xf940_0a94, 0x9400_0003, 0xd63f_0280, RET, 0xa9bf_4ff4, 0xaa00_03f4, 0xa8c1_4ff4, 0x1400_0001, 0x5280_0020, RET];
+        assert!(matches!(Program::build(&image(&saves)).resolved.get(&(CODE + 12)), Some(Resolved::Import(0))));
     }
 
     #[test]

@@ -16,6 +16,7 @@
 ../tests/neon_ldst_test.c
 ../tests/neon_test.c
 ../tests/noroom_test.c
+../tests/outlined_kept_test.c
 ../tests/packed_stack_test.c flags="-O2 -framework CoreFoundation -framework Accelerate"
 ../tests/satshift_test.c flags=-O2
 ../tests/setjmp_test.c
