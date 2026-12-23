@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Makes a new engine bundle from an older one and this checkout: only anathema-core and the boot loader are built, every
-# other file is carried over byte for byte. It lists what differs, and stops if the sources of anything it carries over
+# Makes a new engine bundle from an older one and this checkout: only anathema-core and the boot loader are built, the
+# list of Rust crates is this checkout's, and every other file is carried over byte for byte. It lists what differs, and stops if the sources of anything it carries over
 # have changed since the old bundle.
 #
 #   tools/release/engine-bundle.sh OLD.tar.gz NAME OUT_DIR      for example: bundle17.tar.gz bundle19 /tmp/b19
@@ -28,6 +28,8 @@ changed=$(git -C "$repo" diff --name-only "$was" "$commit" -- tools/m27/aot tool
 export RUSTFLAGS="--remap-path-prefix=$repo=/anathema --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup --remap-path-prefix=$out=/work"
 (cd "$repo" && CARGO_TARGET_DIR=$out/target nice -n 15 cargo build -j2 --release --locked --target $t -p anathema-core)
 (cd "$repo" && CARGO_TARGET_DIR=$out/target nice -n 15 cargo build -j2 --release --locked --target x86_64-unknown-uefi -p anathema-xboot)
+# the list of crates is this checkout's: add-image.sh refuses a release with any other
+[ ! -d "$b/LICENSES" ] || cp "$repo/THIRD_PARTY_CRATES.txt" "$b/LICENSES/THIRD_PARTY_CRATES.txt"
 install -m 755 "$out/target/$t/release/anathema-core" "$b/anathema-core"
 cp "$out/target/x86_64-unknown-uefi/release/anathema-xboot.efi" "$b/assets/BOOTX64.EFI"
 (cd "$repo/tools/m27/gui/chooser" && CARGO_TARGET_DIR=$out/target-menu nice -n 15 cargo build -j2 --release --locked --target x86_64-unknown-uefi)
@@ -62,6 +64,7 @@ cp "$out/BUILD-INFO.txt" "$b/BUILD-INFO.txt"
         case $f in
         ./anathema-core) why="sources: $(git -C "$repo" log --format=%h "$was..$commit" -- crates/anathema-core crates/anathema-media crates/anathema-rootapply crates/anathema-kc crates/anathema-setup crates/anathema-mediapack tools/m27/r273/pipeline | tr '\n' ' ')" ;;
         ./assets/BOOTX64.EFI) why="sources: $(git -C "$repo" log --format=%h "$was..$commit" -- crates/anathema-xboot | tr '\n' ' ')" ;;
+        ./LICENSES/THIRD_PARTY_CRATES.txt) why="this checkout's list" ;;
         *) why="UNEXPECTED" ;;
         esac
         echo "  ${f#./}  ($why)"
