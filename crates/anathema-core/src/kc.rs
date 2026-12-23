@@ -419,12 +419,11 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
 mod tests {
     use super::*;
 
-    /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard
     /// IOPCIFamily's rule: each word is VALUE or VALUE&MASK, compared with device id << 16 | vendor id
     fn pci_match(rule: &str, device: u32, vendor: u32) -> bool {
         let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap();
         rule.split_whitespace().any(|w| {
-            let (v, m) = w.split_once('&').map_or((hex(w), u32::MAX), |(v, m)| (hex(v), hex(m)));
+            let (v, m) = w.split_once('&').map_or_else(|| (hex(w), u32::MAX), |(v, m)| (hex(v), hex(m)));
             (device << 16 | vendor) & m == v & m
         })
     }
@@ -439,6 +438,7 @@ mod tests {
         assert!(!pci_match(VIRTIO_PCI_MATCH, 0x1000, 0x8086));
     }
 
+    /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard
     #[test]
     fn iohidfamily_is_not_overridden() {
         assert!(!OVERRIDES.contains(&"com.apple.iokit.IOHIDFamily"));
