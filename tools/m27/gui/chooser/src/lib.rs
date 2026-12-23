@@ -182,10 +182,17 @@ pub fn looping((returns, unsure): (u8, u8), blind: u8) -> bool {
 
 /// How many restarts in a row will have been made without a clock, once this one is made.
 pub fn blind_after(last: Option<Attempt>, now: Option<u64>) -> u8 {
-    match now {
-        Some(_) => 0,
-        None => last.map_or(0, |a| a.blind).saturating_add(1),
+    if moved(last, now) {
+        0
+    } else {
+        last.map_or(0, |a| a.blind).saturating_add(1)
     }
+}
+
+/// Whether the clock can be seen to work: there is a time, and it is later than at the last restart. (A clock that
+/// stands still is as good as none.)
+pub fn moved(last: Option<Attempt>, now: Option<u64>) -> bool {
+    now.is_some_and(|now| last.and_then(|a| a.at).is_none_or(|at| now > at))
 }
 
 impl Attempt {

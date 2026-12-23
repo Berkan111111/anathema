@@ -312,7 +312,7 @@ pub fn run() -> Status {
         let _ = runtime::delete_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE);
     }
     // (kept without a clock: it counts the restarts made blind)
-    if previous.is_some() && counts == (0, 0) && sight.now.is_some() {
+    if previous.is_some() && counts == (0, 0) && moved(previous, sight.now) {
         remember(None);
     }
     let stop = other.is_some() && entry.is_some() && !macos_first && looping(counts, previous.map_or(0, |a| a.blind));
