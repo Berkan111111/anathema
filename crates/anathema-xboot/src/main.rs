@@ -38,6 +38,7 @@ mod uefi_app {
     use anathema_xboot::tco;
     use anathema_xboot::trustlist;
     use anathema_xboot::twin;
+    use anathema_xboot::pci64;
     use anathema_xboot::rebar::{self, Config as _};
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
@@ -494,6 +495,35 @@ mod uefi_app {
         fn remove(&mut self, name: &str) -> Result<(), String> {
             self.fs.remove_file(self.file(name)?).map_err(|e| alloc::format!("{}", e))
         }
+    }
+
+    /// The machine's config space for pci64.rs
+    struct EcamPci {
+        ecam: u64,
+        first: u8,
+    }
+
+    impl pci64::Pci for EcamPci {
+        fn read32(&mut self, (b, d, f): pci64::Bdf, off: u16) -> u32 {
+            unsafe { rebar::Ecam::new(xhci::cfg_addr(self.ecam, self.first, b, d, f)) }.read32(off)
+        }
+        fn size(&mut self, (b, d, f): pci64::Bdf, off: u16) -> u64 {
+            // the console draws through such a BAR: no timer callback may run while its decode is off
+            let _tpl = unsafe { boot::raise_tpl(boot::Tpl::HIGH_LEVEL) };
+            pci64::size_bar(&mut unsafe { rebar::Ecam::new(xhci::cfg_addr(self.ecam, self.first, b, d, f)) }, off)
+        }
+    }
+
+    /// End of the RAM below 4 GiB, and what the memory map has besides RAM and devices
+    fn memory_below_4g() -> (u64, Vec<pci64::Range>) {
+        let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) else { return (0, Vec::new()) };
+        let end = |e: &uefi::mem::memory_map::MemoryDescriptor| e.phys_start + e.page_count * 4096;
+        let ram = |e: &uefi::mem::memory_map::MemoryDescriptor| {
+            matches!(e.ty, MemoryType::CONVENTIONAL | MemoryType::BOOT_SERVICES_DATA | MemoryType::LOADER_DATA)
+        };
+        let ram_end = mm.entries().filter(|&e| ram(e)).map(end).filter(|&e| e <= 1 << 32).max().unwrap_or(0);
+        let other = mm.entries().filter(|&e| !ram(e) && !matches!(e.ty, MemoryType::MMIO | MemoryType::MMIO_PORT_SPACE));
+        (ram_end, other.filter(|&e| e.page_count > 0).map(|e| (e.phys_start, end(e) - 1)).collect())
     }
 
     // \anathema\firmware-acpi\variables.txt: the numbers the tables keep in reserved memory. returns a line for the log
@@ -2178,6 +2208,24 @@ mod uefi_app {
         let (args, fwcfg_note) = fwcfg::with_scanout_arg(&args, &fwcfg_probe);
         println!("{}", fwcfg_note);
         let args = anathema_xboot::update::with_started_arg(&args, started_from());
+        // a graphics card that the firmware put above 4 GiB and that has no room below: macOS may leave it there
+        let mut pci64_note = String::from("pci64: no MCFG, not checked");
+        let mut too_large_card = false;
+        let args = match acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
+            Some((ecam, first, last)) => {
+                let survey = pci64::survey(&mut EcamPci { ecam, first }, first, last);
+                too_large_card = !survey.too_large.is_empty();
+                let (ram_end, reserved) = memory_below_4g();
+                let ecam = (ecam, ecam + ((last - first) as u64 + 1 << 20) - 1);
+                let (args, note) = pci64::with_places_above_4g(&args, &survey, ram_end, &reserved, ecam);
+                pci64_note = note;
+                for (at, bar, base, size) in survey.too_large {
+                    pci64_note += &alloc::format!("\npci64: {:02x}:{:02x}.{} BAR{} at {:#x} stays {} MiB", at.0, at.1, at.2, bar, base, size >> 20);
+                }
+                args
+            }
+            None => args,
+        };
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
@@ -3073,9 +3121,9 @@ mod uefi_app {
             println!("usb handoff: no MCFG, skipped");
             hw.push_str("usb handoff: no MCFG, skipped\n");
         }
-        // NVIDIA BAR1 over 256 MiB (resizable BAR on): macOS's PCI configurator cannot place a BAR over 1 GiB, so
-        // BAR1 is shrunk to 256 MiB at the same address (rebar.rs). Last thing before the hand-over: the firmware's
-        // boot screen is up and stays where it is. anxrebar=0 leaves BAR1 as the firmware set it.
+        // display cards with a BAR over 256 MiB (resizable BAR on): macOS's PCI configurator takes none over 1 GiB and
+        // places all below 4 GiB, so it is shrunk to 256 MiB at the same address (rebar.rs). Last thing before the
+        // hand-over: the firmware's boot screen is up and stays where it is. anxrebar=0 leaves the BARs as they are.
         {
             let mut note = |s: &str| {
                 println!("{}", s);
@@ -3084,30 +3132,43 @@ mod uefi_app {
                 hw.push_str(s);
                 hw.push('\n');
             };
+            note(&pci64_note);
             if args.split_whitespace().any(|a| a == "anxrebar=0") {
-                note("rebar: off (anxrebar=0), NVIDIA BAR1 left as the firmware set it");
+                note("rebar: off (anxrebar=0), display cards left as the firmware set them");
             } else if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
-                let cards = unsafe { rebar::nvidia_displays(ecam, first, last) };
+                let cards = unsafe { rebar::displays(ecam, first, last) };
                 if cards.is_empty() {
-                    note("rebar: no NVIDIA display card");
+                    note("rebar: no display card");
                 }
                 for (b, d, f, at) in cards {
                     let mut c = unsafe { rebar::Ecam::new(at) };
                     let id = c.read32(0);
-                    // no timer callback may touch the card (the console draws through BAR1) while its decode is off;
-                    // nothing in shrink_bar1 allocates or calls the firmware
-                    let outcome = {
-                        let _tpl = unsafe { boot::raise_tpl(boot::Tpl::HIGH_LEVEL) };
-                        rebar::shrink_bar1(&mut c, gop_fb)
+                    let name = alloc::format!("rebar {:02x}:{:02x}.{} {:04x}:{:04x}", b, d, f, id & 0xffff, id >> 16);
+                    let Some(entries) = rebar::entries(&mut c) else {
+                        note(&alloc::format!("{}: no resizable BAR capability, left alone", name));
+                        continue;
                     };
-                    note(&alloc::format!(
-                        "rebar {:02x}:{:02x}.{} {:04x}:{:04x}: {}",
-                        b, d, f, id & 0xffff, id >> 16, rebar::describe(&outcome)
-                    ));
+                    for e in entries {
+                        // no timer callback may touch the card (the console draws through this BAR) while its decode
+                        // is off; nothing in shrink allocates or calls the firmware
+                        let outcome = {
+                            let _tpl = unsafe { boot::raise_tpl(boot::Tpl::HIGH_LEVEL) };
+                            rebar::shrink(&mut c, e, gop_fb)
+                        };
+                        note(&alloc::format!("{}: {}", name, rebar::describe(e.bar, &outcome)));
+                        too_large_card |= outcome.too_large();
+                    }
                 }
             } else {
-                note("rebar: no MCFG, NVIDIA BAR1 not checked");
+                note("rebar: no MCFG, display cards not checked");
             }
+        }
+        // nothing to be done here, so at least say it while the screen still works
+        if too_large_card {
+            println!("\nThe graphics card has a memory window (BAR) over 1 GiB, which macOS cannot use.");
+            println!("The picture will probably stand still in a moment. Turn Resize BAR (Smart Access Memory) off");
+            println!("in the PC's firmware setup, then start again.\n");
+            com1("rebar: a card's bar stays over 1 GiB, macOS will lose the picture\n");
         }
         // opt-in hardware watchdog: a hung boot resets the machine, and so does a good one after the set time
         match fs.read(cstr16!("\\anathema\\watchdog")) {
@@ -3150,7 +3211,8 @@ mod uefi_app {
         }
         checkpoint!("USB handoff stage complete; leaving boot services next");
         drop(early);
-        println!("leaving boot services (pausing 4 s)");
+        let pause = if too_large_card { 20 } else { 4 };
+        println!("leaving boot services (pausing {} s)", pause);
         if !args.split_whitespace().any(|arg| arg == "-v") {
             if let Ok(mask) = fs.read(cstr16!("\\anathema\\xlogo.raw")) {
                 if show_boot_graphic(&mask) {
@@ -3161,7 +3223,7 @@ mod uefi_app {
                 }
             }
         }
-        boot::stall(core::time::Duration::from_micros(4_000_000));
+        boot::stall(core::time::Duration::from_secs(pause));
         com1("anathema-xboot: exiting boot services\n");
 
         // nothing may allocate after exit_boot_services
