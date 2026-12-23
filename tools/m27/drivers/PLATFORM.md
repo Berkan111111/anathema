@@ -98,7 +98,7 @@ Each looks into ACPI first and touches no port, pin or register on a PC without 
   controller (`AnathemaAMDGPIO`), else polled. A PCI controller's ACPI node is found by its `_ADR` below the PCI root:
   our platform driver publishes no `acpi-path`. Precision touchpads stay in mouse mode. Two faults that Knaphixis found on
   a real HP with Raptor Lake are handled: the node may lack the property `_ADR` where the tables have it as a method (then
-  it is evaluated), and the PCI function may come out of the firmware in D3, where `enablePCIPowerManagement` does not
+  it is evaluated; in QEMU the property was there with a method too, so that one is not reproduced), and the PCI function may come out of the firmware in D3, where `enablePCIPowerManagement` does not
   wake it (then the driver writes D0 to the PMCSR).
 - `AnathemaAMDGPIO`: OpenBSD's `amdgpio(4)` for the GPIO controller of AMD's FCH (`AMDI0030`, `AMD0030`), as an
   `IOInterruptController`: on Ryzen laptops the touchpad's interrupt is a `GpioInt` on it. A client names the
