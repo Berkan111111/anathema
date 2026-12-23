@@ -162,6 +162,12 @@ final class CompanionModel {
     var collectingLogs = false
     var logSaved: URL?
     var logError: String?
+    let problems = KnownProblem.load()
+    var openProblem: String?
+    var timeZone = TimeZone.current.identifier
+    var terminalNote: String?
+    /// Replaceable in tests.
+    @ObservationIgnored var openTerminal: () -> Bool = { Terminal.open() }
     /// The file of the sheet that is being read.
     var openLog: String?
     @ObservationIgnored var crashFolders: [URL]?
@@ -519,6 +525,17 @@ final class CompanionModel {
         }.value
         logSaved = nil; logError = nil; openLog = nil
         logSheet = LogSheet(bundle: bundle)
+    }
+
+    func openTimeZoneTerminal(pasteboard: NSPasteboard = .general) {
+        guard let command = Terminal.timeZoneCommand(timeZone) else {
+            terminalNote = "Choose a time zone first."
+            return
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(command, forType: .string)
+        terminalNote = openTerminal() ? "Copied. Paste it into Terminal with Command V."
+            : "Copied. Open Terminal from Applications, Utilities, then paste with Command V."
     }
 
     func saveLogs() {
