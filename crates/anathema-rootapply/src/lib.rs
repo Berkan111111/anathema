@@ -609,13 +609,11 @@ impl Applier {
         self.t.chmod(&format!("{cd}.plist"), 0o644);
         self.t.chown(&format!("{cd}.plist"), 0, 0);
 
-        // Without a GPU the saver's video keeps two cores busy and the screen never comes back. This is only the default,
-        // for the login window too: what a person sets in System Settings is their own and comes first.
-        say("== no screen saver unless somebody turns it on");
+        // At the login window nobody's session is open, so there is nothing to lock, and its saver is Apple's video, which
+        // keeps two cores busy without a GPU. In a session the saver stays on, it is the only idle lock.
+        say("== no screen saver at the login window");
         let ss = "/Library/Preferences/com.apple.screensaver";
-        for key in ["idleTime", "loginWindowIdleTime"] {
-            self.defaults(ss, key, Value::Integer(0.into()))?;
-        }
+        self.defaults(ss, "loginWindowIdleTime", Value::Integer(0.into()))?;
         self.t.chmod(&format!("{ss}.plist"), 0o644);
         self.t.chown(&format!("{ss}.plist"), 0, 0);
 
