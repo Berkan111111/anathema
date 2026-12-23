@@ -810,7 +810,7 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
         }
         let settings = match &other {
             Scan::Named(o) => crate::bootmove::settings(&o.loader, &o.name, *CHOSEN.lock().unwrap() == Start::MacOs),
-            Scan::Unclear(on) => crate::bootmove::unread_settings(on),
+            Scan::Unclear(on, old) => crate::bootmove::unread_settings(on, *old, *CHOSEN.lock().unwrap() == Start::MacOs),
             Scan::None => unreachable!(),
         };
         fs::write(Path::new(mnt).join("anathema/start.cfg"), settings).map_err(err("the start menu's settings"))?;
@@ -1003,20 +1003,21 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
                 match efi::arrange(vars, &ours.option(efi::OWN_PATH), target.unique[0], &o.loader, asked == Start::MacOs) {
                     Ok(done) => {
                         note(&format!("boot entries: macOS Boot{:04X}, {} Boot{:04X}; {}", done.ours, o.loader.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
-                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: done.kept, unread: false });
+                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: done.kept, unread: false, old: false });
                         Some(BootEntry::Listed { number: done.ours })
                     }
                     Err(why) => {
                         note(&format!("the boot order could not be set: {why}"));
-                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: false, unread: false });
+                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: false, unread: false, old: false });
                         Some(BootEntry::None { why })
                     }
                 }
             }
             // a drive that could not be read may hold a system: ours is listed last, its start menu waits, and nothing of
             // theirs is moved
-            Scan::Unclear(on) => {
-                *OUTCOME.lock().unwrap() = Some(Outcome { other: on.clone(), asked: Start::Other, kept: false, unread: true });
+            Scan::Unclear(on, old) => {
+                let asked = *CHOSEN.lock().unwrap();
+                *OUTCOME.lock().unwrap() = Some(Outcome { other: on.clone(), asked, kept: false, unread: true, old: *old });
                 Some(efi::add_listed(vars, &ours.option(efi::OWN_PATH), target.unique[0]))
             }
         }
@@ -1055,7 +1056,8 @@ struct Found {
 enum Scan {
     None,
     Named(Box<Found>),
-    Unclear(String),
+    /// a drive with nothing the menu can start; true: it was read and holds an old system
+    Unclear(String, bool),
 }
 
 /// Loader files that say which system they are, most telling first.
@@ -1075,20 +1077,35 @@ const KNOWN: &[(&str, &str, &str)] = &[
 /// Looks, read only, for another system's loader on every boot partition that will still be there: not the installer's
 /// drive, not ours, and not anything on a drive that is being erased whole.
 fn scan(target: &Disk, place: &Place) -> Scan {
-    let mut unclear = None;
+    let mut unclear: Option<(String, bool)> = None;
     let mut found: Option<Box<Found>> = None;
     let mut rank = usize::MAX;
     for d in disks::list().iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
         let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
-        let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
-        // partitions the system sees and we cannot: that is not "no other system"
-        if cannot_tell(entries.is_empty(), !d.parts.is_empty(), d.unrecognised) {
-            unclear.get_or_insert_with(|| d.friendly());
+        let mut esps: Vec<Esp> = gpt::entries_to_look_at(&dev, d.size / SECTOR)
+            .into_iter()
+            .filter(|e| e.kind == ESP_GUID && e.name != NAME_ESP)
+            .map(|e| Esp { number: e.number, first: e.first, sectors: e.last + 1 - e.first, unique: e.unique, mbr: false })
+            .collect();
+        if gpt::entries_to_look_at(&dev, d.size / SECTOR).is_empty() {
+            let mut first = [0u8; 512];
+            let read = dev.read_exact_at(&mut first, 0).map(|_| first);
+            let something = !d.parts.is_empty() || d.unrecognised;
+            match without_gpt(read.ok(), something, !d.systems.is_empty()) {
+                Looks::Nothing => {}
+                Looks::Unread => {
+                    unclear.get_or_insert_with(|| (d.friendly(), false));
+                }
+                Looks::Old => {
+                    unclear.get_or_insert_with(|| (d.friendly(), true));
+                }
+                Looks::Search(found) => esps = found,
+            }
         }
-        for e in entries.into_iter().filter(|e| e.kind == ESP_GUID && e.name != NAME_ESP) {
+        for e in esps {
             let at = Path::new("/run/anathema/other-esp");
             if fs::create_dir_all(at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &dev_of(&d.id, e.number).display().to_string(), &at.display().to_string()]).is_err() {
-                unclear.get_or_insert_with(|| d.friendly());
+                unclear.get_or_insert_with(|| (d.friendly(), false));
                 continue;
             }
             let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
@@ -1097,7 +1114,7 @@ fn scan(target: &Disk, place: &Place) -> Scan {
                 known = true;
                 if i < rank {
                     rank = i;
-                    let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path: format!("\\{}", path.replace('/', "\\")) };
+                    let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, mbr: e.mbr, path: format!("\\{}", path.replace('/', "\\")) };
                     found = Some(Box::new(Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
                 }
             }
@@ -1105,20 +1122,20 @@ fn scan(target: &Disk, place: &Place) -> Scan {
                 if let Some((label, path)) = with_efivars(|vars| efi::named_files(vars, e.unique)).unwrap_or_default().into_iter().find(|(_, p)| there(p.trim_start_matches('\\').replace('\\', "/").as_str())) {
                     known = true;
                     if found.is_none() {
-                        let loader = efi::Loader { label: label.clone(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path };
+                        let loader = efi::Loader { label: label.clone(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
                         found = Some(Box::new(Found { name: format!("{label} on {}", d.friendly()), on: d.friendly(), loader }));
                     }
                 }
             }
             if !known && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
-                unclear.get_or_insert_with(|| d.friendly());
+                unclear.get_or_insert_with(|| (d.friendly(), false));
             }
             let _ = run("umount", &[&at.display().to_string()]);
         }
     }
     match (found, unclear) {
         (Some(f), _) => Scan::Named(f),
-        (None, Some(on)) => Scan::Unclear(on),
+        (None, Some((on, old))) => Scan::Unclear(on, old),
         (None, None) => Scan::None,
     }
 }
@@ -1127,7 +1144,7 @@ pub fn other_system(disk: &Disk, place: &Place) -> OtherSystem {
     match scan(disk, place) {
         Scan::None => OtherSystem::None,
         Scan::Named(f) => OtherSystem::Named { name: f.name, on: f.on },
-        Scan::Unclear(on) => OtherSystem::Unclear { on },
+        Scan::Unclear(on, old) => OtherSystem::Unclear { on, old },
     }
 }
 
@@ -1137,10 +1154,52 @@ fn menu_program() -> Result<Vec<u8>, String> {
     fs::read(at).map_err(err(at)).and_then(|b| if b.is_empty() { Err(format!("{at} is empty")) } else { Ok(b) })
 }
 
-/// A drive whose entries we could not read, though the system sees partitions on it or something that is not zeros (a
-/// drive that gives read errors counts as that): it may hold a system.
-fn cannot_tell(no_entries: bool, has_partitions: bool, something_there: bool) -> bool {
-    no_entries && (has_partitions || something_there)
+/// A boot partition to look into.
+#[derive(Debug, PartialEq)]
+struct Esp {
+    number: u32,
+    first: u64,
+    sectors: u64,
+    unique: [u8; 16],
+    mbr: bool,
+}
+
+/// What a drive without readable GPT entries is.
+#[derive(Debug, PartialEq)]
+enum Looks {
+    /// no system: blank, or a drive that only holds files
+    Nothing,
+    /// an old (MBR) drive with EFI partitions, to be searched like the others
+    Search(Vec<Esp>),
+    /// read, and it holds an old kind of system
+    Old,
+    /// it could not be read, and may hold one
+    Unread,
+}
+
+/// `first`: the drive's first sector, None when it could not be read. `something`: the drive list sees partitions or
+/// something that is not zeros. `system`: the drive list names a system on it.
+fn without_gpt(first: Option<[u8; 512]>, something: bool, system: bool) -> Looks {
+    let Some(s) = first else { return Looks::Unread };
+    if s[510..512] != [0x55, 0xaa] {
+        return if something { Looks::Unread } else { Looks::Nothing };
+    }
+    let parts: Vec<(u32, &[u8])> = (0..4).map(|i| (i as u32 + 1, &s[446 + 16 * i..462 + 16 * i])).filter(|(_, p)| p[4] != 0).collect();
+    // the mark of a GPT drive whose entries we could not read (an empty GPT shows nothing at all)
+    if parts.iter().any(|(_, p)| p[4] == 0xee) {
+        return if something { Looks::Unread } else { Looks::Nothing };
+    }
+    let mut signature = [0u8; 16];
+    signature[..4].copy_from_slice(&s[440..444]);
+    let le = |b: &[u8]| u64::from(u32::from_le_bytes(b.try_into().unwrap_or_default()));
+    let esps: Vec<Esp> = parts.iter().filter(|(_, p)| p[4] == 0xef).map(|(n, p)| Esp { number: *n, first: le(&p[8..12]), sectors: le(&p[12..16]), unique: signature, mbr: true }).collect();
+    if !esps.is_empty() {
+        Looks::Search(esps)
+    } else if system || parts.iter().any(|(_, p)| p[0] == 0x80) {
+        Looks::Old
+    } else {
+        Looks::Nothing
+    }
 }
 
 fn dev_of_disk(id: &str) -> PathBuf {
@@ -1194,9 +1253,9 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
     // beside: our drive is not being erased, and our own partition is left out by its name
     let any = Region { start: 0, size: 0, partition: None };
     match scan(disk, &Place::Beside(any)) {
-        Scan::Named(f) => Ok(BootMovePlan { list, can_go_back: !at_fallback, other: Some(f.name.clone()), found: vec![mine, format!("Also found: {}.", f.name)] }),
-        Scan::Unclear(on) => Err(format!("Something on {on} may be a system, but the installer can’t tell which, so it doesn’t guess. {BY_HAND}")),
-        Scan::None if !at_fallback => Ok(BootMovePlan { list, can_go_back: true, other: None, found: vec![mine, "No other system was found on this PC.".into()] }),
+        Scan::Named(f) => Ok(BootMovePlan { list, can_go_back: !at_fallback, other: Some(f.name.clone()), unclear: None, found: vec![mine, format!("Also found: {}.", f.name)] }),
+        Scan::Unclear(on, old) => Ok(BootMovePlan { list, can_go_back: !at_fallback, other: None, unclear: Some((on.clone(), old)), found: vec![mine, crate::model::unread_line(&on, old)] }),
+        Scan::None if !at_fallback => Ok(BootMovePlan { list, can_go_back: true, other: None, unclear: None, found: vec![mine, "No other system was found on this PC.".into()] }),
         Scan::None => Err("No other system was found on this PC, so there is nothing to put first. Nothing was changed.".into()),
     }
 }
@@ -1228,23 +1287,26 @@ pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String
     let any = Region { start: 0, size: 0, partition: None };
     let other = match start {
         Some(_) => match scan(disk, &Place::Beside(any)) {
-            Scan::Named(f) => Some(f),
-            _ => return Err(format!("The other system’s start-up file was not found. {BY_HAND}")),
+            Scan::None => return Err(format!("The other system’s start-up file was not found. {BY_HAND}")),
+            found => found,
         },
-        None => None,
+        None => Scan::None,
     };
     let menu = if start.is_some() { menu_program()? } else { vec![] };
-    let (kept, said) = with_esp(disk, true, |root, esp| {
+    let (outcome, said) = with_esp(disk, true, |root, esp| {
         with_efivars(|vars| match (&other, start) {
-            (Some(o), Some(s)) => crate::bootmove::choose(root, vars, esp, &menu, &o.loader, &o.name, s == Start::MacOs).map(|(a, said)| (a.kept, said)),
-            _ => crate::bootmove::move_back(root, vars, esp).map(|said| (true, said)),
+            (Scan::Named(o), Some(asked)) => crate::bootmove::choose(root, vars, esp, &menu, &o.loader, &o.name, asked == Start::MacOs)
+                .map(|(a, said)| (Some(Outcome { other: o.name.clone(), asked, kept: a.kept, unread: false, old: false }), said)),
+            (Scan::Unclear(on, old), Some(asked)) => crate::bootmove::choose_unread(root, vars, esp, &menu, on, *old, asked == Start::MacOs)
+                .map(|said| (Some(Outcome { other: on.clone(), asked, kept: true, unread: true, old: *old }), said)),
+            _ => crate::bootmove::move_back(root, vars, esp).map(|said| (None, said)),
         })
         .ok_or("this PC did not start in UEFI mode".to_string())?
     })?;
     said.iter().for_each(|l| note(l));
-    Ok(match (other, start) {
-        (Some(o), Some(asked)) => crate::model::start_text(&Outcome { other: o.name, asked, kept, unread: false }, &vendor_name()),
-        _ => "Done. This drive can start macOS by itself again, and your PC may start macOS first.".into(),
+    Ok(match outcome {
+        Some(o) => crate::model::start_text(&o, &vendor_name()),
+        None => "Done. This drive can start macOS by itself again, and your PC may start macOS first.".into(),
     })
 }
 
@@ -1257,11 +1319,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_drive_we_cannot_read_is_never_taken_for_empty() {
-        assert!(cannot_tell(true, true, false), "an MBR drive with Windows");
-        assert!(cannot_tell(true, false, true), "read errors, or something that is not zeros");
-        assert!(!cannot_tell(true, false, false), "a blank drive");
-        assert!(!cannot_tell(false, true, false), "read fine");
+    fn what_a_drive_without_gpt_entries_counts_as() {
+        let mbr = |parts: &[(u8, u8)]| {
+            let mut s = [0u8; 512];
+            s[440..444].copy_from_slice(&[9, 8, 7, 6]);
+            s[510..512].copy_from_slice(&[0x55, 0xaa]);
+            for (i, (flag, kind)) in parts.iter().enumerate() {
+                let at = 446 + 16 * i;
+                (s[at], s[at + 4]) = (*flag, *kind);
+                s[at + 8..at + 12].copy_from_slice(&2048u32.to_le_bytes());
+                s[at + 12..at + 16].copy_from_slice(&4096u32.to_le_bytes());
+            }
+            Some(s)
+        };
+        assert_eq!(without_gpt(mbr(&[(0, 0x07), (0, 0x07)]), true, false), Looks::Nothing, "a data drive");
+        assert_eq!(without_gpt(mbr(&[(0x80, 0x07)]), true, false), Looks::Old, "an active partition");
+        assert_eq!(without_gpt(mbr(&[(0, 0x07)]), true, true), Looks::Old, "the drive list names a system");
+        let Looks::Search(found) = without_gpt(mbr(&[(0x80, 0x07), (0, 0xef)]), true, true) else { panic!("an EFI partition is searched") };
+        assert_eq!((found[0].number, found[0].first, found[0].mbr, &found[0].unique[..4]), (2, 2048, true, &[9u8, 8, 7, 6][..]));
+        assert_eq!(without_gpt(None, false, false), Looks::Unread, "read errors");
+        assert_eq!(without_gpt(Some([0; 512]), false, false), Looks::Nothing, "a blank drive");
+        assert_eq!(without_gpt(Some([0; 512]), true, false), Looks::Unread, "not zeros, and no table we know");
+        assert_eq!(without_gpt(mbr(&[(0, 0xee)]), true, false), Looks::Unread, "a GPT we could not read");
+        assert_eq!(without_gpt(mbr(&[(0, 0xee)]), false, false), Looks::Nothing, "an empty GPT");
     }
 
     #[test]

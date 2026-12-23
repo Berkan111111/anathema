@@ -551,19 +551,19 @@ impl Platform for Sim {
         *self.chosen.lock().unwrap() = start;
     }
     fn outcome(&self) -> Option<crate::model::Outcome> {
-        self.sc.other.then(|| crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked: *self.chosen.lock().unwrap(), kept: self.sc.boot_entry != "none", unread: false })
+        self.sc.other.then(|| crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked: *self.chosen.lock().unwrap(), kept: self.sc.boot_entry != "none", unread: false, old: false })
     }
     fn start_macos_once(&self, _disk: &Disk, note: Note) -> Result<(), String> {
         note("macOS starts once");
         Ok(())
     }
     fn boot_move_plan(&self, disk: &Disk) -> Result<crate::model::BootMovePlan, String> {
-        Ok(crate::model::BootMovePlan { list: vec!["1. UEFI OS (added by your PC)".into(), "2. Windows Boot Manager".into()], can_go_back: false, other: Some("Windows on Samsung SSD 870".into()), found: vec![format!("Anathema on {}.", disk.friendly()), "Also found: Windows on Samsung SSD 870.".into()] })
+        Ok(crate::model::BootMovePlan { list: vec!["1. UEFI OS (added by your PC)".into(), "2. Windows Boot Manager".into()], can_go_back: false, other: Some("Windows on Samsung SSD 870".into()), unclear: None, found: vec![format!("Anathema on {}.", disk.friendly()), "Also found: Windows on Samsung SSD 870.".into()] })
     }
     fn boot_move(&self, _disk: &Disk, start: Option<crate::model::Start>, note: Note) -> Result<String, String> {
         note("the boot order was changed");
         Ok(match start {
-            Some(asked) => crate::model::start_text(&crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked, kept: true, unread: false }, "HP"),
+            Some(asked) => crate::model::start_text(&crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked, kept: true, unread: false, old: false }, "HP"),
             None => "Done.".into(),
         })
     }

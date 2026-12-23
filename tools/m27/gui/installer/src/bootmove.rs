@@ -50,10 +50,10 @@ pub fn is_menu(bytes: &[u8]) -> bool {
     bytes.windows(19).any(|w| w == b"anathema-start-menu")
 }
 
-/// `start.cfg` where a drive could not be read: there is nothing to start by itself, the menu waits and says so.
-pub fn unread_settings(on: &str) -> String {
+/// `start.cfg` where the menu has nothing of another drive to start: it asks at every start, or counts down to macOS.
+pub fn unread_settings(on: &str, old: bool, macos: bool) -> String {
     let on: String = on.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect();
-    format!("unread={}\n", if on.trim().is_empty() { "A drive" } else { &on })
+    format!("unread={}\nwhy={}\ndefault={}\n", if on.trim().is_empty() { "A drive" } else { &on }, if old { "old" } else { "read" }, if macos { "macos" } else { "ask" })
 }
 
 /// A file that is whole or not there: written beside, flushed, read back, then given its name.
@@ -112,6 +112,29 @@ fn set_order(vars: &Path, wanted: &[u16]) -> Result<(), String> {
 /// Every step leaves something that starts: the loader's second copy, the menu's settings, the menu, the entry that
 /// starts it, and only then the menu over the loader at the removable path.
 pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Loader, name: &str, macos_first: bool) -> Result<(efi::Arranged, Vec<String>), String> {
+    let mut arranged = None;
+    let said = place(root, vars, menu, settings(other, name, macos_first), |said| {
+        let done = efi::arrange(vars, &esp.option(efi::OWN_PATH), esp.unique, other, macos_first)?;
+        said.push(format!("boot entries: Anathema Boot{:04X}, {} Boot{:04X}; {}", done.ours, other.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
+        arranged = Some(done);
+        Ok(())
+    })?;
+    Ok((arranged.ok_or("the boot entries were not made")?, said))
+}
+
+/// The same where there is nothing of the other drive to start: ours is listed last and the menu asks, or goes to
+/// macOS.
+pub fn choose_unread(root: &Path, vars: &Path, esp: Esp, menu: &[u8], on: &str, old: bool, macos: bool) -> Result<Vec<String>, String> {
+    place(root, vars, menu, unread_settings(on, old, macos), |said| match efi::add_listed(vars, &esp.option(efi::OWN_PATH), esp.unique) {
+        crate::model::BootEntry::Listed { number } => {
+            said.push(format!("boot entry Boot{number:04X} is last in the boot order"));
+            Ok(())
+        }
+        crate::model::BootEntry::OnceOnly { why, .. } | crate::model::BootEntry::None { why } => Err(format!("the PC did not take the boot entry ({why})")),
+    })
+}
+
+fn place(root: &Path, vars: &Path, menu: &[u8], settings: String, entries: impl FnOnce(&mut Vec<String>) -> Result<(), String>) -> Result<Vec<String>, String> {
     if is_our_loader(menu) || !is_menu(menu) {
         return Err("the start menu program is not usable. Nothing was changed".into());
     }
@@ -130,18 +153,17 @@ pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Load
         copy(root, FALLBACK, OWN)?;
         said.push(format!("the loader was copied to {OWN}"));
     }
-    put(root, SETTINGS, settings(other, name, macos_first).as_bytes())?;
+    put(root, SETTINGS, settings.as_bytes())?;
     put(root, &format!("EFI/Anathema/{HIDE_FROM_OPENCORE}"), b"Disabled")?;
     put(root, MENU, menu)?;
-    let done = efi::arrange(vars, &esp.option(efi::OWN_PATH), esp.unique, other, macos_first)?;
-    said.push(format!("boot entries: Anathema Boot{:04X}, {} Boot{:04X}; {}", done.ours, other.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
+    entries(&mut said)?;
     let theirs = root.join(FALLBACK).exists() && !at_fallback && !fs::read(root.join(FALLBACK)).is_ok_and(|b| is_menu(&b));
     if !theirs {
         put(root, &format!("EFI/BOOT/{HIDE_FROM_OPENCORE}"), b"Disabled")?;
         put(root, FALLBACK, menu)?;
         said.push(format!("the start menu is at {FALLBACK}: whatever picks this drive gets the chosen system"));
     }
-    Ok((done, said))
+    Ok(said)
 }
 
 /// The way back: the loader at the removable path again, our entry pointing there, the old boot order.
@@ -219,7 +241,7 @@ mod tests {
     }
 
     fn win() -> efi::Loader {
-        efi::Loader { label: "Windows Boot Manager".into(), partition: 1, first_lba: 2048, sectors: 204_800, unique: [1; 16], path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into() }
+        efi::Loader { label: "Windows Boot Manager".into(), partition: 1, first_lba: 2048, sectors: 204_800, unique: [1; 16], path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into(), mbr: false }
     }
     const THE_MENU: &[u8] = b"MZ....anathema-start-menu 1....";
 

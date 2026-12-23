@@ -1114,22 +1114,30 @@ impl App {
                 let mut go = false;
                 match self.snap.other.clone() {
                     // nothing to choose: straight on to the question about the drive
-                    OtherSystem::None | OtherSystem::Unclear { .. } => {
+                    OtherSystem::None => {
                         let now = ctx.input(|i| i.time);
                         self.confirm(*disk, now);
                     }
                     other => {
                         w::modal(ctx, "which", "Which system should start when you turn on this PC?", 640.0, |ui| {
-                            let OtherSystem::Named { name, .. } = &other else {
-                                w::para(ui, Type::Body, INK2, "Looking for other systems on this PC…");
-                                return;
-                            };
-                            start_choice(ui, name, &mut self.start_choice);
-                            if self.start_choice == Start::MacOs {
-                                w::para(ui, Type::Small, INK2, anyway_line(name));
-                            }
-                            if name.starts_with("OpenCore") {
-                                w::para(ui, Type::Small, INK2, "OpenCore decides on this PC which system starts. Anathema does not appear in its menu: start macOS from the PC’s boot menu.");
+                            match &other {
+                                OtherSystem::Named { name, .. } => {
+                                    start_choice(ui, name, &mut self.start_choice);
+                                    if self.start_choice == Start::MacOs {
+                                        w::para(ui, Type::Small, INK2, anyway_line(name));
+                                    }
+                                    if name.starts_with("OpenCore") {
+                                        w::para(ui, Type::Small, INK2, "OpenCore decides on this PC which system starts. Anathema does not appear in its menu: start macOS from the PC’s boot menu.");
+                                    }
+                                }
+                                OtherSystem::Unclear { on, old } => {
+                                    w::para(ui, Type::Body, INK2, unread_line(on, *old));
+                                    ask_choice(ui, &mut self.start_choice);
+                                }
+                                _ => {
+                                    w::para(ui, Type::Body, INK2, "Looking for other systems on this PC…");
+                                    return;
+                                }
                             }
                             buttons(ui, &mut |ui| {
                                 let r = w::button(ui, Btn::Primary, "Continue", true);
@@ -1207,6 +1215,10 @@ impl App {
                                 once = true;
                             }
                             w::para(ui, Type::Small, INK2, "Restarts into macOS this one time. Take out this USB drive when the screen goes dark.");
+                            if plan.unclear.is_some() {
+                                w::para(ui, Type::Body, INK, "What should happen when you turn on this PC?");
+                                ask_choice(ui, &mut self.start_choice);
+                            }
                             if plan.can_go_back {
                                 if w::link(ui, "Let this drive start by itself again").clicked() {
                                     go = Some(None);
@@ -1221,7 +1233,7 @@ impl App {
                                 if r.clicked() {
                                     close = true;
                                 }
-                                if plan.other.is_some() && w::button(ui, Btn::Plain, "Change", true).clicked() {
+                                if (plan.other.is_some() || plan.unclear.is_some()) && w::button(ui, Btn::Plain, "Change", true).clicked() {
                                     go = Some(Some(self.start_choice));
                                 }
                             });
@@ -1344,12 +1356,25 @@ fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
     }
 }
 
+/// The choice where the menu has nothing of the other drive to start.
+fn ask_choice(ui: &mut Ui, start: &mut Start) {
+    let mut ask = *start == Start::Other;
+    if w::tick(ui, &mut ask, "Ask me at every start").clicked() {
+        *start = Start::Other;
+    }
+    let mut mac = *start == Start::MacOs;
+    if w::tick(ui, &mut mac, "macOS").clicked() {
+        *start = Start::MacOs;
+    }
+}
+
 /// What the last confirmation says about which system will start.
 fn after_line(other: &OtherSystem, start: Start) -> String {
     match (other, start) {
         (OtherSystem::Named { name, .. }, Start::Other) => format!("Afterwards this PC starts {name}. macOS is in the boot menu."),
         (OtherSystem::Named { name, .. }, Start::MacOs) => format!("Afterwards this PC starts macOS. {name} is in the boot menu. {}", anyway_line(name)),
-        (OtherSystem::Unclear { on }, _) => unread_line(on),
+        (OtherSystem::Unclear { .. }, Start::Other) => "Anathema’s start menu will ask at every start.".to_string(),
+        (OtherSystem::Unclear { .. }, Start::MacOs) => "Afterwards this PC starts macOS.".to_string(),
         _ => "No other system was found on this PC.".to_string(),
     }
 }

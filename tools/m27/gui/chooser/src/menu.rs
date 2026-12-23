@@ -281,13 +281,13 @@ pub fn run() -> Status {
     let mut note = String::new();
     if let (None, Some(s)) = (other, settings.as_ref()) {
         note = format!("{} was not found.", s.name);
-    } else if let Some(on) = &unread {
-        note = format!("{on} could not be read. Its system is in the boot menu.");
+    } else if unread.is_some() {
+        // not trouble: said on its own line below, and it does not stop a countdown
     } else if settings.is_none() && own.is_some_and(|d| read(d, SETTINGS, 1).is_some()) {
         note = "The start-up settings could not be read.".into();
     }
     // nothing to choose and nothing wrong
-    if settings.is_none() && note.is_empty() {
+    if settings.is_none() && unread.is_none() && note.is_empty() {
         if let Some(status) = macos(&mut screen) {
             note = format!("macOS could not be started ({status:?}).");
         }
@@ -329,8 +329,9 @@ pub fn run() -> Status {
         at = 1.min(items.len() - 1);
     }
     // a countdown only for a plain case: settings read, the default there, no loop, and never for the direct start
-    let mut left = (note.is_empty() && items.get(at).is_some_and(|i| *i != Item::Direct) && other.is_some()).then_some(SECONDS * 10);
-    if !note.is_empty() {
+    let mut left = (counts_down(!note.is_empty(), other.is_some(), unread.as_ref()) && items.get(at).is_some_and(|i| *i != Item::Direct)).then_some(SECONDS * 10);
+    // where it asks and macOS is the only thing to start, restarting is the way to the PC's boot menu
+    if !note.is_empty() || unread.as_ref().is_some_and(|u| !u.macos) {
         items.push(Item::Restart);
     }
     let name = settings.as_ref().map(|s| s.name.clone()).unwrap_or_default();
@@ -348,6 +349,11 @@ pub fn run() -> Status {
         }
         if !note.is_empty() {
             lines.push((note.clone(), false));
+        }
+        if let Some(u) = &unread {
+            // two short lines: they must fit a small screen
+            lines.push((format!("{}: {}", u.on, if u.old { "an older system." } else { "could not be read." }), false));
+            lines.push(("Its system is in the PC's boot menu.".into(), false));
         }
         lines.push((String::new(), false));
         for (i, item) in items.iter().enumerate() {

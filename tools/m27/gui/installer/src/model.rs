@@ -347,7 +347,7 @@ pub enum OtherSystem {
     /// "Windows on Samsung SSD 870"
     Named { name: String, on: String },
     /// something that may be a system, and nothing that says what it is
-    Unclear { on: String },
+    Unclear { on: String, old: bool },
 }
 
 /// Which system starts when the PC is turned on: the person's choice.
@@ -365,8 +365,9 @@ pub struct Outcome {
     pub asked: Start,
     /// read back from the firmware
     pub kept: bool,
-    /// `other` is a drive that could not be read, not a system
+    /// `other` is a drive, not a system: one that could not be read, or with an old kind of system the menu can't start
     pub unread: bool,
+    pub old: bool,
 }
 
 /// The key that opens the boot menu, by the maker the PC names itself.
@@ -393,16 +394,24 @@ pub fn anyway_line(other: &str) -> String {
     format!("If your PC starts {other} anyway, put the drive with macOS first in the BIOS, or choose it in the boot menu (F12 on most PCs).")
 }
 
-/// Said where a drive could not be read: nothing on it is taken to be nothing.
-pub fn unread_line(on: &str) -> String {
-    format!("{on} couldn’t be read. A system on it can still be chosen in the boot menu.")
+/// Said where the menu has nothing of the other drive to start. `old`: it was read, and holds an old (MBR) system.
+pub fn unread_line(on: &str, old: bool) -> String {
+    if old {
+        format!("{on} has an older kind of system that Anathema’s menu can’t start. You can still choose it in the boot menu.")
+    } else {
+        format!("{on} couldn’t be read. A system on it can still be chosen in the boot menu.")
+    }
 }
 
 /// What the Done screen says about starting the two systems: only what the PC kept.
 pub fn start_text(o: &Outcome, vendor: &str) -> String {
     let key = press_key(vendor);
     if o.unread {
-        return format!("{} To open the boot menu, {key}. For macOS choose “Anathema” there; its own menu then waits for you. {FROM_FILE}", unread_line(&o.other));
+        let then = match o.asked {
+            Start::Other => "its own menu then waits for you",
+            Start::MacOs => "macOS then starts by itself",
+        };
+        return format!("{} To open the boot menu, {key}. For macOS choose “Anathema” there; {then}. {FROM_FILE}", unread_line(&o.other, o.old));
     }
     let other = &o.other;
     match (o.kept, o.asked) {
@@ -419,6 +428,8 @@ pub struct BootMovePlan {
     pub can_go_back: bool,
     /// the other system, when there is one to choose against
     pub other: Option<String>,
+    /// a drive the menu has nothing to start on, and whether it was read
+    pub unclear: Option<(String, bool)>,
     pub found: Vec<String>,
     /// the boot list in plain words
     pub list: Vec<String>,

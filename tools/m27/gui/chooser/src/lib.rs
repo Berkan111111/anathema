@@ -91,9 +91,26 @@ pub fn parse(text: &str) -> Option<Settings> {
     (default && part && !s.name.is_empty() && s.path.starts_with('\\')).then_some(s)
 }
 
-/// The settings of a PC where a drive could not be read: that drive's name.
-pub fn parse_unread(text: &str) -> Option<String> {
-    text.lines().find_map(|l| l.trim().strip_prefix("unread=")).map(|v| v.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect()).filter(|v: &String| !v.is_empty())
+/// The settings of a PC where the menu has nothing of another drive to start.
+#[derive(Debug, PartialEq)]
+pub struct Unread {
+    pub on: String,
+    /// it was read, and holds an old kind of system
+    pub old: bool,
+    /// count down to macOS, instead of asking
+    pub macos: bool,
+}
+
+pub fn parse_unread(text: &str) -> Option<Unread> {
+    let value = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='));
+    let on: String = value("unread")?.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect();
+    (!on.is_empty()).then(|| Unread { on, old: value("why") == Some("old"), macos: value("default") == Some("macos") })
+}
+
+/// Whether the menu counts down. `trouble`: something is wrong and was said. `nothing_to_start`: the other drive has
+/// nothing the menu can start, then only the choice of macOS counts down.
+pub fn counts_down(trouble: bool, other: bool, unread: Option<&Unread>) -> bool {
+    !trouble && (other || unread.is_some_and(|u| u.macos))
 }
 
 /// What the installer writes.
@@ -266,9 +283,14 @@ mod tests {
     }
 
     #[test]
-    fn a_drive_that_could_not_be_read_is_said_and_nothing_starts_by_itself() {
-        assert_eq!(parse_unread("unread=500 GB drive\n"), Some("500 GB drive".into()));
-        assert_eq!(parse("unread=500 GB drive\n"), None, "no other system to count down to");
+    fn with_nothing_to_start_the_menu_waits_unless_macos_was_chosen() {
+        let ask = parse_unread("unread=500 GB drive\nwhy=old\ndefault=ask\n").unwrap();
+        assert_eq!(ask, Unread { on: "500 GB drive".into(), old: true, macos: false });
+        let mac = parse_unread("unread=a\nwhy=read\ndefault=macos\n").unwrap();
+        assert!(!counts_down(false, false, Some(&ask)), "ask me: it waits");
+        assert!(counts_down(false, false, Some(&mac)), "macOS: it counts down");
+        assert!(!counts_down(true, false, Some(&mac)), "never with something wrong");
+        assert_eq!(parse("unread=a\ndefault=macos\n"), None);
         assert_eq!(parse_unread("default=other\n"), None);
     }
 

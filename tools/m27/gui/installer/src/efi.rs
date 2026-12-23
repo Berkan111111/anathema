@@ -130,7 +130,7 @@ pub fn parse_option(value: &[u8]) -> Option<(String, Vec<(u8, u8, Vec<u8>)>)> {
 
 /// The unique id of the GPT partition a load option starts from, when it names one.
 pub fn partition_of(nodes: &[(u8, u8, Vec<u8>)]) -> Option<[u8; 16]> {
-    nodes.iter().find(|n| n.0 == 4 && n.1 == 1 && n.2.len() == 38 && n.2[37] == 2).map(|n| n.2[20..36].try_into().unwrap())
+    nodes.iter().find(|n| n.0 == 4 && n.1 == 1 && n.2.len() == 38 && matches!(n.2[37], 1 | 2)).map(|n| n.2[20..36].try_into().unwrap())
 }
 
 /// Whether a load option is one this installer wrote for one of these partitions: its label and its partition both say so.
@@ -315,6 +315,19 @@ pub struct Loader {
     pub unique: [u8; 16],
     /// with backslashes, from the root of the partition
     pub path: String,
+    /// on a drive with an old MBR table: `unique` is then the drive's 4-byte signature
+    pub mbr: bool,
+}
+
+/// `load_option` for another system's partition, on a GPT or an MBR drive.
+fn loader_option(l: &Loader) -> Vec<u8> {
+    let mut v = load_option(&l.label, l.partition, l.first_lba, l.sectors, l.unique, &l.path);
+    if l.mbr {
+        // the last two bytes of the hard drive node: MBR table, 32-bit signature
+        let at = 6 + (l.label.encode_utf16().count() + 1) * 2 + 40;
+        v[at..at + 2].copy_from_slice(&[1, 1]);
+    }
+    v
 }
 
 impl Loader {
@@ -365,7 +378,7 @@ pub fn arrange(vars: &Path, ours: &[u8], partition: [u8; 16], other: &Loader, ma
     let theirs = entry_numbers(vars).into_iter().find(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| other.is_started_by(&v)));
     let other_n = match theirs {
         Some(n) => n,
-        None => entry(None, &load_option(&other.label, other.partition, other.first_lba, other.sectors, other.unique, &other.path), &other.label)?,
+        None => entry(None, &loader_option(other), &other.label)?,
     };
     let _ = clear_next(vars, partition);
     let file = fs::read(vars.join(order_file())).map_err(|_| "this PC keeps no boot order".to_string())?;
@@ -780,7 +793,7 @@ mod tests {
     }
 
     fn windows_loader() -> Loader {
-        Loader { label: "Windows Boot Manager".into(), partition: 1, first_lba: 2048, sectors: 204_800, unique: [1; 16], path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into() }
+        Loader { label: "Windows Boot Manager".into(), partition: 1, first_lba: 2048, sectors: 204_800, unique: [1; 16], path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into(), mbr: false }
     }
     fn windows() -> Vec<u8> {
         // as Windows writes it: the same file, in capitals
@@ -851,6 +864,15 @@ mod tests {
         // names in other case and length, and another vendor's variable, are taken too
         let names = ["boot0000-8be4df61-93ca-11d2-aa0d-00e098032b8c", "Boot1-8be4df61-93ca-11d2-aa0d-00e098032b8c", "BOOT00002-8be4df61-93ca-11d2-aa0d-00e098032b8c", "Boot0003-12345678-0000-0000-0000-000000000000"];
         assert_eq!(free_number(&names), Some(4));
+    }
+
+    #[test]
+    fn a_system_on_an_mbr_drive_gets_an_mbr_entry() {
+        let l = Loader { label: "Windows Boot Manager".into(), partition: 1, first_lba: 2048, sectors: 204_800, unique: [9, 8, 7, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into(), mbr: true };
+        let v = loader_option(&l);
+        let (_, nodes) = parse_option(&v).unwrap();
+        assert_eq!(&nodes[0].2[36..], &[1, 1]);
+        assert!(l.is_started_by(&v));
     }
 
     #[test]
