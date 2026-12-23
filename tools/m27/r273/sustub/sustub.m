@@ -18,7 +18,7 @@ typedef unsigned long NSUInteger;
 typedef long NSInteger;
 #define nil ((id)0)
 
-@class NSString, NSURL, NSDictionary, NSError, Protocol;
+@class NSString, NSURL, NSData, NSDate, NSDictionary, NSError, Protocol;
 __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 + (id)alloc;
 - (id)init;
@@ -41,9 +41,16 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 @end
 void dispatch_main(void) __attribute__((noreturn));
 
-// Two classes of the framework that the calls name. Only the names matter: what a client puts into its options isn't
-// read, and no descriptor is ever sent back.
-@interface SUOSUScanOptions : NSObject
+@protocol NSCoding
+- (id)initWithCoder:(id)c;
+- (void)encodeWithCoder:(id)c;
+@end
+@protocol NSSecureCoding <NSCoding>
++ (BOOL)supportsSecureCoding;
+@end
+// Three classes of the framework that the calls name. Only the names matter: what a client puts into its options isn't
+// read, and none of these is ever sent back.
+@interface SUOSUScanOptions : NSObject <NSSecureCoding>
 @end
 @implementation SUOSUScanOptions
 + (BOOL)supportsSecureCoding { return 1; }
@@ -54,6 +61,10 @@ void dispatch_main(void) __attribute__((noreturn));
 @end
 @implementation SUMacControllerDescriptor
 @end
+@interface SUUpdateStatus : SUOSUScanOptions
+@end
+@implementation SUUpdateStatus
+@end
 
 @protocol Updates // com.apple.softwareupdated
 - (void)availableUpdatesOfType:(NSInteger)t withState:(NSInteger)s filteredByState:(NSUInteger)f filterDeferred:(BOOL)d
@@ -63,6 +74,11 @@ void dispatch_main(void) __attribute__((noreturn));
 - (void)refreshAvailableUpdates:(BOOL)force preferredLocalizations:(NSArray *)l limitedToProductTypes:(NSArray *)t
 	replyWhenDone:(void (^)(NSError *))r;
 - (void)catalogInformationWithReply:(void (^)(NSString *, NSURL *, int, BOOL, BOOL))r;
+- (void)combinedStatusForUpdatesWithProductKeys:(NSArray *)k reply:(void (^)(SUUpdateStatus *, NSDictionary *))r;
+- (void)productKeysToAutomaticallyInstallLaterWithReply:(void (^)(NSArray *))r;
+- (void)markRampedUpdatesAsSeenWithReply:(void (^)(void))r;
+- (void)setPreferenceObject:(id)o forKey:(NSString *)k reply:(void (^)(BOOL, NSError *))r;
+- (void)authorizeForUpdatingWithExternalFormData:(NSData *)d additionalTransactions:(NSUInteger)t reply:(void (^)(BOOL))r;
 @end
 
 @protocol OSUpdates // com.apple.softwareupdated.OSUpdate
@@ -74,6 +90,8 @@ void dispatch_main(void) __attribute__((noreturn));
 - (void)cacheDeletePurgeableSpaceRemovingCriticalData:(BOOL)c completion:(void (^)(NSUInteger))r;
 - (void)availableExternalUpdateInfos:(void (^)(NSArray *))r;
 - (void)setAvailableExternalUpdates:(NSArray *)u;
+- (void)mobileSoftwareUpdateToInstallLaterWithCompletion:(void (^)(SUMacControllerDescriptor *))r;
+- (void)getLaterStateWithCompletion:(void (^)(BOOL, NSUInteger, NSDate *))r;
 @end
 
 @interface Nothing : NSObject <Updates, OSUpdates> {
@@ -96,6 +114,11 @@ void dispatch_main(void) __attribute__((noreturn));
 - (void)refreshAvailableUpdates:(BOOL)force preferredLocalizations:(NSArray *)l limitedToProductTypes:(NSArray *)t
 	replyWhenDone:(void (^)(NSError *))r { r(nil); }
 - (void)catalogInformationWithReply:(void (^)(NSString *, NSURL *, int, BOOL, BOOL))r { r(nil, nil, 0, 0, 0); }
+- (void)combinedStatusForUpdatesWithProductKeys:(NSArray *)k reply:(void (^)(SUUpdateStatus *, NSDictionary *))r { r(nil, nil); }
+- (void)productKeysToAutomaticallyInstallLaterWithReply:(void (^)(NSArray *))r { r([NSArray array]); }
+- (void)markRampedUpdatesAsSeenWithReply:(void (^)(void))r { r(); }
+- (void)setPreferenceObject:(id)o forKey:(NSString *)k reply:(void (^)(BOOL, NSError *))r { r(0, nil); } // not saved: the settings stay off
+- (void)authorizeForUpdatingWithExternalFormData:(NSData *)d additionalTransactions:(NSUInteger)t reply:(void (^)(BOOL))r { r(0); } // never
 
 - (void)shouldClientScanOnLaunchForClientType:(NSUInteger)t completion:(void (^)(BOOL))r { r(0); }
 - (void)updateTelemetryOverridesWithMetrics:(NSDictionary *)m {}
@@ -105,6 +128,8 @@ void dispatch_main(void) __attribute__((noreturn));
 - (void)cacheDeletePurgeableSpaceRemovingCriticalData:(BOOL)c completion:(void (^)(NSUInteger))r { r(0); }
 - (void)availableExternalUpdateInfos:(void (^)(NSArray *))r { r([NSArray array]); }
 - (void)setAvailableExternalUpdates:(NSArray *)u {}
+- (void)mobileSoftwareUpdateToInstallLaterWithCompletion:(void (^)(SUMacControllerDescriptor *))r { r(nil); }
+- (void)getLaterStateWithCompletion:(void (^)(BOOL, NSUInteger, NSDate *))r { r(0, 0, nil); }
 @end
 
 static void hold(NSString *name, Protocol *calls) {
