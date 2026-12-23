@@ -1,0 +1,122 @@
+// Answers "no updates" in softwareupdated's place, which every install switches off: an Apple update would overwrite
+// the recompiled system.
+//
+// With nobody behind com.apple.softwareupdated, SoftwareUpdate.framework asks about 10 times a second how far its scan
+// is, for as long as the program is open: from Safari's first window on, and from System Settings > Software Update,
+// which never gets past "Checking for updates". An empty reply (as ../btstub sends) doesn't end that, because the
+// framework reads it as an error; it stops on a proper answer. Safari asks first whether it should look for updates at
+// all, and the answer is no, as on a Mac that has looked before.
+//
+// This program can't start an update: it knows the calls below and nothing else, downloads nothing, opens no files,
+// starts nothing and runs as nobody. A call it doesn't know is refused by NSXPCConnection. Two lists of calls, one for
+// each name; they are those that Safari, System Settings, App Store, `softwareupdate -l` and the accessory updater
+// were seen to send. com.apple.sumaccontroller, softwareupdated's third name, stays without an owner: nobody asked.
+//
+// No SDK needed: the few declarations are written out here, and the .tbd files list the symbols (build.sh).
+typedef signed char BOOL;
+typedef unsigned long NSUInteger;
+typedef long NSInteger;
+#define nil ((id)0)
+
+@class NSString, NSURL, NSDictionary, NSError, Protocol;
+__attribute__((objc_root_class)) @interface NSObject { Class isa; }
++ (id)alloc;
+- (id)init;
+@end
+@interface NSArray : NSObject
++ (id)array;
+@end
+@interface NSXPCInterface : NSObject
++ (NSXPCInterface *)interfaceWithProtocol:(Protocol *)p;
+@end
+@interface NSXPCConnection : NSObject
+- (void)setExportedInterface:(NSXPCInterface *)i;
+- (void)setExportedObject:(id)o;
+- (void)resume;
+@end
+@interface NSXPCListener : NSObject
+- (id)initWithMachServiceName:(NSString *)name;
+- (void)setDelegate:(id)d;
+- (void)resume;
+@end
+void dispatch_main(void) __attribute__((noreturn));
+
+// Two classes of the framework that the calls name. Only the names matter: what a client puts into its options isn't
+// read, and no descriptor is ever sent back.
+@interface SUOSUScanOptions : NSObject
+@end
+@implementation SUOSUScanOptions
++ (BOOL)supportsSecureCoding { return 1; }
+- (id)initWithCoder:(id)c { return [self init]; }
+- (void)encodeWithCoder:(id)c {}
+@end
+@interface SUMacControllerDescriptor : SUOSUScanOptions
+@end
+@implementation SUMacControllerDescriptor
+@end
+
+@protocol Updates // com.apple.softwareupdated
+- (void)availableUpdatesOfType:(NSInteger)t withState:(NSInteger)s filteredByState:(NSUInteger)f filterDeferred:(BOOL)d
+	filterDuplicates:(BOOL)u reply:(void (^)(NSArray *, NSArray *, BOOL))r;
+- (void)productsInActiveForegroundTransactions:(void (^)(NSArray *))r;
+- (void)progressForRefreshOfAvailableUpdatesWithReply:(void (^)(double))r;
+- (void)refreshAvailableUpdates:(BOOL)force preferredLocalizations:(NSArray *)l limitedToProductTypes:(NSArray *)t
+	replyWhenDone:(void (^)(NSError *))r;
+- (void)catalogInformationWithReply:(void (^)(NSString *, NSURL *, int, BOOL, BOOL))r;
+@end
+
+@protocol OSUpdates // com.apple.softwareupdated.OSUpdate
+- (void)shouldClientScanOnLaunchForClientType:(NSUInteger)t completion:(void (^)(BOOL))r;
+- (void)updateTelemetryOverridesWithMetrics:(NSDictionary *)m;
+- (void)scanForMobileSoftwareUpdateDescriptorsWithOptions:(SUOSUScanOptions *)o completion:(void (^)(NSArray *, NSError *))r;
+- (void)availableMobileSoftwareUpdateDescriptors:(void (^)(NSArray *))r;
+- (void)ddmDescriptorToUpdateWithCompletion:(void (^)(SUMacControllerDescriptor *))r;
+- (void)cacheDeletePurgeableSpaceRemovingCriticalData:(BOOL)c completion:(void (^)(NSUInteger))r;
+- (void)availableExternalUpdateInfos:(void (^)(NSArray *))r;
+- (void)setAvailableExternalUpdates:(NSArray *)u;
+@end
+
+@interface Nothing : NSObject <Updates, OSUpdates> {
+@public
+	Protocol *calls;
+}
+@end
+@implementation Nothing
+- (BOOL)listener:(NSXPCListener *)l shouldAcceptNewConnection:(NSXPCConnection *)c {
+	[c setExportedInterface:[NSXPCInterface interfaceWithProtocol:calls]];
+	[c setExportedObject:self];
+	[c resume];
+	return 1;
+}
+
+- (void)availableUpdatesOfType:(NSInteger)t withState:(NSInteger)s filteredByState:(NSUInteger)f filterDeferred:(BOOL)d
+	filterDuplicates:(BOOL)u reply:(void (^)(NSArray *, NSArray *, BOOL))r { r([NSArray array], [NSArray array], 0); }
+- (void)productsInActiveForegroundTransactions:(void (^)(NSArray *))r { r([NSArray array]); }
+- (void)progressForRefreshOfAvailableUpdatesWithReply:(void (^)(double))r { r(1.0); } // done
+- (void)refreshAvailableUpdates:(BOOL)force preferredLocalizations:(NSArray *)l limitedToProductTypes:(NSArray *)t
+	replyWhenDone:(void (^)(NSError *))r { r(nil); }
+- (void)catalogInformationWithReply:(void (^)(NSString *, NSURL *, int, BOOL, BOOL))r { r(nil, nil, 0, 0, 0); }
+
+- (void)shouldClientScanOnLaunchForClientType:(NSUInteger)t completion:(void (^)(BOOL))r { r(0); }
+- (void)updateTelemetryOverridesWithMetrics:(NSDictionary *)m {}
+- (void)scanForMobileSoftwareUpdateDescriptorsWithOptions:(SUOSUScanOptions *)o completion:(void (^)(NSArray *, NSError *))r { r([NSArray array], nil); }
+- (void)availableMobileSoftwareUpdateDescriptors:(void (^)(NSArray *))r { r([NSArray array]); }
+- (void)ddmDescriptorToUpdateWithCompletion:(void (^)(SUMacControllerDescriptor *))r { r(nil); }
+- (void)cacheDeletePurgeableSpaceRemovingCriticalData:(BOOL)c completion:(void (^)(NSUInteger))r { r(0); }
+- (void)availableExternalUpdateInfos:(void (^)(NSArray *))r { r([NSArray array]); }
+- (void)setAvailableExternalUpdates:(NSArray *)u {}
+@end
+
+static void hold(NSString *name, Protocol *calls) {
+	Nothing *n = [[Nothing alloc] init];
+	n->calls = calls;
+	NSXPCListener *l = [[NSXPCListener alloc] initWithMachServiceName:name]; // both are kept for good
+	[l setDelegate:n];
+	[l resume];
+}
+
+int main(void) {
+	hold(@"com.apple.softwareupdated", @protocol(Updates));
+	hold(@"com.apple.softwareupdated.OSUpdate", @protocol(OSUpdates));
+	dispatch_main();
+}
