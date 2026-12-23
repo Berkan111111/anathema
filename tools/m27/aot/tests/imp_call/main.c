@@ -79,6 +79,8 @@ void aot_call_generic(cpu_t *c, u64 target) {
     aot_xcall(&f);
     c->x[0] = f.orax;
 }
+/* the real one is in aot_rt.c; aot_ffi_call (aot_abi.c) calls it, and nothing here goes that way */
+void aot_icall(cpu_t *c, u64 target) { if (!aot_call_imp(c, target)) aot_call_generic(c, target); }
 
 static cpu_t *arm(u64 x0, const void *x1, const void *x2, const void *x3) {
     cpu_t *c = aot_cpu();
