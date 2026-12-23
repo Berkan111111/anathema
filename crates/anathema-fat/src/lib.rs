@@ -221,11 +221,19 @@ impl<D: Disk> Fat<D> {
 
     /// `path` with `/` between its parts, in any case. None: it is not there.
     pub fn find(&mut self, path: &str) -> Result<Option<Entry>, String> {
+        self.look(path, false)
+    }
+
+    pub fn is_folder(&mut self, path: &str) -> Result<bool, String> {
+        Ok(self.look(path, true)?.is_some())
+    }
+
+    fn look(&mut self, path: &str, dir: bool) -> Result<Option<Entry>, String> {
         let (mut folder, mut parts) = (None, path.split('/').peekable());
         while let Some(p) = parts.next() {
             let last = parts.peek().is_none();
             let hit = self.entries(folder)?.into_iter().find(|e| {
-                e.dir != last && (e.name.eq_ignore_ascii_case(p) || short_name(&e.short).eq_ignore_ascii_case(p))
+                e.dir == (dir || !last) && (e.name.eq_ignore_ascii_case(p) || short_name(&e.short).eq_ignore_ascii_case(p))
             });
             match hit {
                 Some(e) if last => return Ok(Some(e)),

@@ -2,6 +2,7 @@
 //! kept some of the writes since it was last told to. At each such moment the firmware must find a whole loader, and the
 //! next starts must end with files of one version.
 mod common;
+use anathema_update::esp::EspOpener;
 use anathema_update::updater::{Outcome, Updater};
 use anathema_xboot::update::{Esp, Outcome as Loader, MAX_TRIES, PENDING, ROLLED_BACK};
 use common::*;
@@ -172,4 +173,21 @@ fn no_cut_in_the_loaders_undo_on(kind: FatType) {
         assert_eq!(set(&snapshot(m)), old, "{at}: after the next starts");
         assert_eq!(updater(&Env::new(), &Opener::new(m.clone()), "two").confirm(), Outcome::Done, "{at}: nobody says it went back");
     });
+}
+
+/// For an installer: the last file gets its name by one write, and only a file that has no long name.
+#[test]
+fn a_name_is_one_write() {
+    for kind in [Fat16, Fat32] {
+        let files: [(&str, &[u8]); 2] = [("EFI/BOOT/BOOTX64.LDR", &[7; 3000]), ("EFI/BOOT/a longer name.ldr", &[8; 700])];
+        let op = Opener::new(make_fat(kind, if kind == Fat16 { 16 } else { 36 }, &files));
+        let mut fat = anathema_fat::Fat::open(op.open().unwrap()).unwrap();
+        assert_eq!((fat.is_folder("efi/boot"), fat.is_folder("EFI/BOOT/BOOTX64.LDR"), fat.is_folder("EFI/no")), (Ok(true), Ok(false), Ok(false)));
+        fat.name("EFI/BOOT/BOOTX64.LDR", b"BOOTX64 EFI").unwrap();
+        assert!(fat.name("EFI/BOOT/a longer name.ldr", b"OTHER   EFI").is_err());
+        assert_eq!(op.log.lock().unwrap().len(), 1);
+        let after = snapshot(&op.mem);
+        assert_eq!(after.len(), 2);
+        assert_eq!((&after["efi/boot/bootx64.efi"][..], &after["efi/boot/a longer name.ldr"][..]), (files[0].1, files[1].1));
+    }
 }
