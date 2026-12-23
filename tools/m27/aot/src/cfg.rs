@@ -472,11 +472,14 @@ impl Program {
     /// function's entry (link.rs) turned the first coefficient of tract's sigmoid and tanh into the jump's distance:
     /// wrong or not by where the stub lay. `reads`: what loads read, address and length; `jumps`: branch targets.
     fn constants_in_code(&mut self, m: &Macho, reads: Vec<(u64, u64)>, jumps: BTreeSet<u64>) {
-        let reads: BTreeSet<(u64, u64)> = reads.into_iter().filter(|r| r.0 % 4 == 0 && self.insns.contains_key(&r.0)).collect();
+        // (jump tables are data already)
+        let known = |t: u64| self.data.iter().any(|&(s, e)| t >= s && t < e);
+        let reads: BTreeSet<(u64, u64)> = reads.into_iter().filter(|r| r.0 % 4 == 0 && self.insns.contains_key(&r.0) && !known(r.0)).collect();
         if reads.is_empty() {
             return;
         }
         let mut code = jumps;
+        code.extend(self.eh.pads.iter().copied());
         code.extend(self.insns.iter().filter_map(|(&a, (_, i))| if let Insn::Bl { off } = i { Some((a as i64 + off) as u64) } else { None }));
         code.extend(m.fixups.iter().filter_map(|(_, f)| if let Fixup::Rebase { target, .. } = f { Some(*target) } else { None }));
         code.extend(self.resolved.values().flat_map(|r| if let Resolved::Table(ts) = r { ts.clone() } else { vec![] }));
