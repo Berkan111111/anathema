@@ -1097,12 +1097,17 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     let mut found: Vec<(usize, Found)> = vec![];
     for d in disks::list().iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
         let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
-        let mut esps: Vec<Esp> = gpt::entries_to_look_at(&dev, d.size / SECTOR)
+        let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
+        if starts_in_bios_mode(&entries) && d.bus != Bus::Usb {
+            unclear.get_or_insert_with(|| (d.friendly(), true));
+        }
+        let nothing_there = entries.is_empty();
+        let mut esps: Vec<Esp> = entries
             .into_iter()
             .filter(|e| e.kind == ESP_GUID && e.name != NAME_ESP)
             .map(|e| Esp { number: e.number, first: e.first, sectors: e.last + 1 - e.first, unique: e.unique, mbr: false })
             .collect();
-        if gpt::entries_to_look_at(&dev, d.size / SECTOR).is_empty() {
+        if nothing_there {
             let mut first = [0u8; 512];
             let read = dev.read_exact_at(&mut first, 0).map(|_| first);
             let something = !d.parts.is_empty() || d.unrecognised;
@@ -1193,6 +1198,13 @@ enum Looks {
     Old,
     /// it could not be read, and may hold one
     Unread,
+}
+
+/// Whether the system on a GPT drive starts in BIOS mode: a partition for the BIOS start (Linux with GRUB) and no EFI
+/// partition of somebody else's. Nothing on it can be started from here, but it is a system, and it must not be missed.
+fn starts_in_bios_mode(entries: &[gpt::Entry]) -> bool {
+    const BIOS_BOOT: &str = "21686148-6449-6E6F-744E-656564454649";
+    entries.iter().any(|e| e.kind == BIOS_BOOT) && !entries.iter().any(|e| e.kind == ESP_GUID && e.name != NAME_ESP)
 }
 
 /// `first`: the drive's first sector, None when it could not be read. `something`: the drive list sees partitions or
@@ -1338,6 +1350,16 @@ fn vendor_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_linux_that_starts_in_bios_mode_from_a_gpt_drive_is_not_missed() {
+        let e = |kind: &str, name: &str| gpt::Entry { number: 1, kind: kind.into(), unique: [1; 16], first: 2048, last: 4095, name: name.into() };
+        let (bios, linux) = (e("21686148-6449-6E6F-744E-656564454649", ""), e("0FC63DAF-8483-4772-8E79-3D69D8477DE4", ""));
+        assert!(starts_in_bios_mode(&[bios.clone(), linux.clone()]));
+        assert!(starts_in_bios_mode(&[bios.clone(), linux.clone(), e(ESP_GUID, NAME_ESP)]), "ours beside it changes nothing");
+        assert!(!starts_in_bios_mode(&[bios, linux.clone(), e(ESP_GUID, "EFI")]), "it has an EFI partition: that one is searched");
+        assert!(!starts_in_bios_mode(&[linux]) && !starts_in_bios_mode(&[]), "a data drive");
+    }
 
     #[test]
     fn what_a_drive_without_gpt_entries_counts_as() {
