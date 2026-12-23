@@ -51,6 +51,11 @@ need(image.is_file(), f"no {image}")
 tree = out / "licences"
 shutil.copytree(base, tree, symlinks=True)
 
+# what the base system was configured with, as the base has it: read before our own folder replaces it
+settings_of = lambda f: (f / "board/linux.fragment", f / "board/linux-drivers.fragment", f / "board/busybox.fragment", *sorted(f.glob("configs/*")))
+folder = tree / "buildroot/anathema-image-folder"
+kept_settings = {p.relative_to(folder): p.read_bytes() for p in settings_of(folder)}
+
 # our own image folder, as it is in the checkout
 folder = tree / "buildroot/anathema-image-folder"
 shutil.rmtree(folder)
@@ -79,12 +84,16 @@ for lock in ("tools/m27/gui/Cargo.lock", "tools/m27/gui/stub/Cargo.lock", "tools
         if p["name"] == "ucs2":
             need((tree / "rust" / f"ucs2-{p['version']}.crate").is_file(), f"rust/ has no source of ucs2 {p['version']} ({lock})")
 
-# the base system's configuration
-for kept, pattern in (("kernel/config", "build/linux-[0-9]*/.config"), ("kernel/busybox-config", "build/busybox-*/.config")):
-    built = list(br.glob(pattern))
-    need(len(built) == 1, f"not one {pattern} in {br}")
-    settings = lambda p: [l for l in p.read_text().splitlines() if l.startswith("CONFIG_")]
-    need(settings(built[0]) == settings(tree / kept), f"{kept} of the base is not what this image was built with")
+# the base system's configuration: the built one where the output folder still has it, else what it was made from
+built = [(kept, list(br.glob(pattern))) for kept, pattern in (("kernel/config", "build/linux-[0-9]*/.config"), ("kernel/busybox-config", "build/busybox-*/.config"))]
+if all(len(found) == 1 for _, found in built):
+    lines = lambda p: [l for l in p.read_text().splitlines() if l.startswith("CONFIG_")]
+    for kept, found in built:
+        need(lines(found[0]) == lines(tree / kept), f"{kept} of the base is not what this image was built with")
+else:
+    now = {p.relative_to(folder): p.read_bytes() for p in settings_of(folder)}
+    need(now == kept_settings, "the kernel, busybox or Buildroot settings differ from the base's, and the output folder has no built configuration to compare")
+    print("no built configuration in the output folder: the settings it is made from are the base's")
 
 readme = tree / "README.txt"
 text, n = re.subn(r"\b[0-9a-f]{40} \(branch [^)]*\)", f"{head} (branch {branch})", readme.read_text())
