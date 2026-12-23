@@ -374,6 +374,8 @@ impl App {
             Act::About => self.open(Dialog::About, now),
             Act::ChooseAgain => {
                 self.backend.send(Cmd::InstallStop);
+                // a new installation asks for its login again, and what is typed then counts
+                self.account_sent = false;
                 self.go(Screen::Disk);
             }
         }

@@ -475,6 +475,48 @@ fn a_connection_that_was_lost_comes_back_by_itself() {
     }
 }
 
+/// The drive could not be prepared and another one is chosen: the login typed for it is the one that is installed.
+#[test]
+fn a_login_typed_again_for_another_drive_is_the_one_that_counts() {
+    let mut st = stage("speed=900,prepare=late");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    st.wait("the failure", |s| s.install.phase == Phase::Failed).unwrap();
+    st.sim.swap_disk();
+    assert!(st.click("Try again"));
+    st.wait("the drive to be refused", |s| s.install.failure.as_ref().is_some_and(|f| f.code == "prepare-check")).unwrap();
+    assert!(st.click("Choose another drive"));
+    st.wait("the stop", |s| s.install.phase == Phase::Stopped).unwrap();
+    assert!(st.click("Look again"));
+    st.settle();
+    if st.app.disk_choice.is_none() {
+        assert!(st.click("500 GB Samsung drive"));
+    }
+    assert!(st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase and install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("User name"));
+    st.key(Key::End, 0.05);
+    st.type_text("2");
+    assert!(st.click("Install"));
+    st.wait("the new login", |s| s.install.user == "ada2").unwrap();
+}
+
+/// The plug falls out in the middle of an installation, and is put back.
+#[test]
+fn a_laptop_that_loses_its_power_adapter_says_so_while_it_installs() {
+    let mut st = stage("speed=20");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    assert_eq!(st.app.screen, Screen::Install);
+    st.sim.unplugged.store(true, Ordering::SeqCst);
+    st.wait("the battery to be noticed", |s| s.hw.on_battery == Some(true)).unwrap();
+    assert!(st.app.backend.state(|s| s.install.phase == Phase::Running));
+    st.sim.unplugged.store(false, Ordering::SeqCst);
+    st.wait("the power to be noticed", |s| s.hw.on_battery != Some(true)).unwrap();
+}
+
 /// Settings made by hand are used again when the cable is back, not thrown away for automatic ones.
 #[test]
 fn settings_by_hand_survive_a_lost_link() {

@@ -1079,6 +1079,9 @@ impl App {
             };
             w::notice(ui, Tone::Note, title, text, |_| {});
         }
+        if i.phase == Phase::Running && self.snap.hw.on_battery == Some(true) {
+            w::notice(ui, Tone::Warn, "This PC is running on its battery.", "Plug in the power adapter. If the battery runs out, the installation has to start again.", |_| {});
+        }
         // every step, those behind and those ahead
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;

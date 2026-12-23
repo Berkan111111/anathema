@@ -127,6 +127,8 @@ pub struct Sim {
     /// tests: the cable or the access point is gone, and the router does not hand out addresses (yet)
     pub no_link: AtomicBool,
     pub no_answer: AtomicBool,
+    /// tests: a laptop without its power adapter
+    pub unplugged: AtomicBool,
     /// the interfaces that are asked for an address and have none
     asking: Mutex<std::collections::HashSet<String>>,
     wifi_joined: AtomicBool,
@@ -152,7 +154,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -405,9 +407,9 @@ impl Platform for Sim {
     }
     fn machine(&self) -> (u64, usize, Option<bool>) {
         if self.sc.weak_pc {
-            (3_900, 2, self.sc.battery.then_some(true))
+            (3_900, 2, self.unplugged.load(Ordering::SeqCst).then_some(true))
         } else {
-            (16_000, 8, self.sc.battery.then_some(true))
+            (16_000, 8, self.unplugged.load(Ordering::SeqCst).then_some(true))
         }
     }
     fn cpu_id(&self) -> Option<(u32, u32)> {
