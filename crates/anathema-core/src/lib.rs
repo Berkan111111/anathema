@@ -350,6 +350,8 @@ mod notices_tests {
     fn the_shipped_notices_carry_the_licence_texts() {
         let n = super::third_party_notices();
         assert!(n.contains("Intel Corp") && n.contains("Redistributions in binary form"));
+        // the microcode inside AnathemaRGE.kext
+        assert!(n.contains("Realtek Semiconductor Corporation") && n.contains("provided this copyright\nnotice is accompanying it"));
         assert!(n.contains("## The Rust standard library") && n.contains("The Rust Project Developers"));
         assert!(n.contains("## Rust crates compiled into") && n.contains("- sha2 ") && n.contains("Apache License"));
     }

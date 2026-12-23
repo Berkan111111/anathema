@@ -176,6 +176,17 @@ fn patch_kernel(thin: &[u8]) -> Result<Vec<u8>> {
     Ok(d)
 }
 
+/// AnathemaRGE has Realtek's microcode compiled in, which may be passed on only together with Realtek's notice: a bundle
+/// whose kext lacks it is not built (AnathemaRGE/build.sh puts it there).
+fn realtek_notice(assets: &Path) -> Result<()> {
+    let kext = assets.join("AnathemaRGE.kext");
+    if kext.join("Contents/Info.plist").is_file() {
+        let t = fs::read_to_string(kext.join("Contents/Resources/rge-license")).unwrap_or_default();
+        ensure!(t.contains("Realtek Semiconductor"), "{} lacks Contents/Resources/rge-license, Realtek's notice for the microcode in it: build it with tools/m27/kext/AnathemaRGE/build.sh", kext.display());
+    }
+    Ok(())
+}
+
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
@@ -308,6 +319,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
     let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
+    realtek_notice(&ctx.assets)?;
     for (k, _) in &have {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
@@ -416,5 +428,21 @@ mod tests {
     fn iohidfamily_is_not_overridden() {
         assert!(!OVERRIDES.contains(&"com.apple.iokit.IOHIDFamily"));
         assert!(OVERRIDES.contains(&"com.apple.iokit.IOGraphicsFamily"), "the other overrides stay");
+    }
+
+    #[test]
+    fn anathemarge_needs_realteks_notice() {
+        let d = std::env::temp_dir().join(format!("anathema-rge-notice-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        realtek_notice(&d).expect("no AnathemaRGE, nothing to ask for");
+        let c = d.join("AnathemaRGE.kext/Contents");
+        fs::create_dir_all(c.join("Resources")).unwrap();
+        fs::write(c.join("Info.plist"), "").unwrap();
+        assert!(realtek_notice(&d).unwrap_err().to_string().contains("rge-license"));
+        fs::write(c.join("Resources/rge-license"), "").unwrap();
+        assert!(realtek_notice(&d).is_err(), "an empty file is no notice");
+        fs::write(c.join("Resources/rge-license"), "Copyright (c) 2011-2013, Realtek Semiconductor Corporation\n").unwrap();
+        realtek_notice(&d).unwrap();
+        fs::remove_dir_all(&d).unwrap();
     }
 }

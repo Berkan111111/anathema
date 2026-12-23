@@ -254,6 +254,7 @@ if [ "${M27_NET:-0}" != 1 ]; then
 elif [ "${M27_NET_RGE:-1}" = 1 ]; then
   log "AnathemaRGE ($KEXT_BUILD build)"; kext_build AnathemaRGE
   cp "$S/AnathemaRGE_src/rge-license" "$S/LICENCE.rge_firmware"
+  grep -q 'Realtek Semiconductor' "$S/LICENCE.rge_firmware" || die "no Realtek notice for AnathemaRGE's microcode (rge-license)"
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.rge"
 fi
 # M27_NET_IX=1 (experimental, needs M27_NET=1; tested only on QEMU's emulated X550/X540/82599, no real card yet): AnathemaIX,
