@@ -197,6 +197,7 @@ name = "anathema-update"
 version = "0.1.0"
 dependencies = [
  "anathema-fat",
+ "anathema-rootapply",
  "anathema-xboot",
  "base64 0.22.1",
  "core-foundation",

@@ -2,12 +2,15 @@
 //! collection, kernel files) to the FAT32 EFI system partition of the running install. macOS 27
 //! cannot mount FAT here, so everything goes through the `fatfs` crate on the raw partition.
 //! It also replaces Anathema.app itself (`app`), and leaves signed drivers and the wanted macOS build on the ESP
-//! for the installer (`drivers`).
+//! for the installer (`drivers`). At the first start it repairs what older installers got wrong in the first account's
+//! home (`home`).
 
 pub mod app;
 pub mod blockdev;
 pub mod drivers;
 pub mod esp;
+#[cfg(unix)]
+pub mod home;
 pub mod manifest;
 pub mod revoked;
 pub mod state;
