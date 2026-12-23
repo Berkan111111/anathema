@@ -56,7 +56,7 @@ struct Sidebar: View {
                 Text("Anathema").sysText(17, bold: true).lineLimit(1).fixedSize()
             }
             .padding(.bottom, 18)
-            ForEach(Pane.allCases) { pane in
+            ForEach(Array(Pane.all.enumerated()), id: \.element) { index, pane in
                 let selected = pane == model.section
                 Button { model.section = pane } label: {
                     HStack(spacing: 10) {
@@ -72,7 +72,7 @@ struct Sidebar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(KeyEquivalent(Character(String(pane.rawValue + 1))), modifiers: .command)
+                .keyboardShortcut(KeyEquivalent(Character(String((index + 1) % 10))), modifiers: .command)
                 .accessibilityLabel(pane.title)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
@@ -114,12 +114,6 @@ struct SectionBody: View {
     @Environment(CompanionModel.self) private var model
 
     var body: some View {
-        switch model.section {
-        case .thisMac: ThisMacView()
-        case .works: WorksView()
-        case .updates: UpdatesView()
-        case .report: ReportView()
-        case .links: LinksView()
-        }
+        model.section.view().id(model.section)
     }
 }

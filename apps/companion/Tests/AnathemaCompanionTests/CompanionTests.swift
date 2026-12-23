@@ -313,6 +313,7 @@ final class RulesTests: XCTestCase {
     }
 
     func testTheSections() {
-        XCTAssertEqual(Pane.allCases.map(\.title), ["This Mac", "What works", "Updates", "Report", "Links"])
+        XCTAssertEqual(Pane.all.map(\.title), ["This Mac", "What works", "Updates", "Report", "Links"])
+        XCTAssertEqual(Set(Pane.all.map(\.id)).count, Pane.all.count, "each page has its own id")
     }
 }

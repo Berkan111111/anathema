@@ -87,3 +87,42 @@ final class ScrubberTests: XCTestCase {
         XCTAssertEqual(me.cleanName("Finder-2026-12-10-091500.ips"), "Finder-2026-12-10-091500.ips")
     }
 }
+
+/// The values of an optional Mac identity, which its own page shows: none of them goes into a report or a log.
+final class MacIdentityPrivacyTests: XCTestCase {
+    private let secrets = ["C02MADEUP123", "C02123456789ABCDE", "7A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9", "a1b2c3d4e5f6", "a1:b2:c3:d4:e5:f6",
+                           "a1 b2 c3", "obLD1OX2", "%a1%b2"]
+    private let text = """
+    "IOPlatformSerialNumber" = "C02MADEUP123"
+    serial-number: C02MADEUP123
+    SystemSerialNumber=C02MADEUP123
+    4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:MLB = C02123456789ABCDE
+    MLB C02123456789ABCDE
+    BoardSerialNumber: C02123456789ABCDE
+    board serial C02123456789ABCDE
+    "IOPlatformUUID" = "7A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9"
+    4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:ROM = <a1b2c3d4e5f6>
+    ROM: a1b2c3d4e5f6
+    ROM=a1:b2:c3:d4:e5:f6
+    ROM <a1b2 c3d4 e5f6>
+    """
+
+    private func check(_ out: String) {
+        for s in secrets { XCTAssertNil(out.range(of: s, options: .caseInsensitive), "\(s) is still in:\n\(out)") }
+    }
+
+    func testPatternsCatchThemWithoutKnownValues() {
+        check(Scrubber().clean(text))
+    }
+
+    func testKnownValuesAreCutOutInEverySpelling() {
+        let rom = RealHardwareProbe.spellings(Data([0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6]))
+        let me = Scrubber(serials: rom + ["C02MADEUP123"])
+        check(me.clean("seen \(rom.joined(separator: " and ")) and c02madeup123"))
+    }
+
+    func testAnOptionRomIsNotAnIdentity() {
+        let line = "pci 0000:01:00.0: ROM [mem 0xfc000000-0xfc07ffff pref], Boot ROM: disabled"
+        XCTAssertEqual(Scrubber().clean(line), line)
+    }
+}

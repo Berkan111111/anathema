@@ -127,7 +127,33 @@ struct RealHardwareProbe: HardwareProbe {
         serials += collect("IOPlatformExpertDevice", ["IOPlatformSerialNumber", "IOPlatformUUID"])
         serials += collect("IOUSBHostDevice", ["USB Serial Number", "kUSBSerialNumberString"])
         serials += collect("IOBlockStorageDevice", ["Serial Number"])
+        serials += Self.macIdentity()
         return Scrubber(users: users, computers: computers, serials: serials, networks: collect("IO80211Interface", ["IO80211SSID"]))
+    }
+
+    /// The values of an optional Mac identity, where the loader and the NVRAM keep them.
+    static let identityKeys = ["4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:MLB", "4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:ROM",
+                               "MLB", "ROM", "mlb-serial-number", "serial-number", "SystemSerialNumber", "system-id"]
+
+    static func macIdentity() -> [String] {
+        ["IODeviceTree:/options", "IODeviceTree:/chosen", "IODeviceTree:/efi/platform", "IODeviceTree:/"].flatMap { path -> [String] in
+            let entry = IORegistryEntryFromPath(kIOMainPortDefault, path)
+            guard entry != 0 else { return [] }
+            defer { IOObjectRelease(entry) }
+            return identityKeys.flatMap { spellings(property(entry, $0)) }
+        }
+    }
+
+    /// Every way such a value gets written down: as text, or its bytes in hex, with separators, in base64 or as %xx.
+    static func spellings(_ value: Any?) -> [String] {
+        if let s = value as? String { return [s] }
+        guard let d = value as? Data, !d.isEmpty else { return [] }
+        let hex = d.map { String(format: "%02x", $0) }
+        var out = [hex.joined(), hex.joined(separator: ":"), hex.joined(separator: "-"), hex.joined(separator: " "),
+                   hex.map { "%" + $0 }.joined(), d.base64EncodedString()]
+        let text = String(decoding: d.prefix { $0 != 0 }, as: UTF8.self)
+        if text.count >= 6, text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) { out.append(text) }
+        return out
     }
 }
 

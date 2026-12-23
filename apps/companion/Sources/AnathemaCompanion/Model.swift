@@ -2,31 +2,6 @@ import AppKit
 import Observation
 import AnathemaKit
 
-enum Pane: Int, CaseIterable, Identifiable, Hashable, Sendable {
-    case thisMac, works, updates, report, links
-    var id: Int { rawValue }
-
-    var title: String {
-        switch self {
-        case .thisMac: return "This Mac"
-        case .works: return "What works"
-        case .updates: return "Updates"
-        case .report: return "Report"
-        case .links: return "Links"
-        }
-    }
-
-    var statement: String {
-        switch self {
-        case .thisMac: return "What this PC runs."
-        case .works: return "What works here."
-        case .updates: return "Staying current."
-        case .report: return "Tell us."
-        case .links: return "Find us."
-        }
-    }
-}
-
 enum UpdateStatus: Equatable, Sendable {
     case unchecked, checking, upToDate
     case available(AvailableUpdate)
