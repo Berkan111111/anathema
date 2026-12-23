@@ -2879,9 +2879,9 @@ mod uefi_app {
             println!("usb handoff: no MCFG, skipped");
             hw.push_str("usb handoff: no MCFG, skipped\n");
         }
-        // NVIDIA BAR1 over 256 MiB (resizable BAR on): macOS's PCI configurator cannot place a BAR over 1 GiB, so
-        // BAR1 is shrunk to 256 MiB at the same address (rebar.rs). Last thing before the hand-over: the firmware's
-        // boot screen is up and stays where it is. anxrebar=0 leaves BAR1 as the firmware set it.
+        // display cards with a BAR over 1 GiB (resizable BAR on): macOS's PCI configurator cannot place it, so it is
+        // shrunk to 256 MiB at the same address (rebar.rs). Last thing before the hand-over: the firmware's boot
+        // screen is up and stays where it is. anxrebar=0 leaves the BARs as the firmware set them.
         {
             let mut note = |s: &str| {
                 println!("{}", s);
@@ -2891,28 +2891,32 @@ mod uefi_app {
                 hw.push('\n');
             };
             if args.split_whitespace().any(|a| a == "anxrebar=0") {
-                note("rebar: off (anxrebar=0), NVIDIA BAR1 left as the firmware set it");
+                note("rebar: off (anxrebar=0), display cards left as the firmware set them");
             } else if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
-                let cards = unsafe { rebar::nvidia_displays(ecam, first, last) };
+                let cards = unsafe { rebar::displays(ecam, first, last) };
                 if cards.is_empty() {
-                    note("rebar: no NVIDIA display card");
+                    note("rebar: no display card");
                 }
                 for (b, d, f, at) in cards {
                     let mut c = unsafe { rebar::Ecam::new(at) };
                     let id = c.read32(0);
-                    // no timer callback may touch the card (the console draws through BAR1) while its decode is off;
-                    // nothing in shrink_bar1 allocates or calls the firmware
-                    let outcome = {
-                        let _tpl = unsafe { boot::raise_tpl(boot::Tpl::HIGH_LEVEL) };
-                        rebar::shrink_bar1(&mut c, gop_fb)
+                    let name = alloc::format!("rebar {:02x}:{:02x}.{} {:04x}:{:04x}", b, d, f, id & 0xffff, id >> 16);
+                    let Some(entries) = rebar::entries(&mut c) else {
+                        note(&alloc::format!("{}: no resizable BAR capability, left alone", name));
+                        continue;
                     };
-                    note(&alloc::format!(
-                        "rebar {:02x}:{:02x}.{} {:04x}:{:04x}: {}",
-                        b, d, f, id & 0xffff, id >> 16, rebar::describe(&outcome)
-                    ));
+                    for e in entries {
+                        // no timer callback may touch the card (the console draws through this BAR) while its decode
+                        // is off; nothing in shrink allocates or calls the firmware
+                        let outcome = {
+                            let _tpl = unsafe { boot::raise_tpl(boot::Tpl::HIGH_LEVEL) };
+                            rebar::shrink(&mut c, e, gop_fb)
+                        };
+                        note(&alloc::format!("{}: {}", name, rebar::describe(e.bar, &outcome)));
+                    }
                 }
             } else {
-                note("rebar: no MCFG, NVIDIA BAR1 not checked");
+                note("rebar: no MCFG, display cards not checked");
             }
         }
         // opt-in hardware watchdog: a hung boot resets the machine, and so does a good one after the set time
