@@ -218,6 +218,11 @@ fn applies_like_apply_sh() {
     for h in ["Users/alice", "Library/User Template/Non_localized"] {
         assert_eq!(fs::read(tree.join(h).join("Library/Application Support/com.apple.wallpaper/Store/Index.plist")).unwrap(), b"idx", "{h}");
     }
+    // a new home's folders (without Pictures, Photos can't make its library)
+    for (d, mode) in [("Desktop", 0o700), ("Documents", 0o700), ("Downloads", 0o700), ("Movies", 0o700), ("Music", 0o700), ("Pictures", 0o700), ("Public", 0o755)] {
+        let m = fs::metadata(tree.join("Users/alice").join(d)).expect(d);
+        assert!(m.is_dir() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777 == mode, "{d}");
+    }
     let (v, b) = load(&tree.join("Library/Preferences/com.apple.loginwindow.plist"));
     assert!(b);
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUser").unwrap().as_string(), Some("alice"));

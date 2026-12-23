@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use tree::{basename, dirname, join, load_manifest, Content};
 pub use tree::{Data, Inode, MemFs, Meta, Node, Tree};
 
+const HOME_FOLDERS: [(&str, u32); 7] =
+    [("Desktop", 0o700), ("Documents", 0o700), ("Downloads", 0o700), ("Movies", 0o700), ("Music", 0o700), ("Pictures", 0o700), ("Public", 0o755)];
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
 const NETDETECT: &[u8] = include_bytes!("../data/netdetect.plist");
 const FUSEBOARD: &[u8] = include_bytes!("../data/FuseBoard.plist");
@@ -738,6 +740,15 @@ impl Applier {
         self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, Some(0))?;
 
         say("== fix273t: the home belongs to the user; container roots exist");
+        // the folders macOS copies from its user template into a new home. The login makes Desktop, Documents and Downloads
+        // itself, but not the others, and without Pictures Photos has no place for its library ("cannot find the System
+        // Photo Library")
+        for (d, mode) in HOME_FOLDERS {
+            let dp = format!("{uh}/{d}");
+            self.t.mkdir_p(&dp)?;
+            self.t.write_bytes(&format!("{dp}/.localized"), b"", 0o644, 0, Some(0))?;
+            self.t.chmod(&dp, mode);
+        }
         self.t.chown_r(&uh, 501, 20);
         for d in ["Containers", "Group Containers", "Daemon Containers", "Application Support", "Caches", "Preferences"] {
             let dp = format!("{uh}/Library/{d}");

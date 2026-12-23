@@ -895,6 +895,12 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     for d in ["Containers", "Group Containers", "Daemon Containers", "Application Support", "Caches", "Preferences"] {
         t.mkdir(&format!("{home}/Library/{d}"))?;
     }
+    // a new home's folders, as anathema-rootapply makes them: Photos needs Pictures for its library
+    for (d, mode) in [("Desktop", 0o700), ("Documents", 0o700), ("Downloads", 0o700), ("Movies", 0o700), ("Music", 0o700), ("Pictures", 0o700), ("Public", 0o755)] {
+        t.mkdir(&format!("{home}/{d}"))?;
+        t.put(&format!("{home}/{d}/.localized"), b"", 0o644)?;
+        t.set(&format!("{home}/{d}"), None, None, Some(mode));
+    }
     t.chown_tree(&home, cfg.uid, cfg.gid)?;
     t.set(&home, None, None, Some(0o755));
     for d in ["Containers", "Group Containers", "Daemon Containers"] {
