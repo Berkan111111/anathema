@@ -325,10 +325,23 @@ fn gate_and_write(env: &Env, req: &WriteRequest, held: Result<Box<dyn Held>, Str
     };
     // asked again now that the writer's handle is open: the held drive was there all along, so that is what was opened
     still(out)?;
-    open.clear().map_err(|e| busy(e.to_string()))?;
+    let geometry = open.geometry().ok();
+    open.clear().map_err(|e| if write::not_ready(&e) { write::drive_failure(out, "freeing the drive", "clearing the drive", 0, e) } else { busy(e.to_string()) })?;
+    // Removing the table can make removable media drop out for a moment, and "not ready" can also mean that another
+    // medium is in the drive now. So: wait for it, then ask the handle again which drive it is.
+    let mut check = |w: &mut dyn write::Target, out: &mut dyn Sink| {
+        write::wait_only(w, out)?;
+        let is = w.identity();
+        if is.as_ref() != Ok(&d.identity()) || w.geometry().ok() != geometry {
+            out.emit(Event::Log(format!("after clearing it, the drive opened is not as it was: picked {:?}, now {is:?}", d.identity())));
+            return Err(refuse(Refusal::Changed));
+        }
+        still(out)
+    };
+    check(open.as_mut(), out)?;
     match copy.as_mut().zip(size) {
-        None => write::write_open(req.image, &image, dest.as_ref(), open, out)?,
-        Some((c, size)) => write::write_open_with_copy(req.image, &image, c, dest.as_ref(), open, size, out)?,
+        None => write::write_open(req.image, &image, dest.as_ref(), open, &mut check, out)?,
+        Some((c, size)) => write::write_open_with_copy(req.image, &image, c, dest.as_ref(), open, size, &mut check, out)?,
     }
     out.emit(Event::Next(NEXT_STEPS.iter().map(|s| s.to_string()).collect()));
     out.emit(Event::Done);
@@ -354,7 +367,7 @@ pub fn write_file_macos(image: &Path, sha256: &str, to: &Path, manifest: Manifes
     let dest = write::FileDest { path: to.to_path_buf() };
     let w = write::open_for_copy(&scan, &copy, &dest)?;
     let size = write::room_for_copy(w.as_ref(), &scan, &copy, &dest, None)?;
-    write::write_open_with_copy(image, &scan, &mut copy, &dest, w, size, out)?;
+    write::write_open_with_copy(image, &scan, &mut copy, &dest, w, size, &mut write::wait_only, out)?;
     out.emit(Event::Done);
     Ok(())
 }

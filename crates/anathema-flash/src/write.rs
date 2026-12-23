@@ -26,6 +26,37 @@ pub const CHUNK: usize = 4 << 20;
 pub const SECTOR: usize = 4096;
 /// The read back compares, and reports, in blocks of this many bytes.
 const BLOCK: u64 = 1 << 20;
+/// How long a drive that says it is not ready is waited for.
+const READY_WITHIN: Duration = Duration::from_secs(15);
+/// How often the very first write is made again after "not ready".
+const FIRST_WRITES: u32 = 3;
+
+/// Windows' ERROR_NOT_READY, and ERROR_MEDIA_CHANGED, which a drive says once when it is back. No drive on another
+/// system answers with these numbers.
+pub(crate) fn not_ready(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(21 | 1110))
+}
+
+/// Is the open drive still the one to write? Asked again before a write is repeated.
+pub type Check<'a> = dyn FnMut(&mut dyn Target, &mut dyn Sink) -> Result<(), Failure> + 'a;
+
+/// A check that only waits for the drive: for a file, which is nobody else.
+pub fn wait_only(w: &mut dyn Target, out: &mut dyn Sink) -> Result<(), Failure> {
+    w.ready().map_err(|e| drive_failure(out, "waiting for the drive", "waiting before the write", 0, e))
+}
+
+/// An error of the drive at byte `at`. "Not ready" gets words of its own, and where it happened goes into the log.
+pub(crate) fn drive_failure(out: &mut dyn Sink, what: &str, step: &str, at: u64, e: io::Error) -> Failure {
+    if !not_ready(&e) {
+        return io_failure(what, e);
+    }
+    out.emit(Event::Log(format!("not ready while {step}, at byte {at} (0x{at:x}): {e}")));
+    Failure::new(
+        "io",
+        "The drive said it is not ready, and it stayed that way.",
+        "Unplug it and plug it into another port on the computer itself, not through a hub or an extension cable, then try again. This does not mean that the stick is broken.",
+    )
+}
 
 /// Where the image goes. Real drives and files implement it; tests add ones that damage what they are given.
 pub trait Dest {
@@ -49,6 +80,19 @@ pub trait Target: Read + Write + Seek {
     /// Removes what keeps the drive from being overwritten. Destroys data, so only after `identity` was compared.
     fn clear(&mut self) -> io::Result<()> {
         Ok(())
+    }
+    /// Waits until the open drive answers. Windows can call removable media "not ready" while it takes in that the
+    /// partition table is gone.
+    fn ready(&mut self) -> io::Result<()> {
+        // from the heap: a drive refuses memory that is not aligned
+        let mut sector = vec![0u8; SECTOR];
+        let until = Instant::now() + READY_WITHIN;
+        loop {
+            match self.seek(SeekFrom::Start(0)).and_then(|_| self.read(&mut sector)) {
+                Err(e) if not_ready(&e) && Instant::now() < until => std::thread::sleep(Duration::from_millis(500)),
+                got => return got.and_then(|_| self.seek(SeekFrom::Start(0))).map(|_| ()),
+            }
+        }
     }
     /// forces what was written to the media
     fn sync(&mut self) -> io::Result<()>;
@@ -450,13 +494,13 @@ pub fn room_for_copy(w: &dyn Target, sc: &Scan, copy: &macos::PackCopy, dest: &d
 pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut dyn Sink) -> Result<(), Failure> {
     let sc = check_image(image, want_sha, out)?;
     let w = open(&sc, dest)?;
-    write_open(image, &sc, dest, w, out)
+    write_open(image, &sc, dest, w, &mut wait_only, out)
 }
 
 /// Writes the checked image through the open handle `w` of `dest` and reads it back through the same one.
-pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Target>, out: &mut dyn Sink) -> Result<(), Failure> {
+pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Target>, check: &mut Check, out: &mut dyn Sink) -> Result<(), Failure> {
     let len = sc.raw_len;
-    let written = write_image(image, sc, dest, w.as_mut(), out)?;
+    let written = write_image(image, sc, dest, w.as_mut(), check, out)?;
     out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
 
     out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
@@ -470,9 +514,10 @@ pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Targe
 
 /// `write_open` followed by the copy of macOS. One handle does everything: the image, its read back, the pack and last
 /// the partition table. `size` is what `room_for_copy` said of that handle.
-pub fn write_open_with_copy(image: &Path, sc: &Scan, copy: &mut macos::PackCopy, dest: &dyn Dest, mut w: Box<dyn Target>, size: u64, out: &mut dyn Sink) -> Result<(), Failure> {
+#[allow(clippy::too_many_arguments)]
+pub fn write_open_with_copy(image: &Path, sc: &Scan, copy: &mut macos::PackCopy, dest: &dyn Dest, mut w: Box<dyn Target>, size: u64, check: &mut Check, out: &mut dyn Sink) -> Result<(), Failure> {
     let len = sc.raw_len;
-    let written = write_image(image, sc, dest, w.as_mut(), out)?;
+    let written = write_image(image, sc, dest, w.as_mut(), check, out)?;
     out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
 
     out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
@@ -489,7 +534,7 @@ pub fn write_open_with_copy(image: &Path, sc: &Scan, copy: &mut macos::PackCopy,
 }
 
 /// The image through `w`, up to the sync, with zeros where its first part goes.
-fn write_image(image: &Path, sc: &Scan, dest: &dyn Dest, w: &mut dyn Target, out: &mut dyn Sink) -> Result<Written, Failure> {
+fn write_image(image: &Path, sc: &Scan, dest: &dyn Dest, w: &mut dyn Target, check: &mut Check, out: &mut dyn Sink) -> Result<Written, Failure> {
     let len = sc.raw_len;
     out.emit(Event::Step { id: "write", title: format!("Writing to {}", dest.name()) });
     let mut src = open_image(image).map_err(|e| io_failure("opening the image", e))?;
@@ -519,7 +564,18 @@ fn write_image(image: &Path, sc: &Scan, dest: &dyn Dest, w: &mut dyn Target, out
             upto = n.div_ceil(SECTOR) * SECTOR;
             buf[n..upto].fill(0);
         }
-        w.write_all(&buf[..upto]).map_err(|e| io_failure(&format!("writing to {}", dest.name()), e))?;
+        let mut tries = 1;
+        while let Err(e) = w.write_all(&buf[..upto]) {
+            // Only the first write is made again, from the start: nothing is on the drive yet that counts. Later a drive
+            // that dropped out may have lost what it had taken, so the person starts over.
+            if written != 0 || !not_ready(&e) || tries == FIRST_WRITES {
+                return Err(drive_failure(out, &format!("writing to {}", dest.name()), "writing the image", written, e));
+            }
+            tries += 1;
+            out.emit(Event::Log(format!("the drive was not ready for the first write ({e}); waiting, then writing it again")));
+            check(w, out)?;
+            w.seek(SeekFrom::Start(0)).map_err(|e| drive_failure(out, "going back to the start", "writing the image", 0, e))?;
+        }
         written += n as u64;
         if t.due() {
             out.emit(Event::Progress { done: written, total: len, unit: "bytes" });
@@ -528,8 +584,8 @@ fn write_image(image: &Path, sc: &Scan, dest: &dyn Dest, w: &mut dyn Target, out
     if hex(&h.finalize()) != sc.raw_sha {
         return Err(Failure::new("image-changed", "The image changed while it was being written.", "Download it again."));
     }
-    w.flush().map_err(|e| io_failure("finishing the write", e))?;
-    w.sync().map_err(|e| io_failure("flushing the drive", e))?;
+    w.flush().map_err(|e| drive_failure(out, "finishing the write", "finishing the write", len, e))?;
+    w.sync().map_err(|e| drive_failure(out, "flushing the drive", "flushing the image", len, e))?;
     Ok(Written { head, sums: blocks.finish() })
 }
 
@@ -547,7 +603,6 @@ fn read_at(w: &mut dyn Target, device: bool, at: u64, len: usize, buf: &mut [u8]
 fn verify(image: &Path, w: &mut dyn Target, sc: &Scan, dest: &dyn Dest, written: &Written, out: &mut dyn Sink) -> Result<(), Failure> {
     let (len, device) = (sc.raw_len, dest.is_device());
     let head = written.head.as_slice();
-    let reading = |e| io_failure(&format!("reading back {}", dest.name()), e);
     w.to_start().map_err(|e| io_failure(&format!("going back to the start of {}", dest.name()), e))?;
 
     let mut buf = vec![0u8; CHUNK];
@@ -556,7 +611,7 @@ fn verify(image: &Path, w: &mut dyn Target, sc: &Scan, dest: &dyn Dest, written:
     while done < len {
         // ends on a chunk of the drive, so every read starts on a whole sector
         let n = (CHUNK as u64 - done % CHUNK as u64).min(len - done) as usize;
-        read_at(w, device, done, n, &mut buf).map_err(reading)?;
+        read_at(w, device, done, n, &mut buf).map_err(|e| drive_failure(out, &format!("reading back {}", dest.name()), "reading back the image", done, e))?;
         blocks.add(&buf[..n]);
         done += n as u64;
         if t.due() {
@@ -588,14 +643,12 @@ pub(crate) fn write_first(w: &mut dyn Target, device: bool, head: &[u8], out: &m
     let padded = if device { head.len().next_multiple_of(SECTOR) } else { head.len() };
     let mut first = head.to_vec();
     first.resize(padded, 0);
-    let writing = |e| io_failure("writing the partition table", e);
-    w.seek(SeekFrom::Start(0)).map_err(writing)?;
-    w.write_all(&first).map_err(writing)?;
+    w.seek(SeekFrom::Start(0)).and_then(|_| w.write_all(&first)).map_err(|e| drive_failure(out, "writing the partition table", "writing the partition table", 0, e))?;
     w.flush().map_err(|e| io_failure("finishing the write", e))?;
-    w.sync().map_err(|e| io_failure("flushing the drive", e))?;
+    w.sync().map_err(|e| drive_failure(out, "flushing the drive", "flushing the partition table", 0, e))?;
     w.to_start().map_err(|e| io_failure("going back to the start of the drive", e))?;
     let mut buf = vec![0u8; padded];
-    read_at(w, device, 0, head.len(), &mut buf).map_err(|e| io_failure("reading back the partition table", e))?;
+    read_at(w, device, 0, head.len(), &mut buf).map_err(|e| drive_failure(out, "reading back the partition table", "reading back the partition table", 0, e))?;
     let now = &buf[..head.len()];
     if now != head {
         if !w.geometry().is_ok_and(|(size, _)| only_table_moved(head, now, size)) {
