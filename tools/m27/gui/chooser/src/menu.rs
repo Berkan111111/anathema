@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use anathema_start_menu::*;
+use core::fmt::Write;
 use core::time::Duration;
 use uefi::boot::{self, LoadImageSource, SearchType};
 use uefi::prelude::*;
@@ -196,6 +197,22 @@ fn macos_once() -> bool {
 
 // ---- drawing: our own letters, scaled to the screen ------------------------------------------------------------------
 
+/// The lines as the firmware's own text. A console that is not there or reports an error (no display, a serial line that
+/// nobody reads) must not stop the menu: `println!` would panic, and that switches the PC off.
+fn print(lines: &[(String, bool)]) {
+    if uefi::table::system_table_raw().is_none_or(|st| unsafe { st.as_ref() }.stdout.is_null()) {
+        return;
+    }
+    uefi::system::with_stdout(|o| {
+        let _ = o.clear();
+        for (text, chosen) in lines {
+            if writeln!(o, "{}{}", if *chosen { "> " } else { "  " }, text).is_err() {
+                return;
+            }
+        }
+    });
+}
+
 struct Screen {
     gop: Option<boot::ScopedProtocol<GraphicsOutput>>,
 }
@@ -210,12 +227,7 @@ impl Screen {
     fn show(&mut self, lines: &[(String, bool)]) {
         let Some(gop) = self.gop.as_mut() else {
             // no picture: the firmware's own text is better than nothing
-            uefi::system::with_stdout(|o| {
-                let _ = o.clear();
-            });
-            for (text, chosen) in lines {
-                uefi::println!("{}{}", if *chosen { "> " } else { "  " }, text);
-            }
+            print(lines);
             return;
         };
         let (width, height) = gop.current_mode_info().resolution();
@@ -261,6 +273,10 @@ enum Pressed {
 }
 
 fn key() -> Option<Pressed> {
+    // a PC with no keyboard may have no console to read from at all
+    if uefi::table::system_table_raw().is_none_or(|st| unsafe { st.as_ref() }.stdin.is_null()) {
+        return None;
+    }
     let k = uefi::system::with_stdin(|i| i.read_key().ok().flatten())?;
     Some(match k {
         Key::Special(ScanCode::UP) => Pressed::Up,
