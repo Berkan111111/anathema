@@ -476,7 +476,8 @@ static int ret_in_memory(const aty *t) {
 
 /* Call x86 `target` with signature s, taking arguments from the arm state.
  * stret_target: used instead when the return is in memory (objc_msgSend_stret), or 0.
- * kinds: the nva variadic arguments that follow ('i', 'd' or 'L'), each in a word of the arm stack after the fixed ones. */
+ * kinds: the nva variadic arguments that follow ('i', 'd' or 'L'; NULL: all 'i'), each in a word of the arm stack after the
+ * fixed ones. */
 static void call_typed_va(cpu_t *c, u64 target, u64 stret_target, const asig *s, const char *kinds, int nva) {
     u8 arena[4096] __attribute__((aligned(16)));
     u8 *argp[MAXARG];
@@ -505,7 +506,8 @@ static void call_typed_va(cpu_t *c, u64 target, u64 stret_target, const asig *s,
         x86_put(&f, &x, &s->args[i], argp[i]);
     const u64 *va = (const u64 *)((a.nsaa + 7) & ~7ull);
     for (int i = 0; i < nva && x.nstk + 3 <= XSTK; i++) {
-        if (kinds[i] == 'L') {
+        char k = kinds ? kinds[i] : 'i';
+        if (k == 'L') {
             /* x86_64 passes a long double in memory, 16-byte aligned (stk[0] is at the callee's rsp) */
             double d;
             memcpy(&d, &va[i], 8);
@@ -514,8 +516,8 @@ static void call_typed_va(cpu_t *c, u64 target, u64 stret_target, const asig *s,
             memset(&stk[x.nstk], 0, 16);
             memcpy(&stk[x.nstk], &v, 10);
             x.nstk += 2;
-        } else if (kinds[i] == 'd' && x.fp < 8) f.xmm[x.fp++].d[0] = va[i];
-        else if (kinds[i] != 'd' && x.gp < 6) f.gpr[x.gp++] = va[i];
+        } else if (k == 'd' && x.fp < 8) f.xmm[x.fp++].d[0] = va[i];
+        else if (k != 'd' && x.gp < 6) f.gpr[x.gp++] = va[i];
         else stk[x.nstk++] = va[i];
     }
     f.nstack = (u64)x.nstk;
@@ -1303,7 +1305,7 @@ static int maybe_fmt_args(u64 f, int kind, char *kinds) {
  * aot_call_vaint does, that passes a fair number of words (too many do no harm) and goes on to the first zero one. */
 static void call_variadic(cpu_t *c, u64 target, u64 stret_target, const plan *p) {
     const asig *s = &p->sig;
-    char kinds[XSTK];
+    char kinds[64];
     armcur a = {0, 0, c->sp};
     u8 buf[4096] __attribute__((aligned(16))); /* as call_typed_va's arena */
     u64 f = 0;
@@ -1319,7 +1321,8 @@ static void call_variadic(cpu_t *c, u64 target, u64 stret_target, const plan *p)
         n = 0;
         while (n < lim && va[n]) n++;
         n = n < 22 ? 22 : n < lim ? n + 1 : lim;
-        for (int i = 0; i < n; i++) kinds[i] = 'i'; /* memset would make every program import __memset_chk */
+        call_typed_va(c, target, stret_target, s, NULL, n);
+        return;
     }
     call_typed_va(c, target, stret_target, s, kinds, n);
 }
