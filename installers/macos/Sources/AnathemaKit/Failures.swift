@@ -36,8 +36,8 @@ public struct UserFailure: Equatable, Sendable {
 }
 
 public enum FailureMessages {
-    public static let fallback = (message: "Something went wrong.",
-                                  todo: "Try again. If it keeps happening, copy the details below and ask on the Anathema Discord.",
+    public static let fallback = (message: "Anathema stopped before it finished.",
+                                  todo: "Nothing was written to any drive. Try again. If it keeps happening, copy the details and ask in the Anathema Discord.",
                                   action: ErrorAction.tryAgain)
 
     /// Every code `anathema-flash` sends, plus the app's own, in one table. Apostrophes are typographic.
@@ -87,15 +87,17 @@ public enum FailureMessages {
         "missing-helper": ("A part of this app is missing.", "Download the installer again.", .goBack),
     ]
 
-    public static func failure(code: String?, text: String = "", hint: String = "", exitCode: Int32? = nil, stderrTail: String = "") -> UserFailure {
+    public static func failure(code: String?, text: String = "", hint: String = "", details: String = "", exitCode: Int32? = nil, stderrTail: String = "") -> UserFailure {
         let entry = code.flatMap { table[$0] } ?? fallback
         var lines: [String] = []
         if let code, !code.isEmpty { lines.append("Code: \(code)") }
+        if !details.isEmpty { lines.append(details) }
         if !text.isEmpty { lines.append(text) }
         if !hint.isEmpty { lines.append(hint) }
         if let exitCode { lines.append("Exit code: \(exitCode)") }
         let tail = stderrTail.trimmingCharacters(in: .whitespacesAndNewlines)
         if !tail.isEmpty { lines.append(tail) }
-        return UserFailure(message: entry.message, todo: entry.todo, action: entry.action, details: lines.joined(separator: "\n"))
+        // the helper's words are the same in every app; the table's are for what the app says itself
+        return UserFailure(message: text.isEmpty ? entry.message : text, todo: hint.isEmpty ? entry.todo : hint, action: entry.action, details: lines.joined(separator: "\n"))
     }
 }

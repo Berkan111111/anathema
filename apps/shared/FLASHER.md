@@ -44,7 +44,7 @@ home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer th
 | `macos` | `available`, `build`, `download`, `drive` (bytes) | from `macos-info`. `drive` is the smallest drive that will do |
 | `macos-fetched` | `path`, `bytes` | the copy is downloaded; pass `path` to `write --macos` |
 | `next` | `steps` | the plain next steps; show them as a numbered list, unchanged, in order |
-| `error` | `code`, `text`, `hint` | why it stopped; decide by `code`, never by the latest step |
+| `error` | `code`, `text`, `hint`, `wrote`, `details` | why it stopped; decide by `code`, never by the latest step. `text` and `hint` are shown as they are (the same in every app); `details` is the raw error, under Details only; `wrote` says whether anything had been written to the drive |
 | `done` | | finished |
 
 ## The flow

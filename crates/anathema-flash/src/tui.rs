@@ -3,6 +3,7 @@
 //! of macOS too (asked only when that can be done), type its name to agree to the erase, write and check, next steps.
 
 use anathema_flash::elevate::{self, Outcome};
+use anathema_flash::elevate::failed;
 use anathema_flash::event::{Event, Failure, Sink};
 use anathema_flash::flow::{self, Env};
 use anathema_flash::safety::Policy;
@@ -118,7 +119,7 @@ fn autorun(version: Option<String>, base: Option<String>, cache: PathBuf) -> i32
     let mut out = |e: Event| match e {
         Event::Step { title, .. } => println!("{title}"),
         Event::Next(s) => s.iter().enumerate().for_each(|(i, t)| println!("{}. {t}", i + 1)),
-        Event::Error { text, hint, .. } => eprintln!("{text} {hint}"),
+        Event::Error { text, hint, details, .. } => eprintln!("{text} {hint}\n{details}"),
         _ => {}
     };
     let mut run = || -> Result<(), Failure> {
@@ -287,13 +288,13 @@ fn handle(app: &mut App, m: Msg) {
             app.screen = Screen::Pick;
             refresh(app);
         }
-        Msg::Fetched(Err(f)) => app.screen = Screen::Failed(format!("{}\n{}", f.text, f.hint)),
+        Msg::Fetched(Err(f)) => app.screen = Screen::Failed(failed(&f.code, &f.text, &f.hint, &f.details)),
         Msg::MacosFetched(Ok(pack)) => {
             app.pack = Some(pack);
             app.typed.clear();
             app.screen = Screen::Confirm;
         }
-        Msg::MacosFetched(Err(f)) => app.screen = Screen::Failed(format!("{}\n{}", f.text, f.hint)),
+        Msg::MacosFetched(Err(f)) => app.screen = Screen::Failed(failed(&f.code, &f.text, &f.hint, &f.details)),
         Msg::Wrote(Ok(())) => app.screen = Screen::Done,
         Msg::Wrote(Err(e)) => app.screen = Screen::Failed(e),
     }
@@ -335,7 +336,9 @@ fn key(app: &mut App, code: KeyCode) -> Option<i32> {
             });
         }
         (Screen::Welcome, KeyCode::Char('q') | KeyCode::Esc) | (Screen::Pick, KeyCode::Char('q') | KeyCode::Esc) => return Some(0),
-        (Screen::Done | Screen::Failed(_), _) => return Some(if matches!(app.screen, Screen::Done) { 0 } else { 1 }),
+        (Screen::Done, _) => return Some(0),
+        // not any key: what went wrong is read, and copied, first
+        (Screen::Failed(_), KeyCode::Char('q') | KeyCode::Esc) => return Some(1),
         (Screen::Pick, KeyCode::Down | KeyCode::Char('j')) => {
             let n = app.rows.len();
             if n > 0 {
@@ -451,11 +454,13 @@ fn draw(f: &mut Frame, app: &mut App) {
     let body = rows[1];
     let help = match app.screen {
         Screen::Welcome => "Enter start   q quit",
-        Screen::Fetch | Screen::FetchMacos | Screen::Write => "please wait   Ctrl-C quits (nothing is erased until the writing step)",
+        Screen::Write => "Writing. Don't quit or unplug the drive: it would be left incomplete.",
+        Screen::Fetch | Screen::FetchMacos => "please wait   Ctrl-C quits (nothing is erased until the writing step)",
         Screen::Macos => "y add macOS   Enter or n no   Esc back",
         Screen::Pick => "Up/Down choose   Enter use this drive   r look again   q quit",
         Screen::Confirm => "type what is asked for, then Enter   Esc back",
-        Screen::Done | Screen::Failed(_) => "press any key",
+        Screen::Done => "press any key",
+        Screen::Failed(_) => "Press q to quit. Copy the text above first if you want to report it.",
     };
     f.render_widget(Paragraph::new(help).style(Style::new().add_modifier(Modifier::DIM)), rows[2]);
     match &app.screen {
@@ -518,7 +523,11 @@ fn draw(f: &mut Frame, app: &mut App) {
             }
             para(f, body, v);
         }
-        Screen::Failed(t) => para(f, body, vec![Line::styled("That did not work.", Style::new().fg(EMBER).add_modifier(Modifier::BOLD)), "".into(), t.clone().into()]),
+        Screen::Failed(t) => {
+            let mut lines = vec![Line::styled("That did not work.", Style::new().fg(EMBER).add_modifier(Modifier::BOLD)), "".into()];
+            lines.extend(t.lines().map(|l| Line::from(l.to_string())));
+            para(f, body, lines)
+        }
     }
 }
 
