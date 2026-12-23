@@ -364,7 +364,14 @@ fn same_registers(enc: &str) -> Option<bool> {
         if t.peek() == b'D' {
             return Some(false); // 80 bits on x86_64, a double on arm64
         }
-        let p = pass(&t.layout()?);
+        t.quals();
+        // an array as an argument is its address (`float m[4]` is written `[4f]`), only inside a struct is it a value
+        let p = if t.peek() == b'[' {
+            t.brackets()?;
+            Pass::Int(1)
+        } else {
+            pass(&t.layout()?)
+        };
         if matches!(t.peek(), b'+' | b'-') {
             t.i += 1;
         }
@@ -582,6 +589,7 @@ mod registers {
             "v32@0:8{?=[4i]}16",
             "v32@0:8{?=c*}16",
             "v24@0:8^{CGContext=}16",
+            "v40@0:8[4f]16[16d]24q32",                        // arrays: addresses
             "v24@0:8^{?=(?=dD)}16",
             "v24@0:8@\"NSDictionary\"16",
             "v24@0:8@?<v@?{CGRect={CGPoint=dd}{CGSize=dd}}>16",
