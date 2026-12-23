@@ -365,6 +365,8 @@ pub struct Outcome {
     pub asked: Start,
     /// read back from the firmware
     pub kept: bool,
+    /// `other` is a drive that could not be read, not a system
+    pub unread: bool,
 }
 
 /// The key that opens the boot menu, by the maker the PC names itself.
@@ -391,9 +393,17 @@ pub fn anyway_line(other: &str) -> String {
     format!("If your PC starts {other} anyway, put the drive with macOS first in the BIOS, or choose it in the boot menu (F12 on most PCs).")
 }
 
+/// Said where a drive could not be read: nothing on it is taken to be nothing.
+pub fn unread_line(on: &str) -> String {
+    format!("{on} couldn’t be read. A system on it can still be chosen in the boot menu.")
+}
+
 /// What the Done screen says about starting the two systems: only what the PC kept.
 pub fn start_text(o: &Outcome, vendor: &str) -> String {
     let key = press_key(vendor);
+    if o.unread {
+        return format!("{} To open the boot menu, {key}. For macOS choose “Anathema” there; its own menu then waits for you. {FROM_FILE}", unread_line(&o.other));
+    }
     let other = &o.other;
     match (o.kept, o.asked) {
         (true, Start::Other) => format!("The boot order is set so that {other} starts when you turn on this PC. For macOS, {key} and choose “Anathema”. {FROM_FILE} If macOS starts by itself all the same, start this installer again and choose “Change which system starts first”."),

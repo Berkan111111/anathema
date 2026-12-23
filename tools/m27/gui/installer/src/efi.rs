@@ -450,6 +450,33 @@ pub fn remove_firmware_fallback(vars: &Path, partition: [u8; 16]) -> Vec<String>
     said
 }
 
+/// Our entry at the END of the boot order and nothing else: beside a drive that could not be read, where nothing is
+/// known to move. No BootNext. Read back; if anything else changed, the old order is written back.
+pub fn add_listed(vars: &Path, option: &[u8], partition: [u8; 16]) -> BootEntry {
+    let names: Vec<String> = fs::read_dir(vars).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    let Some(number) = ours_numbers(vars, partition).first().copied().or_else(|| new_number(vars, &names)) else { return BootEntry::None { why: "no free entry number".into() } };
+    let before = others(vars, number);
+    if write_var(vars, &entry_file(number), &variable(option)).is_err() || read_value(vars, &entry_file(number)).as_deref() != Some(option) {
+        return BootEntry::None { why: "the firmware did not keep the boot entry".into() };
+    }
+    let _ = clear_next(vars, partition);
+    let once = |why: &str| BootEntry::OnceOnly { number, why: why.into() };
+    let Ok(file) = fs::read(vars.join(order_file())) else { return once("this PC keeps no boot order") };
+    let order = parse_order(&file);
+    if order.is_empty() {
+        return once("this PC's boot order is empty");
+    }
+    let mut wanted: Vec<u16> = order.iter().copied().filter(|n| *n != number).collect();
+    wanted.push(number);
+    let written = write_var(vars, &order_file(), &order_bytes(&file[..4], &wanted)).is_ok();
+    let now = fs::read(vars.join(order_file())).map(|f| parse_order(&f)).unwrap_or_default();
+    if !written || now != wanted || others(vars, number) != before {
+        let _ = write_var(vars, &order_file(), &file);
+        return once("the firmware did not keep the new boot order");
+    }
+    BootEntry::Listed { number }
+}
+
 /// The numbers of our entries for this partition.
 pub fn ours_numbers(vars: &Path, partition: [u8; 16]) -> Vec<u16> {
     entry_numbers(vars).into_iter().filter(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| is_ours(&v, &[partition]))).collect()

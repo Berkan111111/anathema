@@ -50,6 +50,12 @@ pub fn is_menu(bytes: &[u8]) -> bool {
     bytes.windows(19).any(|w| w == b"anathema-start-menu")
 }
 
+/// `start.cfg` where a drive could not be read: there is nothing to start by itself, the menu waits and says so.
+pub fn unread_settings(on: &str) -> String {
+    let on: String = on.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect();
+    format!("unread={}\n", if on.trim().is_empty() { "A drive" } else { &on })
+}
+
 /// A file that is whole or not there: written beside, flushed, read back, then given its name.
 fn put(root: &Path, to: &str, bytes: &[u8]) -> Result<(), String> {
     let to = root.join(to);

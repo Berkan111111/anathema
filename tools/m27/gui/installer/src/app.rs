@@ -1349,7 +1349,7 @@ fn after_line(other: &OtherSystem, start: Start) -> String {
     match (other, start) {
         (OtherSystem::Named { name, .. }, Start::Other) => format!("Afterwards this PC starts {name}. macOS is in the boot menu."),
         (OtherSystem::Named { name, .. }, Start::MacOs) => format!("Afterwards this PC starts macOS. {name} is in the boot menu. {}", anyway_line(name)),
-        (OtherSystem::Unclear { on }, _) => format!("Something on {on} may be a system, but the installer can’t tell which, so it doesn’t guess: set which one starts in the BIOS boot order afterwards."),
+        (OtherSystem::Unclear { on }, _) => unread_line(on),
         _ => "No other system was found on this PC.".to_string(),
     }
 }

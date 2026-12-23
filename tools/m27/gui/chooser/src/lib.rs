@@ -91,6 +91,11 @@ pub fn parse(text: &str) -> Option<Settings> {
     (default && part && !s.name.is_empty() && s.path.starts_with('\\')).then_some(s)
 }
 
+/// The settings of a PC where a drive could not be read: that drive's name.
+pub fn parse_unread(text: &str) -> Option<String> {
+    text.lines().find_map(|l| l.trim().strip_prefix("unread=")).map(|v| v.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect()).filter(|v: &String| !v.is_empty())
+}
+
 /// What the installer writes.
 pub fn write(s: &Settings) -> String {
     let part: String = s.partition.iter().map(|b| alloc::format!("{b:02x}")).collect();
@@ -258,6 +263,13 @@ mod tests {
         for bad in ["", "default=other", "default=both\nname=a\npart=00000000000000000000000000000000\npath=\\a", "default=other\nname=a\npart=zz\npath=\\a"] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_drive_that_could_not_be_read_is_said_and_nothing_starts_by_itself() {
+        assert_eq!(parse_unread("unread=500 GB drive\n"), Some("500 GB drive".into()));
+        assert_eq!(parse("unread=500 GB drive\n"), None, "no other system to count down to");
+        assert_eq!(parse_unread("default=other\n"), None);
     }
 
     #[test]

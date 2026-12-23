@@ -262,7 +262,9 @@ pub fn run() -> Status {
     // the input is not reset: a key pressed while the firmware was starting counts
     let _ = boot::set_watchdog_timer(0, 0x10000, None);
     let own = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).ok().and_then(|l| l.device());
-    let settings = own.and_then(|d| read(d, SETTINGS, 2048)).and_then(|b| parse(core::str::from_utf8(&b).ok()?));
+    let text = own.and_then(|d| read(d, SETTINGS, 2048)).and_then(|b| String::from_utf8(b).ok());
+    let settings = text.as_deref().and_then(parse);
+    let unread = text.as_deref().and_then(parse_unread);
     let macos = |screen: &mut Screen| {
         screen.show(&[("Starting macOS".into(), false)]);
         match own {
@@ -279,6 +281,8 @@ pub fn run() -> Status {
     let mut note = String::new();
     if let (None, Some(s)) = (other, settings.as_ref()) {
         note = format!("{} was not found.", s.name);
+    } else if let Some(on) = &unread {
+        note = format!("{on} could not be read. Its system is in the boot menu.");
     } else if settings.is_none() && own.is_some_and(|d| read(d, SETTINGS, 1).is_some()) {
         note = "The start-up settings could not be read.".into();
     }

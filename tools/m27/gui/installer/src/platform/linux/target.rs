@@ -797,7 +797,7 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
     // with another system in this PC the loader goes to its own path: a firmware makes an entry of its own for a drive
     // that has a file at the removable path, and many put that entry first
     let other = scan(&target.disk, &target.place);
-    if let Scan::Named(o) = &other {
+    if !matches!(other, Scan::None) {
         // the loader moves beside the menu; the menu takes the removable path and has the person's choice
         let pending = Path::new(mnt).join("anathema").join(LOADER_PENDING);
         let menu = menu_program()?;
@@ -808,7 +808,11 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
         for folder in ["BOOT", "Anathema"] {
             fs::write(pending.join(folder).join(crate::bootmove::HIDE_FROM_OPENCORE), "Disabled").map_err(err("placing the start menu"))?;
         }
-        let settings = crate::bootmove::settings(&o.loader, &o.name, *CHOSEN.lock().unwrap() == Start::MacOs);
+        let settings = match &other {
+            Scan::Named(o) => crate::bootmove::settings(&o.loader, &o.name, *CHOSEN.lock().unwrap() == Start::MacOs),
+            Scan::Unclear(on) => crate::bootmove::unread_settings(on),
+            Scan::None => unreachable!(),
+        };
         fs::write(Path::new(mnt).join("anathema/start.cfg"), settings).map_err(err("the start menu's settings"))?;
         unsafe { libc::sync() };
         note("another system is in this PC: the start menu is in place of the loader, and starts what was chosen");
@@ -999,19 +1003,22 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
                 match efi::arrange(vars, &ours.option(efi::OWN_PATH), target.unique[0], &o.loader, asked == Start::MacOs) {
                     Ok(done) => {
                         note(&format!("boot entries: macOS Boot{:04X}, {} Boot{:04X}; {}", done.ours, o.loader.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
-                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: done.kept });
+                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: done.kept, unread: false });
                         Some(BootEntry::Listed { number: done.ours })
                     }
                     Err(why) => {
                         note(&format!("the boot order could not be set: {why}"));
-                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: false });
+                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: false, unread: false });
                         Some(BootEntry::None { why })
                     }
                 }
             }
-            // something that cannot be named gets no menu and nothing of it is moved: the drive stays as one that is
-            // alone, and the screens say that the BIOS decides
-            Scan::Unclear(_) => Some(efi::add_entry_among(vars, &ours.option(efi::LOADER_PATH), target.unique[0], Some(&present_partitions()))),
+            // a drive that could not be read may hold a system: ours is listed last, its start menu waits, and nothing of
+            // theirs is moved
+            Scan::Unclear(on) => {
+                *OUTCOME.lock().unwrap() = Some(Outcome { other: on.clone(), asked: Start::Other, kept: false, unread: true });
+                Some(efi::add_listed(vars, &ours.option(efi::OWN_PATH), target.unique[0]))
+            }
         }
     })
     .flatten()
@@ -1075,7 +1082,7 @@ fn scan(target: &Disk, place: &Place) -> Scan {
         let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
         let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
         // partitions the system sees and we cannot: that is not "no other system"
-        if entries.is_empty() && !d.parts.is_empty() {
+        if cannot_tell(entries.is_empty(), !d.parts.is_empty(), d.unrecognised) {
             unclear.get_or_insert_with(|| d.friendly());
         }
         for e in entries.into_iter().filter(|e| e.kind == ESP_GUID && e.name != NAME_ESP) {
@@ -1130,6 +1137,12 @@ fn menu_program() -> Result<Vec<u8>, String> {
     fs::read(at).map_err(err(at)).and_then(|b| if b.is_empty() { Err(format!("{at} is empty")) } else { Ok(b) })
 }
 
+/// A drive whose entries we could not read, though the system sees partitions on it or something that is not zeros (a
+/// drive that gives read errors counts as that): it may hold a system.
+fn cannot_tell(no_entries: bool, has_partitions: bool, something_there: bool) -> bool {
+    no_entries && (has_partitions || something_there)
+}
+
 fn dev_of_disk(id: &str) -> PathBuf {
     Path::new("/dev").join(id)
 }
@@ -1144,8 +1157,7 @@ const BY_HAND: &str = "Nothing was changed. By hand: open the BIOS boot settings
 /// Our boot partition on this drive: its place, as a load option names it, and its node.
 fn our_esp(drives: &dyn Drives, disk: &Disk) -> Result<(crate::bootmove::Esp, PathBuf), String> {
     let dev = open_drive(drives, disk, OpenOptions::new().read(true))?;
-    let table = read_table(&dev, disk.size / SECTOR).map_err(|_| "the drive’s partition table can’t be read")?;
-    let used = table.used();
+    let used = gpt::entries_to_look_at(&dev, disk.size / SECTOR);
     let esp = used.iter().find(|e| e.name == NAME_ESP).filter(|_| used.iter().any(|e| e.name == NAME_MACOS)).ok_or("this drive has no Anathema boot partition")?;
     Ok((crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: esp.unique }, dev_of(&disk.id, esp.number)))
 }
@@ -1231,7 +1243,7 @@ pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String
     })?;
     said.iter().for_each(|l| note(l));
     Ok(match (other, start) {
-        (Some(o), Some(asked)) => crate::model::start_text(&Outcome { other: o.name, asked, kept }, &vendor_name()),
+        (Some(o), Some(asked)) => crate::model::start_text(&Outcome { other: o.name, asked, kept, unread: false }, &vendor_name()),
         _ => "Done. This drive can start macOS by itself again, and your PC may start macOS first.".into(),
     })
 }
@@ -1243,6 +1255,14 @@ fn vendor_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drive_we_cannot_read_is_never_taken_for_empty() {
+        assert!(cannot_tell(true, true, false), "an MBR drive with Windows");
+        assert!(cannot_tell(true, false, true), "read errors, or something that is not zeros");
+        assert!(!cannot_tell(true, false, false), "a blank drive");
+        assert!(!cannot_tell(false, true, false), "read fine");
+    }
 
     #[test]
     fn a_partition_belongs_to_exactly_one_drive() {
