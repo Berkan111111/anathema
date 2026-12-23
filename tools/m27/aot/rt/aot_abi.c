@@ -481,9 +481,14 @@ static int ret_in_memory(const aty *t) {
     return t->kind == K_STRUCT && x86_classes(t, cls) == 0;
 }
 
+/* The x86 stack words a call may have. SIUserCtxCreate passes a 1104-byte struct by value: 147 with its other arguments. */
+#define XSTK 512
+
 /* Call x86 `target` with signature s, taking arguments from the arm state.
- * stret_target: used instead when the return is in memory (objc_msgSend_stret), or 0. */
-static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
+ * stret_target: used instead when the return is in memory (objc_msgSend_stret), or 0.
+ * kinds: the nva variadic arguments that follow ('i', 'd' or 'L'; NULL: all 'i'), each in a word of the arm stack after the
+ * fixed ones. */
+static void call_typed_va(cpu_t *c, u64 target, u64 stret_target, const asig *s, const char *kinds, int nva) {
     u8 arena[4096] __attribute__((aligned(16)));
     u8 *argp[MAXARG];
     size_t used = 0;
@@ -498,9 +503,8 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
     }
     xframe f;
     memset(&f, 0, sizeof f);
-    /* SIUserCtxCreate passes a 1104-byte struct by value: 147 stack words with its other arguments */
-    u64 stk[512];
-    xcur x = {0, 0, stk, 0, 512};
+    u64 stk[XSTK];
+    xcur x = {0, 0, stk, 0, XSTK};
     u8 retbuf[512] __attribute__((aligned(16)));
     int mem = ret_in_memory(&s->ret);
     if (mem) {
@@ -510,6 +514,22 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
     }
     for (int i = 0; i < s->nargs; i++)
         x86_put(&f, &x, &s->args[i], argp[i]);
+    const u64 *va = (const u64 *)((a.nsaa + 7) & ~7ull);
+    for (int i = 0; i < nva && x.nstk + 3 <= XSTK; i++) {
+        char k = kinds ? kinds[i] : 'i';
+        if (k == 'L') {
+            /* x86_64 passes a long double in memory, 16-byte aligned (stk[0] is at the callee's rsp) */
+            double d;
+            memcpy(&d, &va[i], 8);
+            long double v = d;
+            if (x.nstk & 1) stk[x.nstk++] = 0;
+            memset(&stk[x.nstk], 0, 16);
+            memcpy(&stk[x.nstk], &v, 10);
+            x.nstk += 2;
+        } else if (k == 'd' && x.fp < 8) f.xmm[x.fp++].d[0] = va[i];
+        else if (k != 'd' && x.gp < 6) f.gpr[x.gp++] = va[i];
+        else stk[x.nstk++] = va[i];
+    }
     f.nstack = (u64)x.nstk;
     f.stack = stk;
     f.target = target;
@@ -537,6 +557,10 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
         }
     }
     arm_set_ret(c, &s->ret, retbuf, x8);
+}
+
+static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
+    call_typed_va(c, target, stret_target, s, NULL, 0);
 }
 
 /* ---------- format strings ---------- */
@@ -912,7 +936,7 @@ typedef struct tentry {
     asig *sig;
 } tentry;
 
-enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT, P_GETIMP };
+enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT, P_GETIMP, P_VARIADIC };
 typedef struct plan {
     u64 cls, sel;
     int kind;
@@ -943,27 +967,62 @@ static const varsel *find_varsel(const char *name) {
     return NULL;
 }
 
-/* Private variadic methods whose selector other classes use for plain ones, so they go by class as well (subclasses
- * included). prequelite's queries (revisiond died in them): an NSString format, then its arguments. */
-static const struct { const char *cls; varsel v; } class_varsel[] = {
-    { "PQLConnection", { "execute:", 1, 1, 2 } },
-    { "PQLConnection", { "fetch:", 1, 1, 2 } },
-    { "PQLConnection", { "fetchObjectOfClass:sql:", 2, 2, 2 } },
-};
-
-static const varsel *find_class_varsel(u64 cls, const char *name) {
-    static const char *(*clsname)(u64);
-    static u64 (*superclass)(u64);
-    for (u64 i = 0; i < sizeof class_varsel / sizeof *class_varsel; i++) {
-        if (strcmp(class_varsel[i].v.sel, name)) continue;
-        if (!clsname) {
-            superclass = rt_sym("class_getSuperclass");
-            clsname = rt_sym("class_getName");
+/* Does the x86_64 function at p take a variadic part? @encode does not say so for a method, but the code does: a function
+ * that reads its variadic arguments starts by saving xmm0-xmm7 for the va_list, behind `test al, al; je`. This walks the
+ * pushes, moves and stack adjustments of a prologue; any other instruction (a call, a jump, a return) ends it with no. So
+ * it only reads what a call would run. find_objc_variadics.py has the same walk and lists such methods. */
+static int variadic_code(const u8 *p) {
+    const u8 *end = p + 256;
+    int tested = 0;
+    while (p < end) {
+        if (p[0] == 0x84 && p[1] == 0xc0 && (p[2] == 0x74 || (p[2] == 0x0f && p[3] == 0x84))) {
+            p += p[2] == 0x74 ? 4 : 8;
+            tested = 1;
+            continue;
         }
-        for (u64 c = cls; c; c = superclass(c))
-            if (!strcmp(clsname(c), class_varsel[i].cls)) return &class_varsel[i].v;
+        if (tested && p[0] == 0x0f && p[1] == 0x29) return 1;
+        if (p[0] == 0xf3 && p[1] == 0x0f && p[2] == 0x1e && p[3] == 0xfa) { /* endbr64 */
+            p += 4;
+            continue;
+        }
+        int wide = 0, imm = 0;
+        if (*p == 0x66 || *p == 0xf2 || *p == 0xf3) p++; /* movsd and movss keep a fixed argument */
+        if ((*p & 0xf0) == 0x40) wide = *p++ & 8;
+        u8 op = *p++;
+        if ((op & 0xf8) == 0x50) continue; /* push */
+        if ((op & 0xf8) == 0xb8 && !wide) { /* mov r32, imm32 */
+            p += 4;
+            continue;
+        }
+        if (op == 0x0f && strchr("\x10\x11\x1f\x28\x29\x57\x6f\x7e\x7f\xd6", (char)*p) && *p) { /* moves, xorps, nop */
+            p++;
+            op = 0x89;
+        }
+        switch (op) {
+        case 0x89: case 0x8b: case 0x8d: case 0x88: case 0x8a: case 0x31: case 0x63: case 0x85: break;
+        case 0x83: imm = 1; break;
+        case 0x81: case 0xc7: imm = 4; break;
+        default: return 0;
+        }
+        int mod = *p >> 6, rm = *p & 7;
+        p++;
+        if (mod != 3) {
+            if (rm == 4 && (*p++ & 7) == 5 && !mod) mod = 2;
+            p += mod == 2 || (!mod && rm == 5) ? 4 : mod;
+        }
+        p += imm;
     }
-    return NULL;
+    return 0;
+}
+
+/* The last argument of a method: 1 an object, 0 a C string, -1 neither. */
+static int last_arg(const char *enc, int nargs) {
+    const char *q = skip_digits(parse_type(enc, &(aty){0})), *last = q;
+    for (int i = 0; i < nargs; i++) {
+        last = skip_quals(q);
+        q = parse_arg(q, &(aty){0});
+    }
+    return nargs < 3 ? -1 : *last == '*' ? 0 : *last == '@' && last[1] != '?' ? 1 : -1;
 }
 
 /* A method no table knows whose selector ends in "format:" and whose last argument is an object or a C string may take
@@ -975,24 +1034,24 @@ static void maybe_fmt(plan *p, const char *sel, const char *enc) {
     if (n < 7 || strcmp(sel + n - 6, "ormat:") || (sel[n - 7] != 'f' && sel[n - 7] != 'F')) return;
     const asig *s = &p->sig;
     if (s->nargs < 3 || s->nargs > 8) return;
-    const char *q = skip_digits(parse_type(enc, &(aty){0})), *last = q;
-    for (int i = 0; i < s->nargs; i++) {
+    for (int i = 0; i < s->nargs; i++)
         if (s->args[i].kind != K_INT) return;
-        last = skip_quals(q);
-        q = parse_arg(q, &(aty){0});
-    }
-    if (*last != '*' && (*last != '@' || last[1] == '?')) return;
+    int last = last_arg(enc, s->nargs);
+    if (last < 0) return;
     p->kind = P_MAYFMT;
     p->a = s->nargs;
-    p->b = *last == '@';
+    p->b = last;
 }
 
-/* The plan of a method: of class cls and selector sel, or m itself when the caller has that (cls may then be 0). */
-static plan *make_plan(u64 cls, u64 sel, void *m) {
+/* The plan of a method: of class cls and selector sel, or m itself when the caller has that (cls may then be 0). imp: its
+ * code, 0 for the one it has now. */
+static plan *make_plan(u64 cls, u64 sel, void *m, u64 imp) {
     static void *(*getClassMethodish)(u64, u64);
     static const char *(*typeenc)(void *);
     static const char *(*selname)(u64);
+    static u64 (*impof)(void *);
     if (!getClassMethodish) {
+        impof = rt_sym("method_getImplementation");
         getClassMethodish = rt_sym("class_getInstanceMethod");
         typeenc = rt_sym("method_getTypeEncoding");
         selname = rt_sym("sel_getName");
@@ -1007,8 +1066,7 @@ static plan *make_plan(u64 cls, u64 sel, void *m) {
         p->a = sn[0] == 'i';
         return p;
     }
-    const varsel *vs = sn ? find_class_varsel(cls, sn) : NULL;
-    if (!vs && sn) vs = find_varsel(sn);
+    const varsel *vs = sn ? find_varsel(sn) : NULL;
     if (vs) {
         p->kind = !vs->fmt ? P_VAINT : vs->kind == 1 ? P_VACFMT : P_VAFMT;
         p->a = 2 + vs->fixed;
@@ -1031,6 +1089,15 @@ static plan *make_plan(u64 cls, u64 sel, void *m) {
         if (p->kind == P_TAKESVA) return p;
     }
     if (enc && parse_sig(enc, &p->sig) == 0) {
+        /* Variadic, and no table names it: revisiond died in +[PQLFormatInjection formatInjection:], whose arguments stayed
+         * on the arm stack. The selector alone would not do: `execute:` and `log:` are plain methods elsewhere. */
+        if (!imp && impof) imp = impof(m);
+        if (imp && !aot_is_entry(imp) && variadic_code((const u8 *)imp)) {
+            p->kind = P_VARIADIC;
+            p->a = p->sig.nargs;
+            p->b = last_arg(enc, p->sig.nargs);
+            return p;
+        }
         int simple = is_simple(&p->sig.ret);
         for (int i = 0; i < p->sig.nargs; i++) simple &= is_simple(&p->sig.args[i]);
         if (!simple) p->kind = P_TYPED;
@@ -1052,7 +1119,7 @@ static plan *get_plan(u64 cls, u64 sel) {
     pthread_mutex_lock(&plan_lock);
     for (plan *p = buckets[h]; p; p = p->next)
         if (p->cls == cls && p->sel == sel) { pthread_mutex_unlock(&plan_lock); return p; }
-    plan *p = make_plan(cls, sel, NULL);
+    plan *p = make_plan(cls, sel, NULL, 0);
     p->next = buckets[h];
     __atomic_store_n(&buckets[h], p, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&plan_lock);
@@ -1090,7 +1157,7 @@ static void imp_note(cpu_t *c, u64 cls, u64 sel, void *m) {
         __atomic_store_n(&fwd, f ? f : 1, __ATOMIC_RELAXED);
     }
     if (!imp || !sel || imp == __atomic_load_n(&fwd, __ATOMIC_RELAXED) || aot_is_entry(imp)) return;
-    plan *p = make_plan(cls, sel, m);
+    plan *p = make_plan(cls, sel, m, imp); /* m may have new code by now */
     c->x[0] = imp;
     pthread_mutex_lock(&plan_lock);
     impent *e = imp_find(imp);
@@ -1229,6 +1296,49 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup) {
     run_plan(c, target, stret_target, p);
 }
 
+/* The kinds of the variadic arguments that the last fixed one, f, asks for as a format (kind: see last_arg), 0 without one.
+ * It need not be a format: "...format:" may take an NSNumberFormatter's or an AVAudioFormat, and a list of objects may
+ * begin with a string. kinds holds 64. */
+static int maybe_fmt_args(u64 f, int kind, char *kinds) {
+    static u64 (*iskind)(u64, u64);
+    static u64 nsstring;
+    if (!f || kind < 0) return 0;
+    if (!__atomic_load_n(&nsstring, __ATOMIC_ACQUIRE)) {
+        u64 (*getcls)(const char *) = rt_sym("objc_getClass");
+        __atomic_store_n(&iskind, rt_sym("objc_opt_isKindOfClass"), __ATOMIC_RELAXED);
+        __atomic_store_n(&nsstring, getcls ? getcls("NSString") : 0, __ATOMIC_RELEASE);
+    }
+    if (kind && !(nsstring && (u8)iskind(f, nsstring))) return 0;
+    return fmt_args((const char *)f, (u32)kind, kinds);
+}
+
+/* A variadic method without a table entry (variadic_code): the last fixed argument may be the format of the others. If it
+ * asks for no double, they are taken as integers and pointers whatever it says: a list that ends with nil, say. As
+ * aot_call_vaint does, that passes a fair number of words (too many do no harm) and goes on to the first zero one. */
+static void call_variadic(cpu_t *c, u64 target, u64 stret_target, const plan *p) {
+    const asig *s = &p->sig;
+    char kinds[64];
+    armcur a = {0, 0, c->sp};
+    u8 buf[4096] __attribute__((aligned(16))); /* as call_typed_va's arena */
+    u64 f = 0;
+    for (int i = 0; i < s->nargs; i++) {
+        if (s->args[i].size > sizeof buf) { aot_err("m27aot: variadic method argument too big\n"); abort(); }
+        arm_read(c, &a, &s->args[i], buf);
+        if (i == s->nargs - 1 && p->b >= 0) memcpy(&f, buf, 8);
+    }
+    int n = maybe_fmt_args(f, p->b, kinds);
+    if (n <= 0 || (!memchr(kinds, 'd', (size_t)n) && !memchr(kinds, 'L', (size_t)n))) {
+        const u64 *va = (const u64 *)((a.nsaa + 7) & ~7ull);
+        int lim = c->stack_hi > (u64)va ? (int)((c->stack_hi - (u64)va) / 8 < XSTK - 64 ? (c->stack_hi - (u64)va) / 8 : XSTK - 64) : 0;
+        n = 0;
+        while (n < lim && va[n]) n++;
+        n = n < 22 ? 22 : n < lim ? n + 1 : lim;
+        call_typed_va(c, target, stret_target, s, NULL, n);
+        return;
+    }
+    call_typed_va(c, target, stret_target, s, kinds, n);
+}
+
 /* Call an x86 method (through objc_msgSend, or its IMP itself) the way its plan says. */
 static void run_plan(cpu_t *c, u64 target, u64 stret_target, plan *p) {
     switch (p->kind) {
@@ -1256,23 +1366,18 @@ static void run_plan(cpu_t *c, u64 target, u64 stret_target, plan *p) {
         return;
     }
     case P_MAYFMT: {
-        /* the format may also be an NSNumberFormatter's, an AVAudioFormat or the like: only a string with conversions
-         * in it makes this a variadic call, and then the extra arguments do no harm to a method that ignores them */
-        static u64 (*iskind)(u64, u64);
-        static u64 nsstring;
-        if (!__atomic_load_n(&nsstring, __ATOMIC_ACQUIRE)) {
-            u64 (*getcls)(const char *) = rt_sym("objc_getClass");
-            __atomic_store_n(&iskind, rt_sym("objc_opt_isKindOfClass"), __ATOMIC_RELAXED);
-            __atomic_store_n(&nsstring, getcls ? getcls("NSString") : 0, __ATOMIC_RELEASE);
-        }
-        u64 f = c->x[p->a - 1];
+        /* only a string with conversions in it makes this a variadic call, and then the extra arguments do no harm to a
+         * method that ignores them */
         char kinds[64];
-        int n = f && (!p->b || (nsstring && (u8)iskind(f, nsstring))) ? fmt_args((const char *)f, (u32)p->b, kinds) : 0;
+        int n = maybe_fmt_args(c->x[p->a - 1], p->b, kinds);
         if (n) call_va(c, target, (u32)p->a, kinds, n);
         else aot_call_generic(c, target);
         ret_ext(c, &p->sig.ret);
         return;
     }
+    case P_VARIADIC:
+        call_variadic(c, target, stret_target, p);
+        return;
     case P_VAFMT:
         aot_call_fmt(c, target, (u32)p->a, (u32)p->b, 1);
         return;
