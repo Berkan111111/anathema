@@ -56,12 +56,6 @@ PATCHES = [
     (SL, DISPLAY_STATE, 0xd1b, '83bdf0fcffff05', '83bdf0fcffff7f', 'fix45 mode gate'),
     (SL, DISPLAY_STATE, 0x1293, '83bdd0fdffff04', '83bdd0fdffff7f', 'fix45 record gate'),
     (QC, ROI, 0x103, '0f847b0f0000', '660f1f440000', 'fix63 ogl prepare_layers_roi assert'),
-    # opacity groups drawn in one batch share one offscreen surface, each at an offset. Only the Metal renderer moves its
-    # drawing there; the software renderer inherits an empty set_surface_offset, so without Metal two or more groups in a
-    # batch come out empty (text with CSS opacity in Safari). Apple's fault: 27.3 on a Mac does it too when Metal is
-    # refused. The branch for "at most one group", a surface of its own for each, is right for any number: always taken.
-    (QC, '__ZN2CA2CG5Queue21batch_render_callbackEPv', 0xca8, '4883f8014c8bbda8feffff0f8614010000', '4883f8014c8bbda8feffffe91501000090',
-     'fix273qg QuartzCore batched groups never share a surface'),
     (SECINIT, '__libsecinit_initializer', 0x87, '84c0741c', '84c0eb1c', 'fix273m libsecinit skip AppSandbox'),
     (SANDBOX, '_sandbox_init_with_parameters', 0x0, '554889e5', '31c0c390', 'fix273m sandbox_init_with_parameters -> 0'),
     (SANDBOX, '_sandbox_apply_bytecode', 0x0, '554889e5', '31c0c390', 'fix273m sandbox_apply_bytecode -> 0'),
