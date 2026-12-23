@@ -1125,6 +1125,9 @@ impl App {
                                 return;
                             };
                             start_choice(ui, name, &mut self.start_choice);
+                            if self.start_choice == Start::MacOs {
+                                w::para(ui, Type::Small, INK2, anyway_line(name));
+                            }
                             if name.starts_with("OpenCore") {
                                 w::para(ui, Type::Small, INK2, "OpenCore decides on this PC which system starts. Anathema does not appear in its menu: start macOS from the PC’s boot menu.");
                             }
@@ -1195,6 +1198,9 @@ impl App {
                             if let Some(name) = &plan.other {
                                 w::para(ui, Type::Body, INK, "Which system should start when you turn on this PC?");
                                 start_choice(ui, name, &mut self.start_choice);
+                                if self.start_choice == Start::MacOs {
+                                    w::para(ui, Type::Small, INK2, anyway_line(name));
+                                }
                                 w::para(ui, Type::Small, INK2, "Only Anathema’s own start-up file and the boot settings are changed. Nothing of any other system is written or renamed.");
                             }
                             if w::link(ui, "Start macOS once, now").clicked() {
@@ -1342,7 +1348,7 @@ fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
 fn after_line(other: &OtherSystem, start: Start) -> String {
     match (other, start) {
         (OtherSystem::Named { name, .. }, Start::Other) => format!("Afterwards this PC starts {name}. macOS is in the boot menu."),
-        (OtherSystem::Named { name, .. }, Start::MacOs) => format!("Afterwards this PC starts macOS. {name} is in the boot menu."),
+        (OtherSystem::Named { name, .. }, Start::MacOs) => format!("Afterwards this PC starts macOS. {name} is in the boot menu. {}", anyway_line(name)),
         (OtherSystem::Unclear { on }, _) => format!("Something on {on} may be a system, but the installer can’t tell which, so it doesn’t guess: set which one starts in the BIOS boot order afterwards."),
         _ => "No other system was found on this PC.".to_string(),
     }

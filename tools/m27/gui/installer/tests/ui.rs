@@ -1092,5 +1092,6 @@ fn another_system_is_named_and_the_person_chooses_which_one_starts() {
         assert_eq!(o.asked == anathema_installer::model::Start::MacOs, pick_mac);
         let said = anathema_installer::model::start_text(&o, "HP");
         assert!(said.contains("press Esc, then F9 as the PC starts") && !said.contains(never), "{said}");
+        assert_eq!(said.contains("If your PC starts Windows on Samsung SSD 870 anyway"), pick_mac, "only with macOS first: {said}");
     }
 }

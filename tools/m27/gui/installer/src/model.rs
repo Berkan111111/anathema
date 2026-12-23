@@ -386,13 +386,18 @@ pub fn press_key(vendor: &str) -> String {
 
 const FROM_FILE: &str = "Not listed there? Use “boot from file” in the BIOS and pick \\EFI\\Anathema\\BOOTX64.EFI on the “Anathema EFI” partition.";
 
+/// Said only when macOS is chosen to start: some boards go by their drive list, whatever the boot order says.
+pub fn anyway_line(other: &str) -> String {
+    format!("If your PC starts {other} anyway, put the drive with macOS first in the BIOS, or choose it in the boot menu (F12 on most PCs).")
+}
+
 /// What the Done screen says about starting the two systems: only what the PC kept.
 pub fn start_text(o: &Outcome, vendor: &str) -> String {
     let key = press_key(vendor);
     let other = &o.other;
     match (o.kept, o.asked) {
         (true, Start::Other) => format!("The boot order is set so that {other} starts when you turn on this PC. For macOS, {key} and choose “Anathema”. {FROM_FILE} If macOS starts by itself all the same, start this installer again and choose “Change which system starts first”."),
-        (true, Start::MacOs) => format!("The boot order is set so that macOS starts when you turn on this PC. For {other}, {key} and choose it. {FROM_FILE}"),
+        (true, Start::MacOs) => format!("The boot order is set so that macOS starts when you turn on this PC. For {other}, {key} and choose it. {FROM_FILE} {}", anyway_line(other)),
         (false, _) => format!("This PC did not keep the boot order, so which system starts is not certain. Set it in the BIOS boot order. To pick one at start, {key}. {FROM_FILE}"),
     }
 }
