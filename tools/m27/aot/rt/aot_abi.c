@@ -13,12 +13,12 @@ void aot_err(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #include <stdlib.h>
 #include <string.h>
 
-enum { K_VOID, K_INT, K_FLOAT, K_DOUBLE, K_STRUCT };
+enum { K_VOID, K_INT, K_FLOAT, K_DOUBLE, K_STRUCT, K_VEC };
 
 #define MAXLEAF 32
 typedef struct leaf {
     u16 off;
-    u8 kind; /* K_INT, K_FLOAT, K_DOUBLE */
+    u8 kind; /* K_INT, K_FLOAT, K_DOUBLE, K_VEC */
     u8 size;
 } leaf;
 
@@ -105,6 +105,9 @@ static const char *parse_type(const char *p, aty *t) {
     case 'Q': t->kind = K_INT; t->size = t->align = 8; break;
     case 'f': t->kind = K_FLOAT; t->size = t->align = 4; break;
     case 'd': case 'D': t->kind = K_DOUBLE; t->size = t->align = 8; break;
+    /* a 16-byte SIMD vector: @encode leaves those empty, so the tables have a letter of their own (simd_float4x4 is
+     * {?=ZZZZ}: v0..v3 on arm64, memory on x86_64) */
+    case 'Z': t->kind = K_VEC; t->size = t->align = 16; break;
     case 'v': t->kind = K_VOID; break;
     case '*': case '#': case ':': case '?':
         t->kind = K_INT; t->size = t->align = 8; break;
@@ -217,14 +220,19 @@ static int parse_sig(const char *enc, asig *s) {
 
 /* ---------- classification ---------- */
 
-/* arm64 homogeneous float aggregate: returns member count (1..4) or 0 */
+static int fp_size(u8 k) { return k == K_FLOAT ? 4 : k == K_DOUBLE ? 8 : 16; }
+static int is_fp(const aty *t) { return t->kind == K_FLOAT || t->kind == K_DOUBLE || t->kind == K_VEC; }
+/* a 16-byte vector, alone or as a struct's only member: one whole xmm register on x86_64 */
+static int is_vec(const aty *t) { return t->kind == K_VEC || (t->kind == K_STRUCT && t->nleaf == 1 && t->l[0].kind == K_VEC && t->size == 16); }
+
+/* arm64 homogeneous float or vector aggregate: returns member count (1..4) or 0 */
 static int hfa(const aty *t, u8 *fk) {
     if (t->kind != K_STRUCT || t->nleaf == 0 || t->nleaf > 4) return 0;
     u8 k = t->l[0].kind;
-    if (k != K_FLOAT && k != K_DOUBLE) return 0;
+    if (k != K_FLOAT && k != K_DOUBLE && k != K_VEC) return 0;
     for (int i = 0; i < t->nleaf; i++)
         if (t->l[i].kind != k) return 0;
-    if (t->size != t->nleaf * (k == K_FLOAT ? 4 : 8)) return 0;
+    if (t->size != t->nleaf * fp_size(k)) return 0;
     *fk = k;
     return t->nleaf;
 }
@@ -233,7 +241,7 @@ static int hfa(const aty *t, u8 *fk) {
  * for MEMORY. */
 static int x86_classes(const aty *t, u8 cls[2]) {
     if (t->kind == K_INT) { cls[0] = 0; return 1; }
-    if (t->kind == K_FLOAT || t->kind == K_DOUBLE) { cls[0] = 1; return 1; }
+    if (is_fp(t) || is_vec(t)) { cls[0] = 1; return 1; } /* a vector is SSE and SSEUP: the callers move all 16 bytes */
     if (t->kind != K_STRUCT || t->size > 16 || t->size == 0) return 0;
     int n = (t->size + 7) / 8;
     cls[0] = cls[1] = 1;
@@ -252,7 +260,7 @@ static int packed_stack(const asig *s) {
     int gp = 0, fp = 0;
     for (int i = 0; i < s->nargs; i++) {
         const aty *t = &s->args[i];
-        if (t->kind == K_FLOAT || t->kind == K_DOUBLE) {
+        if (is_fp(t)) {
             if (++fp > 8 && t->size < 8) return 1;
         } else if (++gp > 8 && t->size < 8) {
             return 1;
@@ -277,13 +285,13 @@ static void arm_read(cpu_t *c, armcur *a, const aty *t, u8 *buf) {
         u64 al = t->size; a->nsaa = (a->nsaa + al - 1) & ~(al - 1);
         memcpy(buf, (void *)a->nsaa, t->size); a->nsaa += t->size; return;
     }
-    if (t->kind == K_FLOAT || t->kind == K_DOUBLE) {
+    if (is_fp(t)) {
         if (a->nsrn < 8) { memcpy(buf, &c->v[a->nsrn++], t->size); return; }
         u64 al = t->size; a->nsaa = (a->nsaa + al - 1) & ~(al - 1);
         memcpy(buf, (void *)a->nsaa, t->size); a->nsaa += t->size; return;
     }
     if ((k = hfa(t, &fk))) {
-        int es = fk == K_FLOAT ? 4 : 8;
+        int es = fp_size(fk);
         if (a->nsrn + k <= 8) {
             for (int i = 0; i < k; i++) memcpy(buf + i * es, &c->v[a->nsrn + i], es);
             a->nsrn += k;
@@ -324,13 +332,13 @@ static void arm_write(cpu_t *c, armcur *a, const aty *t, const u8 *buf, u64 *scr
         u64 al = t->size; a->nsaa = (a->nsaa + al - 1) & ~(al - 1);
         memcpy((void *)a->nsaa, buf, t->size); a->nsaa += t->size; return;
     }
-    if (t->kind == K_FLOAT || t->kind == K_DOUBLE) {
+    if (is_fp(t)) {
         if (a->nsrn < 8) { c->v[a->nsrn].q = 0; memcpy(&c->v[a->nsrn++], buf, t->size); return; }
         u64 al = t->size; a->nsaa = (a->nsaa + al - 1) & ~(al - 1);
         memcpy((void *)a->nsaa, buf, t->size); a->nsaa += t->size; return;
     }
     if ((k = hfa(t, &fk))) {
-        int es = fk == K_FLOAT ? 4 : 8;
+        int es = fp_size(fk);
         if (a->nsrn + k <= 8) {
             for (int i = 0; i < k; i++) { c->v[a->nsrn + i].q = 0; memcpy(&c->v[a->nsrn + i], buf + i * es, es); }
             a->nsrn += k;
@@ -373,9 +381,9 @@ static void arm_set_ret(cpu_t *c, const aty *t, const u8 *buf, u64 x8) {
         c->x[0] = v;
         return;
     }
-    if (t->kind == K_FLOAT || t->kind == K_DOUBLE) { c->v[0].q = 0; memcpy(&c->v[0], buf, t->size); return; }
+    if (is_fp(t)) { c->v[0].q = 0; memcpy(&c->v[0], buf, t->size); return; }
     if ((k = hfa(t, &fk))) {
-        int es = fk == K_FLOAT ? 4 : 8;
+        int es = fp_size(fk);
         for (int i = 0; i < k; i++) { c->v[i].q = 0; memcpy(&c->v[i], buf + i * es, es); }
         return;
     }
@@ -394,9 +402,9 @@ static void arm_get_ret(cpu_t *c, const aty *t, u8 *buf, u64 x8) {
     int k;
     if (t->kind == K_VOID) return;
     if (t->kind == K_INT) { memcpy(buf, &c->x[0], t->size); return; }
-    if (t->kind == K_FLOAT || t->kind == K_DOUBLE) { memcpy(buf, &c->v[0], t->size); return; }
+    if (is_fp(t)) { memcpy(buf, &c->v[0], t->size); return; }
     if ((k = hfa(t, &fk))) {
-        int es = fk == K_FLOAT ? 4 : 8;
+        int es = fp_size(fk);
         for (int i = 0; i < k; i++) memcpy(buf + i * es, &c->v[i], es);
         return;
     }
@@ -414,9 +422,10 @@ typedef struct xcur {
 } xcur;
 
 static void x86_put(xframe *f, xcur *x, const aty *t, const u8 *buf) {
+    if (is_vec(t) && x->fp < 8) { memcpy(&f->xmm[x->fp++], buf, 16); return; }
     u8 cls[2];
     int n = x86_classes(t, cls);
-    if (n) {
+    if (n && !is_vec(t)) {
         int ni = 0, ns = 0;
         for (int i = 0; i < n; i++) cls[i] ? ns++ : ni++;
         if (x->gp + ni <= 6 && x->fp + ns <= 8) {
@@ -444,9 +453,10 @@ static void x86_put(xframe *f, xcur *x, const aty *t, const u8 *buf) {
 }
 
 static void x86_get(const eframe *f, xcur *x, const aty *t, u8 *buf) {
+    if (is_vec(t) && x->fp < 8) { memcpy(buf, &f->xmm[x->fp++], 16); return; }
     u8 cls[2];
     int n = x86_classes(t, cls);
-    if (n) {
+    if (n && !is_vec(t)) {
         int ni = 0, ns = 0;
         for (int i = 0; i < n; i++) cls[i] ? ns++ : ni++;
         if (x->gp + ni <= 6 && x->fp + ns <= 8) {
@@ -514,7 +524,9 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
         return;
     }
     if (s->ret.kind == K_VOID) return;
-    if (!mem) {
+    if (is_vec(&s->ret)) {
+        memcpy(retbuf, &f.oxmm[0], 16);
+    } else if (!mem) {
         u8 cls[2];
         int n = x86_classes(&s->ret, cls);
         u64 ints[2] = {f.orax, f.ordx};
@@ -1403,6 +1415,8 @@ void aot_enter_typed_c(eframe *f) {
         u8 fk;
         if (hfa(&s->ret, &fk)) arm_get_ret(c, &s->ret, (u8 *)sret, 0); /* HFA > 16 bytes: v0..v3 on arm, memory on x86 */
         f->orax = sret;
+    } else if (is_vec(&s->ret)) {
+        f->oxmm[0] = c->v[0];
     } else if (s->ret.kind != K_VOID) {
         arm_get_ret(c, &s->ret, retbuf, (u64)retbuf);
         u8 cls[2];
