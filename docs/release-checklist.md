@@ -20,6 +20,8 @@ or git.
 
 ## Every system or app update
 
+- [ ] A system update's version is higher than that of the newest installer: an installed system is named after the
+      installer that made it
 - [ ] Build and sign with `tools/release/system-update.sh` or `app-update.sh`
 - [ ] The `revoked` release is published
 

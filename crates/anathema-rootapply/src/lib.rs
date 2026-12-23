@@ -50,8 +50,9 @@ const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 "#;
-/// Names the whole system; system-vX.Y.Z releases compare to it.
-const SYSTEM_VERSION: &str = "0.1.0";
+/// Names the whole system; system-vX.Y.Z releases compare to it. It is the version of the installer that ships these
+/// files, or a fresh install would be offered an older update (a test in anathema-flash compares the two).
+pub const SYSTEM_VERSION: &str = "0.1.2";
 const LOADER_MANIFEST: &str = include_str!("../../anathema-xboot/Cargo.toml");
 
 /// YYYY-MM-DD (UTC) of a Unix time.
