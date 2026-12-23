@@ -368,16 +368,17 @@ pub fn run() -> Status {
     let direct_ok = settings.as_ref().is_some_and(|s| !is_opencore(&s.path));
     let entry = other.and_then(|s| entry_for(s).or_else(|| make_entry(s, other_volume?)));
     let mut items: Vec<Item> = vec![];
-    if other.is_some() {
-        if entry.is_some() {
-            items.push(Item::Other);
-        } else if direct_ok {
-            items.push(Item::Direct);
-        }
+    if entry.is_some() {
+        items.push(Item::Other);
     }
     items.push(Item::MacOs);
+    // always there, for a PC on which the restart does not work: this way needs nothing from the firmware
+    if other.is_some() && direct_ok {
+        items.push(Item::Direct);
+    }
     let macos_first = settings.as_ref().is_some_and(|s| s.macos_first);
-    let mut at = if macos_first { items.len() - 1 } else { 0 };
+    let place = |items: &[Item], i: Item| items.iter().position(|x| *x == i);
+    let mut at = if macos_first { place(&items, Item::MacOs) } else { place(&items, Item::Other).or(place(&items, Item::Direct)) }.unwrap_or(0);
     // did we come straight back from asking for the other system?
     let previous = last_attempt();
     let next = variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE).and_then(|v| Some(u16::from_le_bytes(v.get(..2)?.try_into().ok()?)));
@@ -392,16 +393,17 @@ pub fn run() -> Status {
     if previous.is_some() && counts == (0, 0) && quick == 0 && moved(previous, sight.now) {
         remember(None);
     }
-    let stop = other.is_some() && entry.is_some() && !macos_first && (looping(counts, previous.map_or(0, |a| a.blind)) || quick >= QUICK_LIMIT);
+    // where macOS is the default the first return says it: a person asked for the other system a moment ago
+    let stop = entry.is_some() && if macos_first { counts.0 > 0 } else { looping(counts, previous.map_or(0, |a| a.blind)) || quick >= QUICK_LIMIT };
     if stop {
-        if direct_ok {
-            items.insert(1, Item::Direct);
-        }
         note = "This PC does not restart into the other system by itself.".into();
-        at = 1.min(items.len() - 1);
+        at = place(&items, Item::Direct).unwrap_or(at);
+    } else if other.is_some() && entry.is_none() && note.is_empty() {
+        note = format!("This PC has no boot entry for {}.", settings.as_ref().map(|s| s.name.as_str()).unwrap_or_default());
     }
-    // a countdown only for a plain case: settings read, the default there, no loop, and never for the direct start
-    let mut left = (note.is_empty() && items.get(at).is_some_and(|i| *i != Item::Direct) && other.is_some()).then_some(SECONDS * 10);
+    // a countdown only to what was chosen: the other system by its own entry, or macOS, whatever became of the other one
+    let plain = if macos_first { !stop && settings.is_some() } else { note.is_empty() && items[at] == Item::Other };
+    let mut left = plain.then_some(SECONDS * 10);
     if !note.is_empty() {
         items.push(Item::Restart);
     }
@@ -491,9 +493,6 @@ pub fn run() -> Status {
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
                 }
                 note = "This PC did not take the request to restart.".into();
-                if direct_ok && !items.contains(&Item::Direct) {
-                    items.push(Item::Direct);
-                }
             }
             Item::Direct => {
                 remember(None);
