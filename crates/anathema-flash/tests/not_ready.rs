@@ -159,8 +159,10 @@ fn a_drive_that_stays_not_ready_is_told_without_calling_it_broken() {
     let r = run(Memory { writes_refused: u32::MAX, ..Default::default() });
     let f = r.result.unwrap_err();
     assert_eq!(f.code, "io");
-    assert!(f.text.contains("not ready") && f.hint.contains("hub") && f.hint.contains("does not mean that the stick is broken"), "{} {}", f.text, f.hint);
-    assert!(r.log.contains("not ready while writing the image, at byte 0 (0x0)"), "{}", r.log);
+    assert_eq!((f.text.as_str(), f.wrote), ("Your USB drive wasn't ready.", false));
+    assert!(f.hint.starts_with("Nothing was written yet.") && f.hint.contains("another port of the PC (not through a hub)"), "{}", f.hint);
+    assert!(f.details.contains("step: writing the image\nbyte: 0 (0x0)") && f.details.contains("os error 21"), "{}", f.details);
+    assert!(r.log.contains("failed while writing the image, at byte 0 (0x0)"), "{}", r.log);
     assert!(r.untouched);
 }
 
@@ -176,7 +178,9 @@ fn another_medium_after_not_ready_is_refused() {
 #[test]
 fn a_dropout_later_on_is_not_written_over() {
     let r = run(Memory { refused_at: Some(5 << 20), ..Default::default() });
-    assert!(r.result.unwrap_err().text.contains("not ready"));
+    let f = r.result.unwrap_err();
+    assert_eq!((f.text.as_str(), f.wrote), ("Writing stopped before it finished.", true));
+    assert!(f.hint.contains("will not start a PC") && f.details.contains("step: writing the image"), "{} {}", f.hint, f.details);
     assert!(r.log.contains(&format!("at byte {} (0x{:x})", 4 << 20, 4 << 20)), "{}", r.log);
     assert_eq!(r.writes, [0], "written on after the dropout");
 }
