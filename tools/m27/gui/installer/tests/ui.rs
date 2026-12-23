@@ -1312,3 +1312,52 @@ fn two_drives_of_one_model_are_told_apart_by_their_serial_numbers() {
     twins[1].serial = "AAAA2512345".into();
     assert_eq!(serial_end(&twins, &twins[0]), "1512345");
 }
+
+/// The smallest screen: the two answers of the erase question, and of the one beside another system, are on it.
+#[test]
+fn at_640_by_480_the_answers_of_the_erase_question_are_on_the_screen() {
+    for (scenario, label) in [("speed=900,newcpu", "Erase and install"), ("speed=900,room,newcpu", "Install next to it")] {
+        let mut st = Stage::new(scenario, 640, 480).expect("scenario");
+        st.app.backend.send(Cmd::NetAuto);
+        st.settle();
+        st.wait("the network", |s| s.net.ready()).unwrap();
+        st.wait("the hardware check", |s| s.hw.done).unwrap();
+        st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. })).unwrap();
+        st.app.agreed_sha256 = st.app.backend.state(|s| match &s.licence {
+            Licence::Ready { sha256, .. } => Some(sha256.clone()),
+            _ => None,
+        });
+        st.app.go(Screen::Disk);
+        st.app.backend.send(Cmd::Disks);
+        st.wait("the disks", |s| s.disks_loaded).unwrap();
+        let d = st.app.backend.state(|s| s.disks[0].clone());
+        assert!(st.click("500 GB Samsung drive") || st.widget("500 GB Samsung drive").is_some());
+        assert_eq!(st.app.chosen_disk().map(|c| c.id), Some(d.id));
+        assert!(st.click("Install…"), "{scenario}");
+        st.settle();
+        for answer in ["Cancel", label] {
+            let w = st.widget(answer).unwrap_or_else(|| panic!("{scenario}: {answer} is not there"));
+            assert!(w.x >= 0.0 && w.y >= 0.0 && w.x + w.w <= 640.0 && w.y + w.h <= 480.0, "{scenario}: {answer} at {},{} {}x{}", w.x, w.y, w.w, w.h);
+        }
+    }
+}
+
+/// The same for "Change which system starts first", the longest of the questions.
+#[test]
+fn at_640_by_480_change_which_system_starts_first_keeps_its_answers_on_the_screen() {
+    let mut st = Stage::new("speed=900,other", 640, 480).expect("scenario");
+    st.app.backend.send(Cmd::NetAuto);
+    st.settle();
+    st.app.go(Screen::Disk);
+    st.app.backend.send(Cmd::Disks);
+    st.wait("the disks", |s| s.disks_loaded).unwrap();
+    let d = st.app.backend.state(|s| s.disks[0].clone());
+    st.app.backend.send(Cmd::BootPlan(d.clone()));
+    st.wait("the plan", |s| matches!(s.boot_move, BootMove::Plan(_))).unwrap();
+    st.app.dialog = Dialog::PutFirst(Box::new(d));
+    st.settle();
+    for answer in ["Cancel", "Change"] {
+        let w = st.widget(answer).unwrap_or_else(|| panic!("{answer} is not there"));
+        assert!(w.y >= 0.0 && w.y + w.h <= 480.0, "{answer} at {} {}", w.y, w.h);
+    }
+}

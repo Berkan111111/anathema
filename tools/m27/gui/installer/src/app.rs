@@ -949,6 +949,8 @@ impl App {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 w::modal(ctx, "erase", "Erase this drive?", 540.0, |ui| {
+                    w::scroll_body(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = S12;
                     // kit: warnings get the 45 degree cut
                     w::notice(ui, Tone::Warn, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
                     let lost = crate::screens::what_is_lost(&disk);
@@ -968,6 +970,7 @@ impl App {
                     }
                     w::para(ui, Type::Body, INK2, "This can’t be undone, and it starts as soon as you confirm. No other drive is touched.");
                     w::para(ui, Type::Body, INK2, after_line(&self.snap.other, self.start_choice));
+                    });
                     buttons(ui, &mut |ui| {
                         // the safe choice is the default and sits on the right (5.13)
                         let r = w::button(ui, Btn::Primary, "Cancel", true);
@@ -1001,6 +1004,8 @@ impl App {
                 }
                 let layout = layout_beside(region.size, self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten()));
                 w::modal(ctx, "beside", "Install next to what is on this drive?", 540.0, |ui| {
+                    w::scroll_body(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = S12;
                     w::notice(ui, Tone::Note, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
                     if let Some(n) = region.partition {
                         let what = disk.parts.iter().find(|p| p.number == n).map(|p| format!("{} ({})", crate::screens::part_label(p).trim_end_matches('.'), human_size(p.size))).unwrap_or_else(|| "an empty section".to_string());
@@ -1026,6 +1031,7 @@ impl App {
                     if let Some(warn) = self.wont_start() {
                         w::para(ui, Type::Body, INK, format!("Remember: {} The installation goes ahead all the same.", warn.short));
                     }
+                    });
                     buttons(ui, &mut |ui| {
                         let r = w::button(ui, Btn::Primary, "Cancel", true);
                         if self.take_focus("Cancel") {
@@ -1206,6 +1212,7 @@ impl App {
                             done(self, ui, &mut close);
                         }
                         BootMove::Plan(plan) => {
+                            w::scroll_body(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = S4;
                             for f in &plan.found {
                                 w::para(ui, Type::Body, INK, f.as_str());
@@ -1235,6 +1242,7 @@ impl App {
                                 }
                                 w::para(ui, Type::Small, INK2, "For a PC whose boot menu doesn’t list macOS. Your PC may then start macOS first.");
                             }
+                            });
                             buttons(ui, &mut |ui| {
                                 let r = w::button(ui, Btn::Primary, "Cancel", true);
                                 if self.take_focus("Cancel") {
