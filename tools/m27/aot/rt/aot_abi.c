@@ -2182,7 +2182,7 @@ void aot_pthread_stack(cpu_t *c, u64 target, u32 how);
 void aot_fenv(cpu_t *c, u32 which);
 static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc) {
     typedef struct { u64 n[3], fn; } spec;
-    spec *s = __atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
+    spec *s = (spec *)__atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
     if (!s) {
         char *p = (char *)cc->enc + 2;
         s = calloc(1, sizeof *s);
@@ -2192,7 +2192,7 @@ static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc) {
         }
         s->fn = *p == ':' ? (u64)dlsym(RTLD_DEFAULT, p + 1) : 0;
         if (!s->fn) s->fn = target;
-        __atomic_store_n(&cc->sig, s, __ATOMIC_RELEASE);
+        __atomic_store_n(&cc->sig, (asig *)s, __ATOMIC_RELEASE);
     }
     const u64 *n = s->n;
     xva va = { 48, 304, NULL, NULL };
