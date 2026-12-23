@@ -24,7 +24,7 @@
     "title": "System Settings says your password is wrong",
     "text": [
       "Your password is right. System Settings can't check it yet. The login window and Terminal accept it.",
-      "To set the time zone, choose yours here and open Terminal. The command is copied for you. Paste it with Command V, press Return and type your password. Nothing shows while you type it. You can ignore the line that says Error:-99."
+      "To set the time zone, choose yours here and open Terminal. The command is copied for you. Paste it with Command V, press Return and type your password. Nothing shows while you type it. It may also print an error line, which you can ignore."
     ],
     "action": {"kind": "timezone", "label": "Open Terminal", "target": ""}
   },
