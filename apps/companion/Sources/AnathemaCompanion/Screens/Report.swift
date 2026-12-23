@@ -6,6 +6,7 @@ struct ReportView: View {
     @Environment(CompanionModel.self) private var model
     @Environment(\.openURL) private var openURL
     @State private var copied = false
+    @Environment(\.isSnapshot) private var snapshot
 
     private func show(_ url: URL) {
         copied = false
@@ -16,8 +17,11 @@ struct ReportView: View {
         Scrolling {
         VStack(alignment: .leading, spacing: 14) {
             Text("Something not working? Or a part that works well? Tell us.").voice(21)
+            hardwareReport
+            Rectangle().fill(Theme.rule).frame(height: 1).padding(.vertical, 4)
+            Text("Report on GitHub").sysText(14, bold: true)
             HStack(spacing: 8) {
-                SysButton(title: "Report a problem", isDefault: true) { show(model.problemURL) }
+                SysButton(title: "Report a problem") { show(model.problemURL) }
                 SysButton(title: "Report my hardware") { show(model.hardwareIssueURL) }
             }
             if let link = model.unopenedLink {
@@ -41,6 +45,56 @@ struct ReportView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.trailing, 4).padding(.bottom, 12)
         }
+    }
+}
+
+extension ReportView {
+    @ViewBuilder var hardwareReport: some View {
+        Text("Hardware report").sysText(14, bold: true)
+        Text("Everything we ask for about your PC, in one text. No serial numbers, names or addresses. Read it, then copy it or save it.")
+            .voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+        SysButton(title: model.report == nil ? "Make hardware report" : "Make it again", isDefault: model.report == nil) {
+            Task { await model.makeReport() }
+        }
+        if let text = model.report {
+            TextBox(text: text, height: 240)
+            HStack(spacing: 8) {
+                SysButton(title: "Copy", isDefault: true) { model.copyReport() }
+                SysButton(title: "Save to Desktop") { model.saveReport() }
+                if model.reportCopied { Text("Copied.").sysText(13, color: Theme.ink2) }
+                if let url = model.reportSaved { Text("Saved as \(url.lastPathComponent).").sysText(13, color: Theme.ink2).lineLimit(1) }
+            }
+            if let e = model.reportError { Text(e).sysText(13, color: Theme.blade) }
+        }
+    }
+}
+
+/// Text to read and select. It scrolls in the app, and a snapshot shows its beginning.
+struct TextBox: View {
+    var text: String
+    var height: CGFloat
+    @Environment(\.isSnapshot) private var snapshot
+
+    var body: some View {
+        Group {
+            if snapshot {
+                content.frame(maxHeight: height, alignment: .top)
+            } else {
+                ScrollView { content }.scrollIndicators(.visible)
+            }
+        }
+        .frame(height: height, alignment: .top)
+        .clipped()
+        .background(Theme.white)
+        .overlay(Rectangle().strokeBorder(Theme.rule, lineWidth: Theme.line))
+    }
+
+    private var content: some View {
+        Text(text).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ink)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
     }
 }
 

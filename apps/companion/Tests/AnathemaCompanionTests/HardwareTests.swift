@@ -1,4 +1,6 @@
 import XCTest
+import AppKit
+import AnathemaKit
 @testable import AnathemaCompanion
 
 final class HardwareReportTests: XCTestCase {
@@ -116,5 +118,31 @@ final class WhatWorksTests: XCTestCase {
     func testAnotherDevicesDriverDoesNotCount() {
         let behind = M.pci(0x8086, 2, 0x020000, children: [RegNode(kinds: ["IONetworkInterface"])])
         XCTAssertEqual(state(M.pci(0x8086, 1, 0x020000, children: [behind])), .unsupported)
+    }
+}
+
+@MainActor
+final class ReportButtonTests: XCTestCase {
+    func testOneButtonMakesTheReportAndItCanBeCopiedAndSaved() async throws {
+        let desktop = FileManager.default.temporaryDirectory.appendingPathComponent("desk-\(UUID())")
+        try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
+        var shown: [URL] = []
+        let model = CompanionModel(appVersion: "1.0.0", provider: MockSystemInfo(),
+                                   compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
+                                   checker: nil, prefs: Preferences(defaults: UserDefaults(suiteName: "t-\(UUID())")!),
+                                   reveal: { shown.append($0) }, desktop: desktop, probe: MockHardwareProbe())
+        await model.loadHardware()
+        XCTAssertNil(model.report, "nothing is made before the button")
+        await model.makeReport()
+        let report = try XCTUnwrap(model.report)
+        let board = NSPasteboard.withUniqueName()
+        model.copyReport(to: board)
+        XCTAssertEqual(board.string(forType: .string), report)
+        model.saveReport()
+        model.saveReport()
+        XCTAssertEqual(shown.count, 2)
+        XCTAssertNotEqual(shown[0].lastPathComponent, shown[1].lastPathComponent, "the first file stays")
+        XCTAssertEqual(try String(contentsOf: shown[0], encoding: .utf8), report)
+        XCTAssertEqual(model.workRows(try XCTUnwrap(model.snapshot)).first?.title, "Processor")
     }
 }

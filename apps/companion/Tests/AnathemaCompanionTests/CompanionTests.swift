@@ -386,7 +386,7 @@ final class RulesTests: XCTestCase {
         }
     }
 
-    func testTheOnlyWindowsAreTheFourSections() {
-        XCTAssertEqual(Pane.allCases.map(\.title), ["This Mac", "Updates", "Report", "Links"])
+    func testTheSections() {
+        XCTAssertEqual(Pane.allCases.map(\.title), ["This Mac", "What works", "Updates", "Report", "Links"])
     }
 }

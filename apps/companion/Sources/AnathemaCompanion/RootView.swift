@@ -43,7 +43,7 @@ struct RootView: View {
     }
 }
 
-/// The four sections. Plain buttons inside the split view's sidebar column rather than a List: the kit's
+/// The sections. Plain buttons inside the split view's sidebar column rather than a List: the kit's
 /// square markers and fonts replace the List's own selection highlight, which cannot be restyled.
 struct Sidebar: View {
     @Environment(CompanionModel.self) private var model
@@ -116,6 +116,7 @@ struct SectionBody: View {
     var body: some View {
         switch model.section {
         case .thisMac: ThisMacView()
+        case .works: WorksView()
         case .updates: UpdatesView()
         case .report: ReportView()
         case .links: LinksView()

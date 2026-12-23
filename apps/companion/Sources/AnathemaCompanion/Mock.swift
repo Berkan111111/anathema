@@ -153,7 +153,8 @@ enum CompanionBuild {
         func model(_ v: String, _ p: any SystemInfoProvider, _ c: UpdateChecker?, _ s: UpdateServices, app: UpdateChecker? = nil,
                    drivers: UpdateChecker? = nil) -> CompanionModel {
             CompanionModel(appVersion: v, provider: p, compatProvider: offline, checker: c, appChecker: app, driversChecker: drivers,
-                           prefs: prefs, services: s)
+                           prefs: prefs, services: s,
+                           probe: mock == nil ? RealHardwareProbe() as any HardwareProbe : MockHardwareProbe())
         }
         if let mock {
             let checker = UpdateChecker(appVersion: MockUpdates.appVersion, bundle: BundleInfo(installer: MockUpdates.appVersion),

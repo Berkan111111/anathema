@@ -3,12 +3,13 @@ import Observation
 import AnathemaKit
 
 enum Pane: Int, CaseIterable, Identifiable, Hashable, Sendable {
-    case thisMac, updates, report, links
+    case thisMac, works, updates, report, links
     var id: Int { rawValue }
 
     var title: String {
         switch self {
         case .thisMac: return "This Mac"
+        case .works: return "What works"
         case .updates: return "Updates"
         case .report: return "Report"
         case .links: return "Links"
@@ -18,6 +19,7 @@ enum Pane: Int, CaseIterable, Identifiable, Hashable, Sendable {
     var statement: String {
         switch self {
         case .thisMac: return "What this PC runs."
+        case .works: return "What works here."
         case .updates: return "Staying current."
         case .report: return "Tell us."
         case .links: return "Find us."
@@ -165,6 +167,13 @@ final class CompanionModel {
 
     var section: Pane = .thisMac
     var info: SystemInfo = .empty
+    let probe: any HardwareProbe
+    var snapshot: PCSnapshot?
+    /// The hardware report, once the button was pressed. Already cleaned.
+    var report: String?
+    var reportCopied = false
+    var reportSaved: URL?
+    var reportError: String?
     var compat: Compat?
     var update: UpdateStatus = .unchecked
     var lastChecked: Date?
@@ -195,7 +204,8 @@ final class CompanionModel {
          home: URL = FileManager.default.homeDirectoryForCurrentUser,
          desktop: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"),
-         now: @escaping () -> Date = { Date() }, services: UpdateServices? = nil) {
+         now: @escaping () -> Date = { Date() }, services: UpdateServices? = nil, probe: any HardwareProbe = RealHardwareProbe()) {
+        self.probe = probe
         self.appVersion = appVersion; self.provider = provider; self.compatProvider = compatProvider; self.checker = checker
         self.appChecker = appChecker; self.driversChecker = driversChecker
         self.prefs = prefs; self.reveal = reveal; self.home = home; self.desktop = desktop; self.now = now; self.services = services
@@ -214,6 +224,50 @@ final class CompanionModel {
         let provider = provider
         info = await Task.detached(priority: .userInitiated) { provider.read() }.value
         compat = await compatProvider.load()
+        await readParts()
+    }
+
+    func readParts() async {
+        let (probe, info, version) = (probe, info, appVersion)
+        snapshot = await Task.detached(priority: .userInitiated) { probe.snapshot(info: info, appVersion: version) }.value
+    }
+
+    func workRows(_ s: PCSnapshot) -> [WorkRow] {
+        var rows = [WorkRow(title: "Processor", name: s.processor, id: nil, state: .working)]
+        if s.memory > 0 { rows.append(WorkRow(title: "Memory", name: Safety.formatSize(Int(s.memory)), id: nil, state: .working)) }
+        rows += Parts.all(s).map {
+            WorkRow(title: $0.kind.title, name: $0.bus == "USB" ? "Plugged in by USB" : $0.name, id: "\($0.bus) \($0.id)", state: $0.state)
+        }
+        return rows
+    }
+
+    // MARK: hardware report
+
+    /// Reads the PC again, so that what was plugged in since counts.
+    func makeReport() async {
+        await readParts()
+        guard let s = snapshot else { return }
+        let probe = probe
+        report = await Task.detached(priority: .userInitiated) { HardwareReport.text(s, scrubber: probe.identity()) }.value
+        reportCopied = false; reportSaved = nil; reportError = nil
+    }
+
+    func copyReport(to pasteboard: NSPasteboard = .general) {
+        guard let report else { return }
+        pasteboard.clearContents()
+        reportCopied = pasteboard.setString(report, forType: .string)
+    }
+
+    func saveReport() {
+        guard let report else { return }
+        let url = DesktopFile.free(desktop, "Anathema hardware report", "txt", date: now())
+        do {
+            try Data(report.utf8).write(to: url, options: .withoutOverwriting)
+            reportSaved = url; reportError = nil
+            reveal(url)
+        } catch {
+            reportError = "The file could not be saved to your Desktop."
+        }
     }
 
     // MARK: updates
