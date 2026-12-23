@@ -1278,10 +1278,15 @@ static void run_plan(cpu_t *c, u64 target, u64 stret_target, plan *p) {
 
 /* Typed C call with a static encoding (from the generated tables). */
 typedef struct csig_cache { const char *enc; asig *sig; } csig_cache;
+static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc);
 void aot_call_csig(cpu_t *c, u64 target, csig_cache *cc) {
     /* the signature describes the x86_64 convention; a callee that was translated too takes the arm registers as they are */
     if (aot_is_entry(target)) {
         aot_call_generic(c, target);
+        return;
+    }
+    if (cc->enc[0] == '!') {
+        aot_call_special(c, target, cc);
         return;
     }
     asig *s = __atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
@@ -1831,5 +1836,58 @@ void aot_midi(cpu_t *c, u64 target, u32 how) {
         }
         aot_call_generic(c, target);
         return;
+    }
+}
+
+/* A C function called through a pointer that a register-by-register call would get wrong: what its bridge does for a
+ * direct call. The encoding is bridge.rs pointer_enc's. */
+void aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));
+void aot_pthread_stack(cpu_t *c, u64 target, u32 how);
+static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc) {
+    typedef struct { u32 n[3]; u64 fn; } spec;
+    spec *s = __atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
+    if (!s) {
+        char *p = (char *)cc->enc + 2;
+        s = calloc(1, sizeof *s);
+        for (int i = 0; i < 3; i++) {
+            s->n[i] = (u32)strtoul(p, &p, 10);
+            p += *p == ',';
+        }
+        s->fn = *p == ':' ? (u64)dlsym(RTLD_DEFAULT, p + 1) : 0;
+        if (!s->fn) s->fn = target;
+        __atomic_store_n(&cc->sig, s, __ATOMIC_RELEASE);
+    }
+    const u32 *n = s->n;
+    xva va = { 48, 304, NULL, NULL };
+    switch (cc->enc[1]) {
+    case 'i': aot_call_vaint(c, target, n[0]); break;
+    case 'f': aot_call_fmt(c, target, n[0], n[1], n[2]); break;
+    case 'p': aot_call_pairs(c, target, n[0], n[1]); break;
+    case 'v': aot_call_vafmt(c, s->fn, n[0], n[1]); break;
+    case 'V': /* the variadic arguments are on the arm stack, as a va_list is */
+        va.ov = (void *)c->sp;
+        c->x[n[0]] = (u64)&va;
+        aot_call_generic(c, s->fn);
+        break;
+    case 'a':
+        va.ov = (void *)c->x[n[0]];
+        c->x[n[0]] = (u64)&va;
+        aot_call_generic(c, target);
+        break;
+    case 'l': aot_call_valist(c, target, n[0], n[1]); break;
+    case 'r': { /* the type's letter, as in Kind::RetExt */
+        aot_call_generic(c, target);
+        u64 r = c->x[0];
+        c->x[0] = n[0] == 'c' ? (u32)(int)(signed char)r : n[0] == 's' ? (u32)(int)(short)r : n[0] == 'S' ? (u16)r : (u8)r;
+        break;
+    }
+    case 'j': aot_longjmp(c, n[0]);
+    case 't': aot_pthread_stack(c, target, n[0]); break;
+    case 'I': aot_get_imp(c, target, n[0]); break;
+    case 'J': aot_jit_call(c, target, n[0]); break;
+    case 'm': aot_midi(c, target, n[0]); break;
+    case 's': aot_ssl_cipher(c, target, n[0]); break;
+    case 'g': aot_gss_oid(c, target, n[0]); break;
+    default: aot_call_generic(c, s->fn); break; /* '@': the function arm64 has under this name */
     }
 }

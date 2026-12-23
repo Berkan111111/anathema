@@ -1064,12 +1064,11 @@ fn c_str(s: &str) -> String {
 }
 
 /// The C text of the runtime signature table for indirect calls (aot_icall looks the callee up by
-/// its dladdr symbol name): every name `csig()` knows, sorted in strcmp byte order.
-fn icsig_table() -> String {
-    let m = icsig_entries();
+/// its dladdr symbol name), sorted in strcmp byte order.
+pub fn icsig_table(m: &[(String, String)]) -> String {
     let mut names = String::from("const char *const aot_icsig_names[] = {\n");
     let mut ccs = String::from("csig_cache aot_icsig_cc[] = {\n");
-    for (n, e) in &m {
+    for (n, e) in m {
         let _ = writeln!(names, "  {},", c_str(n));
         let _ = writeln!(ccs, "  {{ {}, 0 }},", c_str(e));
     }
@@ -1078,15 +1077,63 @@ fn icsig_table() -> String {
     format!("{names}{ccs}const unsigned aot_nicsig = {};\n", m.len())
 }
 
-/// (name, encoding) for that table, in strcmp byte order (also the Cranelift glue's source).
-pub(crate) fn icsig_entries() -> Vec<(&'static str, String)> {
-    let mut m: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
-    for &(n, _) in CSIGS.iter().chain(crate::csig_db::CSIG_DB.iter()) {
-        if let Some(e) = csig(n) {
-            m.entry(n).or_insert(e); // csig() already prefers CSIGS; the first insert is that one
+/// (name, encoding) for that table, in strcmp byte order (also the Cranelift glue's source): every name `csig()` knows,
+/// and of the C functions whose calls need something else than registers copied (a variadic one, a `va_list`, a narrow
+/// result ...) those the program can have a pointer to. It imports them (`log = printf`) or asks dlsym for them, and
+/// then their name is one of its strings.
+pub(crate) fn icsig_entries(m: &crate::macho::Macho) -> Vec<(String, String)> {
+    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for i in &m.imports {
+        if let Some(e) = pointer_enc(&i.name) {
+            out.insert(crate::x86names::x86_name(&i.name).get(1..).unwrap_or_default().into(), e); // as dladdr says it
         }
     }
-    m.into_iter().collect()
+    if m.imports.iter().any(|i| matches!(i.name.as_str(), "_dlsym" | "_CFBundleGetFunctionPointerForName" | "_CFBundleGetFunctionPointersForNames")) {
+        for sc in m.segs.iter().flat_map(|g| g.sects.iter()).filter(|s| s.ty() == 2 /* S_CSTRING_LITERALS */) {
+            let Some(text) = m.off_of(sc.addr).and_then(|o| m.data.get(o..o + sc.size as usize)) else { continue };
+            for w in text.split(|&b| b == 0).filter(|w| (3..64).contains(&w.len())) {
+                if !w.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+                    continue;
+                }
+                let n = String::from_utf8_lossy(w);
+                let sym = format!("_{n}");
+                // dlsym("stat") is the function with the old struct on x86_64
+                let x = crate::x86names::x86_name(&sym);
+                if let Some(e) = pointer_enc(&sym).or_else(|| (x != sym).then(|| format!("!@0:{}", &x[1..]))) {
+                    out.entry(n.into()).or_insert(e);
+                }
+            }
+        }
+    }
+    for &(n, _) in CSIGS.iter().chain(crate::csig_db::CSIG_DB.iter()) {
+        if let Some(e) = csig(n) {
+            out.insert(n.into(), e);
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// How the runtime (rt/aot_abi.c aot_call_special) calls import `name` through a pointer: '!', a letter, numbers and
+/// the name of another function to call instead. None: as any other function, or by a signature (csig()).
+fn pointer_enc(name: &str) -> Option<String> {
+    Some(match classify(name) {
+        Kind::VaInt(n) => format!("!i{n}"),
+        Kind::VaFmt(n, f, flavor) => format!("!f{n},{f},{flavor}"),
+        Kind::VaPairs(n, dbl) => format!("!p{n},{}", dbl as u8),
+        Kind::VaFmtVia(n, v, flavor) => format!("!v{n},{flavor}:{v}"),
+        Kind::VaList(n, v) => format!("!V{n}:{v}"),
+        Kind::TakesVaList(k) => format!("!a{k}"),
+        Kind::VaListFmt(k, flavor) => format!("!l{k},{flavor}"),
+        Kind::RetExt(e) => format!("!r{}", e as u32),
+        Kind::LongJmp(how) => format!("!j{how}"),
+        Kind::PthreadStack(how) => format!("!t{how}"),
+        Kind::GetImp(how) => format!("!I{how}"),
+        Kind::Jit(how) => format!("!J{how}"),
+        Kind::Midi(how) => format!("!m{how}"),
+        Kind::SslCipher(how) => format!("!s{how}"),
+        Kind::GssOid(args) => format!("!g{args}"),
+        _ => return None,
+    })
 }
 
 /// Emit (asm, c) for the given (index, symbol) imports.
@@ -1268,7 +1315,6 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             }
         }
     }
-    c.push_str(&icsig_table());
     (s, c)
 }
 
@@ -1705,12 +1751,38 @@ mod skylight_csig_tests {
         ] {
             assert_eq!(csig(n).as_deref(), Some(e.as_str()), "{n}");
             assert!(matches!(classify(&format!("_{n}")), Kind::Csig(ref c) if *c == e), "{n}");
-            let ic = icsig_entries();
+            let ic = icsig_entries(&crate::cfg::tests::image(&[0xd65f_03c0]));
             assert!(ic.iter().any(|(m, c)| *m == n && *c == e), "{n} not in the indirect-call table");
         }
         // the table is searched in strcmp order at run time
-        let ic = icsig_entries();
+        let ic = icsig_entries(&crate::cfg::tests::image(&[0xd65f_03c0]));
         assert!(ic.windows(2).all(|w| w[0].0.as_bytes() < w[1].0.as_bytes()));
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+    /// Calls through a pointer find how to pass the arguments by the function's name: for what the program imports, and
+    /// with dlsym for what one of its strings names
+    #[test]
+    fn c_functions_called_through_a_pointer() {
+        let mut m = crate::cfg::tests::image(&[0xd65f_03c0]);
+        let get = |m: &crate::macho::Macho, n: &str| icsig_entries(m).into_iter().find(|e| e.0 == n).map(|e| e.1);
+        assert_eq!(get(&m, "printf"), None);
+        m.imports.push(crate::macho::Import { name: "_printf".into(), lib_ordinal: 1, weak: false });
+        assert!(get(&m, "printf").is_some_and(|e| e.starts_with("!v1,") && e.ends_with(":vprintf")));
+        let text = b"snprintf\0stat\0write\0longjmp\0";
+        m.data[0x4200..0x4200 + text.len()].copy_from_slice(text);
+        let mut sc = m.segs[1].sects.first().cloned().unwrap_or_else(|| m.segs[0].sects[0].clone());
+        (sc.name, sc.addr, sc.size, sc.flags) = ("__cstring".into(), 0x1_0000_4200, text.len() as u64, 2);
+        m.segs[1].sects.push(sc);
+        assert_eq!(get(&m, "stat"), None);
+        m.imports[0].name = "_dlsym".into();
+        assert_eq!(get(&m, "stat").as_deref(), Some("!@0:stat$INODE64"));
+        assert_eq!(get(&m, "longjmp").as_deref(), Some("!j0"));
+        assert!(get(&m, "snprintf").is_some_and(|e| e.starts_with("!v3,")));
+        assert_eq!(get(&m, "write"), None);
     }
 }
 

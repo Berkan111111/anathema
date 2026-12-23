@@ -745,7 +745,8 @@ mod tests {
         let mut c = String::from("#include \"aot.h\"\nvoid B_0(cpu_t *c);\n");
         lf.lift_unit(&p.units[0], &mut c);
         std::fs::write(dir.join("lift.c"), c).unwrap();
-        let (s, c) = crate::bridge::emit(&[(0, m.imports[0].name.clone())]);
+        let (s, mut c) = crate::bridge::emit(&[(0, m.imports[0].name.clone())]);
+        c.push_str(&crate::bridge::icsig_table(&[]));
         std::fs::write(dir.join("bridge.s"), s).unwrap();
         std::fs::write(dir.join("bridge.c"), c).unwrap();
         #[allow(unused_mut)]
