@@ -2879,9 +2879,9 @@ mod uefi_app {
             println!("usb handoff: no MCFG, skipped");
             hw.push_str("usb handoff: no MCFG, skipped\n");
         }
-        // display cards with a BAR over 1 GiB (resizable BAR on): macOS's PCI configurator cannot place it, so it is
-        // shrunk to 256 MiB at the same address (rebar.rs). Last thing before the hand-over: the firmware's boot
-        // screen is up and stays where it is. anxrebar=0 leaves the BARs as the firmware set them.
+        // display cards with a BAR over 256 MiB (resizable BAR on): macOS's PCI configurator takes none over 1 GiB and
+        // places all below 4 GiB, so it is shrunk to 256 MiB at the same address (rebar.rs). Last thing before the
+        // hand-over: the firmware's boot screen is up and stays where it is. anxrebar=0 leaves the BARs as they are.
         {
             let mut note = |s: &str| {
                 println!("{}", s);

@@ -9,22 +9,20 @@
 //! has with Resizable BAR off (256 MiB). The address stays, so every bridge window above the card (AMD's and Intel's
 //! cards have a PCIe switch of their own) still holds the BAR, and the boot framebuffer the GOP put into its first
 //! megabytes stays valid. If the framebuffer ends past 256 MiB, the BAR gets 512 MiB or 1 GiB instead, which macOS
-//! takes too. The rule is the size, not the vendor. Only NVIDIA's BARs are shrunk from anything over 256 MiB: NVClean
-//! has NVIDIA's resource manager use no more than that. Only display functions (class 03) are touched, nothing is ever
+//! takes too. The rule is the size, not the vendor: every resizable BAR over 256 MiB, since our boot line (npci=0x3000)
+//! has macOS place all BARs below 4 GiB, where 512 MiB or 1 GiB in one piece is often not free. (NVClean has NVIDIA's
+//! resource manager use only the first 256 MiB anyway.) Only display functions (class 03) are touched, nothing is ever
 //! enlarged, and nothing is put back: the firmware sizes the BARs again on every boot.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub const NVIDIA: u16 = 0x10de;
 /// PCIe extended capability ID of Resizable BAR
 pub const EXT_CAP_REBAR: u16 = 0x15;
-/// The largest BAR macOS takes (IOPCIConfigurator.cpp: MAX_BAR_SIZE, a BAR is refused if it is larger)
-pub const MACOS_MAX: u64 = 1 << 30;
-/// The size every card has with Resizable BAR off
+/// The size every card has with Resizable BAR off, and the largest one left alone
 pub const TARGET: u64 = 256 << 20;
-/// BAR size codes of the control register tried in this order, 256 MiB to 1 GiB: sizes are 1 MiB << code, and the
+/// BAR size codes tried in this order, 256 MiB to 1 GiB (macOS's limit): the sizes are 1 MiB << code, and the
 /// capability register offers a size with bit (code + 4)
 const TARGET_CODES: [u32; 3] = [8, 9, 10];
 
@@ -77,19 +75,14 @@ pub fn entries(c: &mut dyn Config) -> Option<Vec<Entry>> {
     Some((0..n).map(|i| cap + 8 + 8 * i).map(|a| Entry { bar: (c.read32(a) & 7) as u8, ctl_at: a }).collect())
 }
 
-/// The largest BAR the loader leaves alone
-pub fn limit(vendor: u16) -> u64 {
-    if vendor == NVIDIA { TARGET } else { MACOS_MAX }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// not a display controller (class 03, header type 0): never touched
     NotDisplay,
-    /// no 64-bit memory BAR (its low dword): only those can be over 1 GiB
+    /// not a 64-bit memory BAR (its low dword), as every large one is
     BarType(u32),
     SmallEnough(u64),
-    /// no address assigned: nothing to keep, and macOS cannot take it, but there is no place to shrink it at
+    /// no address assigned: no place to shrink it at
     Unassigned(u64),
     /// the address is not a multiple of the size the capability reports: the two disagree, so neither is trusted
     Misaligned { base: u64, size: u64 },
@@ -121,7 +114,7 @@ pub fn describe(bar: u8, o: &Outcome) -> String {
             format!("BAR{} at {:#x} is not aligned to its size {}, left alone", bar, base, size_text(size))
         }
         Outcome::NoTargetSize { size, sizes } => format!(
-            "BAR{} {}: the card does not offer 256 MiB to 1 GiB (sizes {:#010x}), left alone, macOS cannot use it",
+            "BAR{} {}: the card does not offer 256 MiB to 1 GiB (sizes {:#010x}), left alone",
             bar,
             size_text(size),
             sizes
@@ -163,7 +156,7 @@ fn bar64(c: &mut dyn Config, at: u16) -> u64 {
     (c.read32(at) & !0xf) as u64 | (c.read32(at + 4) as u64) << 32
 }
 
-/// Shrinks one resizable BAR of a display card if macOS cannot take it (over `limit`), at the same address. `fb` is the
+/// Shrinks one resizable BAR of a display card over 256 MiB, at the same address. `fb` is the
 /// firmware's framebuffer (address, length). Every value is checked before anything is written, and the result is read
 /// back; a card that does not take the new size is put back as it was. Allocates nothing: the caller holds the TPL.
 pub fn shrink(c: &mut dyn Config, e: Entry, fb: Option<(u64, u64)>) -> Outcome {
@@ -179,7 +172,7 @@ pub fn shrink(c: &mut dyn Config, e: Entry, fb: Option<(u64, u64)>) -> Outcome {
         return Outcome::BarType(0);
     }
     let (lo, hi) = (c.read32(bar), c.read32(bar + 4));
-    if from <= limit(c.read32(0) as u16) {
+    if from <= TARGET {
         return Outcome::SmallEnough(from);
     }
     if lo & 7 != 4 {

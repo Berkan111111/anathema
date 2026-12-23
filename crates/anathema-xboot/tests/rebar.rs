@@ -1,4 +1,4 @@
-use anathema_xboot::rebar::{describe, entries, find_ext_cap, shrink, Config, Entry, Outcome, MACOS_MAX, TARGET};
+use anathema_xboot::rebar::{describe, entries, find_ext_cap, shrink, Config, Entry, Outcome, TARGET};
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -214,15 +214,11 @@ fn every_window_above_the_card_still_holds_its_bars() {
 }
 
 #[test]
-fn shrinks_only_what_macos_cannot_take() {
-    // 1 GiB is macOS's limit; NVIDIA's BAR1 goes to 256 MiB from any larger size
-    let mut c = Card::arc(0xbe_0000_0000, MACOS_MAX);
-    assert_eq!(c.run(None), [(2, Outcome::SmallEnough(GIB))]);
-    assert!(c.writes.is_empty());
-    let mut c = Card::arc(0xbe_0000_0000, 2 * GIB);
-    assert!(matches!(c.run(None)[0].1, Outcome::Shrunk { to: TARGET, .. }));
-    let mut c = Card::gb206(0x10_0000_0000, 512 * MIB);
-    assert!(matches!(c.run(None)[0].1, Outcome::Shrunk { to: TARGET, .. }));
+fn shrinks_every_size_over_256_mib() {
+    for size in [512 * MIB, GIB, 2 * GIB, 4 * GIB, 8 * GIB] {
+        let mut c = Card::arc(0xbe_0000_0000, size);
+        assert!(matches!(c.run(None)[0].1, Outcome::Shrunk { from, to: TARGET, .. } if from == size));
+    }
     let mut c = Card::gb206(0xe000_0000, 256 * MIB);
     assert_eq!(c.run(None), [(1, Outcome::SmallEnough(256 * MIB))]);
     assert!(c.writes.is_empty());
