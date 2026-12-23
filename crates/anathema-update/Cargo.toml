@@ -14,7 +14,7 @@ name = "anathema-update-helper"
 path = "src/main.rs"
 
 [dependencies]
-# what a new home looks like, for the repair of older installs
+# what a new home looks like, for the one-time repair of an existing home
 anathema-rootapply = { path = "../anathema-rootapply" }
 # the loader's own rules for which file on the boot partition is ours
 anathema-xboot = { path = "../anathema-xboot" }

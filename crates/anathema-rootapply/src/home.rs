@@ -1,5 +1,5 @@
 //! What a new home looks like on macOS 27.3: folders and modes as `createhomedir` and the first login leave them. The
-//! installers and the repair of older installs (anathema-update) take them from here.
+//! installers and the one-time repair of an existing home (anathema-update) take them from here.
 
 /// A folder below the home, the mode of a new one, and whether it holds an empty `.localized` (the Finder then shows its
 /// name in the user's language). Parents come before their children.

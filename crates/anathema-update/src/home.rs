@@ -1,6 +1,6 @@
-//! Repairs the first account's home, once. Installers up to 2026-12 made it, and its Library, readable for every other
-//! account of the PC and left out some of the folders macOS puts into a new home; later ones only lack its access
-//! control lists, which the installer can't write.
+//! Brings the first account's home to what macOS 27.3 gives a new account, once: the home and its Library are private to
+//! their owner, Public and its Drop Box stay reachable for the other accounts, and the standard folders are there with their
+//! access control lists (which the installer can't write).
 //!
 //! It runs as root inside a folder the user controls, so every step goes from an open folder to the next name without
 //! following links. A mode is changed only where it is exactly what our installer set, nothing else is touched, and
@@ -17,9 +17,9 @@ use std::path::Path;
 
 /// The account the installer made.
 pub const FIRST_UID: u32 = 501;
-/// The mode our installer gave the home and the folders in it that weren't container roots.
+/// The mode the installer set before this repair existed; only a folder with exactly this mode is changed.
 const OLD_MODE: u32 = 0o755;
-/// Made by the installer with [`OLD_MODE`] by mistake. Others with that mode were made by the user or a program.
+/// The folders the repair may close. Others with the old mode were made by the user or a program and stay as they are.
 const OURS: &[&str] = &["Library", "Library/Caches", "Library/Preferences"];
 /// Folders a new home gets. The others come with the first login or don't matter to anyone.
 const RESTORED: &[&str] = &["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public", "Public/Drop Box"];
