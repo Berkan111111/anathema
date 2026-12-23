@@ -29,6 +29,7 @@ struct place { const char *file, *function; long line, column; void *where; };
 @end
 
 int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
   @autoreleasepool {
     PQLConnection *c = [PQLConnection new];
     printf("1 %s\n", [c execute:@"pragma none"].UTF8String);

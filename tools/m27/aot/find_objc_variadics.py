@@ -30,7 +30,7 @@ def variadic(b):
         if b[i:i + 4] == b"\xf3\x0f\x1e\xfa":
             i += 4
             continue
-        if b[i] == 0x66:
+        if b[i] in (0x66, 0xf2, 0xf3):
             i += 1
         wide = False
         if b[i] & 0xf0 == 0x40:
@@ -43,7 +43,7 @@ def variadic(b):
         if op & 0xf8 == 0xb8 and not wide:
             i += 4
             continue
-        if op == 0x0f and b[i] in (0x28, 0x29, 0x57, 0x1f):
+        if op == 0x0f and b[i] in (0x10, 0x11, 0x1f, 0x28, 0x29, 0x57, 0x6f, 0x7e, 0x7f, 0xd6):
             op = 0x89
             i += 1
         imm = {0x83: 1, 0x81: 4, 0xc7: 4}.get(op, 0)

@@ -39,6 +39,11 @@ static signed char wait_for(u64 self, u64 sel, double t, float u, int n, ...) {
     snprintf(text, sizeof text, "%g %g %d %llu %llu", t, u, n, (unsigned long long)p, (unsigned long long)q);
     return -1;
 }
+static u64 spill(u64 self, u64 sel, double t, const char *f, ...) {
+    volatile double keep = t; /* saved among the prologue's moves */
+    va_list a; va_start(a, f); vsnprintf(text, sizeof text, f, a); va_end(a);
+    return keep * 100;
+}
 typedef struct { u64 w[5]; } P;
 static void at(u64 self, u64 sel, P p, u64 level, const char *f, ...) {
     int n = snprintf(text, sizeof text, "%llu %llu %llu: ", (unsigned long long)p.w[0], (unsigned long long)p.w[4], (unsigned long long)level);
@@ -63,6 +68,7 @@ static method methods[] = {
     { "write:", "v24@0:8r*16", inject },
     { "total:", "Q24@0:8@16", total },
     { "wait:or:count:", "c32@0:8d16f24i28", wait_for },
+    { "after:write:", "Q32@0:8d16r*24", spill },
     { "at:level:text:", "v72@0:8{?=QQQQQ}16Q56@64", at },
     { "a:b:c:d:e:f:g:", "Q68@0:8Q16Q24Q32Q40Q48Q56i64", nine },
     { "same:", "@24@0:8@16", same_name },
@@ -244,6 +250,10 @@ int main(void) {
     ((float *)&c->v[1])[0] = .25f;
     send(c);
     check("double, float and int before the variadic part, a BOOL result", !strcmp(text, "0.5 0.25 2 11 12") && (u32)c->x[0] == 0xffffffff);
+    c = message("after:write:", cf, 0, 0, 2, bits(8.5), 6ull);
+    c->v[0].df[0] = .25;
+    send(c);
+    check("a double before a C format", !strcmp(text, "8.5 6") && c->x[0] == 25);
     static const P place = {{ 1, 2, 3, 4, 5 }};
     c = message("at:level:text:", &place, (void *)9, objf + 1, 4, "x", 1ull, bits(4), "y");
     send(c);

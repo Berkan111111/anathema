@@ -972,7 +972,7 @@ static int variadic_code(const u8 *p) {
             continue;
         }
         int wide = 0, imm = 0;
-        if (*p == 0x66) p++;
+        if (*p == 0x66 || *p == 0xf2 || *p == 0xf3) p++; /* movsd and movss keep a fixed argument */
         if ((*p & 0xf0) == 0x40) wide = *p++ & 8;
         u8 op = *p++;
         if ((op & 0xf8) == 0x50) continue; /* push */
@@ -980,7 +980,7 @@ static int variadic_code(const u8 *p) {
             p += 4;
             continue;
         }
-        if (op == 0x0f && (*p == 0x28 || *p == 0x29 || *p == 0x57 || *p == 0x1f)) {
+        if (op == 0x0f && strchr("\x10\x11\x1f\x28\x29\x57\x6f\x7e\x7f\xd6", (char)*p) && *p) { /* moves, xorps, nop */
             p++;
             op = 0x89;
         }
