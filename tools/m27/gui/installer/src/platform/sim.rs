@@ -127,6 +127,8 @@ pub struct Sim {
     /// tests: the cable or the access point is gone, and the router does not hand out addresses (yet)
     pub no_link: AtomicBool,
     pub no_answer: AtomicBool,
+    /// tests: nothing beyond the router answers, so the core's downloads fail
+    no_internet: PathBuf,
     /// the interfaces that are asked for an address and have none
     asking: Mutex<std::collections::HashSet<String>>,
     wifi_joined: AtomicBool,
@@ -147,12 +149,21 @@ pub struct Sim {
 }
 
 impl Sim {
+    /// Tests: whether anything beyond the router answers.
+    pub fn set_internet(&self, there: bool) {
+        if there {
+            let _ = std::fs::remove_file(&self.no_internet);
+        } else {
+            std::fs::write(&self.no_internet, b"").expect("the simulated PC's folder");
+        }
+    }
+
     pub fn new(sc: Scenario) -> Sim {
         // one folder for each simulated PC: tests run many of them in one process, at the same time
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -425,6 +436,7 @@ impl Platform for Sim {
     fn core(&self) -> CoreCmd {
         let me = std::env::current_exe().unwrap_or_default();
         let mut env = vec![("FAKE_CORE_SPEED".to_string(), self.sc.speed.to_string())];
+        env.push(("FAKE_CORE_NO_INTERNET".into(), self.no_internet.display().to_string()));
         if let Some(f) = &self.sc.fail {
             env.push(("FAKE_CORE_FAIL".into(), f.clone()));
         }
