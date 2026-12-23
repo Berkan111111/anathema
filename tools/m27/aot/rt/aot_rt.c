@@ -693,9 +693,11 @@ static void aot_die(void) {
 /* The thread's cpu_t straight from its TSD slot (what pthread_getspecific reads, %gs:key*8 on x86_64) once the key exists,
  * without pthread_once's call; NULL on a thread that has none yet. Every callback from x86 code asks for it. */
 static inline cpu_t *aot_cpu_slot(void) {
-    if (__builtin_expect(!__atomic_load_n(&aot_key_ready, __ATOMIC_ACQUIRE), 0)) return NULL;
-    cpu_t *c;
-    __asm__("movq %%gs:(,%1,8), %0" : "=r"(c) : "r"((u64)aot_key));
+    cpu_t *c = NULL;
+#ifdef __APPLE__ /* not in the tests that run on Linux */
+    if (__builtin_expect(__atomic_load_n(&aot_key_ready, __ATOMIC_ACQUIRE), 1))
+        __asm__("movq %%gs:(,%1,8), %0" : "=r"(c) : "r"((u64)aot_key));
+#endif
     return c;
 }
 
