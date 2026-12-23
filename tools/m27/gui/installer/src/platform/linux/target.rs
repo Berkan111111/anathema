@@ -1051,6 +1051,12 @@ enum Scan {
     Unclear(String),
 }
 
+/// Whether a drive without a GPT may start a system: a partition marked active (Windows in BIOS mode, older Linux), or
+/// an EFI system partition in an MBR table. The installer reads neither kind, so it must not say that nothing is there.
+fn mbr_may_start(sector: &[u8]) -> bool {
+    sector.len() >= 512 && sector[510..512] == [0x55, 0xaa] && sector[446..510].chunks_exact(16).any(|p| (p[0] == 0x80 && p[4] != 0) || p[4] == 0xef)
+}
+
 /// Loader files that say which system they are, most telling first.
 const KNOWN: &[(&str, &str, &str)] = &[
     // first: where OpenCore is, it is usually what the PC starts, and it starts the others
@@ -1073,7 +1079,16 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     let mut found: Vec<(usize, Found)> = vec![];
     for d in disks::list().iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
         let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
-        let Ok(table) = read_table(&dev, d.size / SECTOR) else { continue };
+        let Ok(table) = read_table(&dev, d.size / SECTOR) else {
+            let mut first = [0u8; 512];
+            // not "no other system": a table this installer does not work with (copies that differ, a hybrid MBR, BIOS
+            // mode) or cannot read (4K sectors) can still start one
+            let holds_one = !d.systems.is_empty() || matches!(d.refusal, Some(crate::model::Refusal::Sector(_)));
+            if d.bus != Bus::Usb && (holds_one || dev.read_exact_at(&mut first, 0).is_ok() && mbr_may_start(&first)) {
+                unclear.get_or_insert_with(|| d.friendly());
+            }
+            continue;
+        };
         for e in table.used().into_iter().filter(|e| e.kind == ESP_GUID && e.name != NAME_ESP) {
             let at = Path::new("/run/anathema/other-esp");
             if fs::create_dir_all(at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &dev_of(&d.id, e.number).display().to_string(), &at.display().to_string()]).is_err() {
@@ -1246,6 +1261,19 @@ mod tests {
     fn a_partition_belongs_to_exactly_one_drive() {
         assert!(slave_is_on("sda3", "sda") && slave_is_on("nvme0n1p3", "nvme0n1") && slave_is_on("vdb12", "vdb"));
         assert!(!slave_is_on("sdaa3", "sda") && !slave_is_on("sda", "sda") && !slave_is_on("nvme0n1p3", "nvme0n2") && !slave_is_on("sdb1", "sda"));
+    }
+
+    #[test]
+    fn a_system_that_starts_in_bios_mode_is_not_overlooked() {
+        let mbr = |status: u8, kind: u8| {
+            let mut s = vec![0u8; 512];
+            (s[446], s[450], s[510], s[511]) = (status, kind, 0x55, 0xaa);
+            s
+        };
+        assert!(mbr_may_start(&mbr(0x80, 7)), "Windows in BIOS mode");
+        assert!(mbr_may_start(&mbr(0, 0xef)), "an EFI system partition in an MBR table");
+        assert!(!mbr_may_start(&mbr(0, 7)), "a data drive");
+        assert!(!mbr_may_start(&vec![0; 512]) && !mbr_may_start(&[]));
     }
 
     #[test]
