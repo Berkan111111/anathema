@@ -1177,12 +1177,18 @@ impl App {
             } else {
                 w::numbered(ui, 1, "Restart, and take out the installer’s USB drive.", "Pull it out when the screen goes dark, so the PC starts from its own drive. If you started over the network, there is nothing to remove.");
             }
+            // with another system still starting first, how to reach macOS comes before what its first start is like
+            if let Some(t) = i.outcome.as_ref().and_then(|o| installed_other_first(o, &self.snap.vendor)) {
+                w::notice(ui, Tone::Note, "", &t, |_| {});
+            }
             w::numbered(ui, 2, "Give the first start a few minutes.", "macOS sets itself up the first time. The screen may stay on the progress bar for a while.");
             w::numbered(ui, 3, &format!("Log in as {user}."), "Use the password you chose here.");
         });
         if let Some(o) = &i.outcome {
-            // another system is in this PC: what starts, as the firmware kept it
-            w::notice(ui, Tone::Note, "", &start_text(o, &self.snap.vendor), |_| {});
+            // another system is in this PC: what starts, as the firmware kept it (said above where that one still does)
+            if installed_other_first(o, &self.snap.vendor).is_none() {
+                w::notice(ui, Tone::Note, "", &start_text(o, &self.snap.vendor), |_| {});
+            }
         } else if matches!(i.place, Place::Beside(_)) {
             w::para(ui, Type::Small, INK2, &after_beside_text(i.boot_entry.as_ref()));
         }
