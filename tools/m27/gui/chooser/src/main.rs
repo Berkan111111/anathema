@@ -5,8 +5,7 @@
 //!     way it always does. Its boot path is not changed, which BitLocker would notice.
 //!   - macOS: the loader beside this file is started.
 //!
-//! With no other system it starts macOS at once. When anything is wrong it shows the menu and waits: it never loops
-//! and never leaves a black screen.
+//! When anything is wrong it shows the menu and waits: it never loops and never leaves a black screen.
 #![cfg_attr(target_os = "uefi", no_main)]
 #![cfg_attr(target_os = "uefi", no_std)]
 

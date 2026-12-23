@@ -31,7 +31,7 @@ fn file_exists(device: Handle, path: &str) -> bool {
     read(device, path, 1).is_some()
 }
 
-/// The first `max` bytes of a file on a volume.
+/// The first `max` bytes of a file on a volume. None for an empty file too.
 fn read(device: Handle, path: &str, max: usize) -> Option<Vec<u8>> {
     let mut fs = boot::open_protocol_exclusive::<SimpleFileSystem>(device).ok()?;
     let mut root = fs.open_volume().ok()?;
@@ -355,14 +355,10 @@ pub fn run() -> Status {
     let mut note = String::new();
     if let (None, Some(s)) = (other, settings.as_ref()) {
         note = format!("{} was not found.", s.name);
-    } else if settings.is_none() && own.is_some_and(|d| read(d, SETTINGS, 1).is_some()) {
+    } else if settings.is_none() {
+        // the installer puts this menu only where another system is, and always with settings: none, or an empty file,
+        // is damage. Starting macOS would be a choice nobody made
         note = "The start-up settings could not be read.".into();
-    }
-    // nothing to choose and nothing wrong
-    if settings.is_none() && note.is_empty() {
-        if let Some(status) = macos(&mut screen) {
-            note = format!("macOS could not be started ({status:?}).");
-        }
     }
     // OpenCore is never started from here: it cannot be started twice, and stops the PC when it is
     let direct_ok = settings.as_ref().is_some_and(|s| !is_opencore(&s.path));
