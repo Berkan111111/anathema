@@ -121,3 +121,6 @@ more than another entry.
 | FJCVTZS (every JavaScript engine) was a trap | `main` | `difftest/cases/`: intops.c |
 | `brk`, `udf` and a call through NULL raised SIGABRT: now SIGTRAP, SIGILL and SIGSEGV | `main` | `difftest/cases/`: traps.c |
 | a program's own SIGILL handler got the traps of entries without room | `main` | `noroom_test.c` under difftest |
+| a `__text` whose last function has at most 3 instructions was taken for the stub right after it; when it returns a struct, every call of that stub's import passed x8 as a hidden first argument | `main` | `short_last_test.c` |
+| a function pointer variable that starts out as an import (`int (*op)(int) = toupper;`): calls through it always went to that import, whatever the program stored there later | `main` | `fnptr_var_test.c` |
+| C functions whose arguments or results need converting, called through a pointer: a variadic one (`log = printf`), one with a `va_list`, a narrow result, `longjmp` (libpng), and what `dlsym` gave (`printf`, `open`, `stat`). Not found: a name the program puts together itself | `main` | `fnptr_call_test.c` |

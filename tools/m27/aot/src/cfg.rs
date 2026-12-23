@@ -937,7 +937,7 @@ impl Program {
                     V::Const(c) => {
                         let slot = (c as i64 + off) as u64;
                         match m.fixups.get(&slot) {
-                            Some(Fixup::Bind { import, addend: 0 }) => V::Got(*import),
+                            Some(Fixup::Bind { import, addend: 0 }) if !m.writable(slot) => V::Got(*import),
                             // the address of a label out of the constant pool: `goto *(&&x + t[k])` (interpreters,
                             // with a table of label differences) has it for the base its entries are added to
                             Some(Fixup::Rebase { .. }) if m.sect_at(slot).is_some_and(|s| s.name == "__const") => match m.ptr_at(slot) {
@@ -953,8 +953,9 @@ impl Program {
             }
             // `nop; ldr x16, slot; br x16`: what the linker makes of adrp + ldr when the slot is near
             Insn::Ld { size: 3, sext: 0, rt, addr: Addr::Lit { off }, .. } => {
-                let v = match m.fixups.get(&((a as i64 + off) as u64)) {
-                    Some(Fixup::Bind { import, addend: 0 }) => V::Got(*import),
+                let slot = (a as i64 + off) as u64;
+                let v = match m.fixups.get(&slot) {
+                    Some(Fixup::Bind { import, addend: 0 }) if !m.writable(slot) => V::Got(*import),
                     _ => V::Unk,
                 };
                 set(r, rt, v)
@@ -1157,10 +1158,17 @@ fn async_import(name: &str) -> bool {
 impl Program {
     /// The import a branch to `t` reaches when `t` is a stub (`adrp; ldr; br`).
     pub fn stub_import(&self, t: u64) -> Option<usize> {
-        (0..4).map(|k| t + 4 * k).find_map(|a| match (self.insns.get(&a).map(|x| &x.1), self.resolved.get(&a)) {
-            (Some(Insn::Br { .. }), Some(Resolved::Import(i))) => Some(*i),
-            _ => None,
-        })
+        // Only what a stub is made of on the way: the last function of __text can be a `ret` or a `b` right before the
+        // first stub, and was taken for it (its callers' x8 then made another import a struct-return one).
+        for a in (0..4).map(|k| t + 4 * k) {
+            match (self.insns.get(&a).map(|x| &x.1), self.resolved.get(&a)) {
+                (Some(Insn::Br { .. }), Some(Resolved::Import(i))) => return Some(*i),
+                (Some(Insn::Adrp { .. } | Insn::Adr { .. } | Insn::Ld { size: 3, .. } | Insn::AddSubImm { .. } | Insn::Hint { .. }), _)
+                    if a == t || !self.starts.contains(&a) => {}
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// True if the function at `entry` is certainly not a Swift async function: some way out of it is a `ret` or a
@@ -1739,6 +1747,36 @@ pub(crate) mod tests {
         let first = |code: &[u32]| Program::build(&image(code)).insns[&CODE].1.clone();
         assert!(matches!(first(&[SQADD, RET]), Insn::VInt { op: IOp::Sqadd, .. }));
         assert_eq!(first(&[SQADD, MRS_FPSR, RET]), Insn::VInterp { word: SQADD });
+    }
+
+    #[test]
+    fn a_function_pointer_variable_that_starts_as_an_import_is_no_import() {
+        // `int (*op)(int) = toupper;` in __data: the program may store another function there
+        let mut m = image(&[ADRP_X8_GOT, LDR_X8_SLOT, BLR_X8, RET]);
+        let slot = *m.fixups.iter().find(|f| matches!(f.1, Fixup::Bind { .. })).unwrap().0;
+        assert!(matches!(Program::build(&m).resolved.get(&(CODE + 8)), Some(Resolved::Import(0))));
+        m.segs[1].name = "__DATA".into();
+        m.segs[1].sects.push(Sect {
+            seg: "__DATA".into(),
+            name: "__data".into(),
+            addr: slot & !0xff,
+            size: 0x100,
+            offset: 0,
+            align: 0,
+            flags: 0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+        });
+        assert!(Program::build(&m).resolved.is_empty());
+    }
+
+    #[test]
+    fn a_short_function_before_the_first_stub_is_no_stub() {
+        // `ret` (or a tail call) as the last function of __text, then a stub: adrp, ldr, br
+        let p = Program::build(&image(&[RET, ADRP_X8_GOT, LDR_X8_SLOT, 0xd61f_0100]));
+        assert_eq!(p.stub_import(CODE + 4), Some(0));
+        assert_eq!(p.stub_import(CODE), None);
     }
 
     #[test]

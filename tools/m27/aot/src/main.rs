@@ -846,7 +846,9 @@ fn real_main() -> Result<(), String> {
         eprintln!("m27aot: note: these get the address of their caller's stack arguments, like a va_list would be; passed on as it is (import, argument): {odd:?}");
     }
     std::fs::write(work.join("decls.h"), &decls).map_err(|e| e.to_string())?;
+    let icsig = bridge::icsig_entries(&m);
     let (mut bs, mut bc) = bridge::emit(&imps);
+    bc.push_str(&bridge::icsig_table(&icsig));
     let all_names: Vec<&str> = m.imports.iter().map(|i| i.name.as_str()).collect();
     let (rs, rc) = bridge::emit_regarg(&all_names);
     bs.push_str(&rs);
@@ -1031,7 +1033,7 @@ fn real_main() -> Result<(), String> {
             swiftpk: vec![],
             valist: vec![],
             regarg: vec![],
-            icsig: bridge::icsig_entries(),
+            icsig,
         };
         let bo = if parts & 4 != 0 { Some(clif::bridges(&imps, &hinted, &all_names, &mut g)?) } else { None };
         let go = glue::emit(&g)?;
