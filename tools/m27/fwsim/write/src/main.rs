@@ -44,7 +44,7 @@ fn main() {
         "other" | "macos" => {
             let (p, o) = (place(3), place(9));
             let esp = bootmove::Esp { number: p.0, first_lba: p.1, sectors: p.2, unique: p.3 };
-            let other = efi::Loader { label: a[7].clone(), partition: o.0, first_lba: o.1, sectors: o.2, unique: o.3, path: a[8].clone() };
+            let other = efi::Loader { label: a[7].clone(), partition: o.0, first_lba: o.1, sectors: o.2, unique: o.3, path: a[8].clone(), mbr: false };
             eprintln!("{:?}", efi::arrange(vars, &esp.option(efi::OWN_PATH), esp.unique, &other, a[1] == "macos"));
             print!("{}", bootmove::settings(&other, &format!("{} on a test drive", a[7]), a[1] == "macos"));
         }
