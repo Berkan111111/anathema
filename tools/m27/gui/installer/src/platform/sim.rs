@@ -199,6 +199,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "11".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sda".into(),
@@ -214,6 +215,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "12".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sdb".into(),
@@ -229,6 +231,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "13".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sdc".into(),
@@ -244,6 +247,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "14".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sdd".into(),
@@ -259,6 +263,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "15".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
     ]
 }
@@ -396,7 +401,7 @@ impl Platform for Sim {
         }
         d[2].unrecognised = self.sc.unrecognised;
         if self.sc.blank_usb {
-            d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false });
+            d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false, guid: String::new() });
         }
         if self.sc.no_disks {
             d.retain(|d| d.refusal.is_some());

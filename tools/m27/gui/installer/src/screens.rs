@@ -782,6 +782,9 @@ impl App {
                     picked = Some(d.clone());
                 }
                 // what a card cannot hold, because a card is one big button: the choices under the chosen drive
+                if let Some(note) = copy_note(&disks, d).filter(|_| selected) {
+                    w::notice(ui, Tone::Note, "There are two of this drive.", &note, |_| {});
+                }
                 if selected && !regions.is_empty() {
                     ui.horizontal(|ui| {
                         ui.add_space(S12);
@@ -1308,6 +1311,16 @@ fn suggest_user(full: &str) -> String {
 pub fn which_drive(d: &Disk) -> String {
     let serial: Vec<char> = d.serial.trim().chars().collect();
     format!("{}  /  {}  /  serial ending {}", d.model, bus_name(d), serial[serial.len().saturating_sub(6)..].iter().collect::<String>())
+}
+
+/// A copy of this drive is in the PC too: easy to take one for the other, and perhaps the two halves of a mirror.
+pub fn copy_note(all: &[Disk], d: &Disk) -> Option<String> {
+    let end = |d: &Disk| {
+        let s: Vec<char> = d.serial.trim().chars().collect();
+        s[s.len().saturating_sub(6)..].iter().collect::<String>()
+    };
+    let names: Vec<String> = copies(all, d).iter().map(|o| format!("the {} with the serial number ending in {}", o.friendly(), end(o))).collect();
+    (!names.is_empty()).then(|| format!("This drive has a copy in this PC: {}. This one’s serial number ends in {}. They may belong together as a mirror (RAID): then changing one damages both. Go on only if you know that they don’t, and that this is the right one.", names.join(" and "), end(d)))
 }
 
 pub fn bus_name(d: &Disk) -> &'static str {
