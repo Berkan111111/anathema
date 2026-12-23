@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use anathema_start_menu::*;
 use core::fmt::Write;
 use core::time::Duration;
-use uefi::boot::{self, LoadImageSource, SearchType};
+use uefi::boot::{self, LoadImageSource, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::prelude::*;
 use uefi::proto::console::gop::{BltOp, BltPixel, BltRegion, GraphicsOutput};
 use uefi::proto::console::text::{Key, ScanCode};
@@ -219,7 +219,13 @@ struct Screen {
 
 impl Screen {
     fn open() -> Screen {
-        let gop = boot::get_handle_for_protocol::<GraphicsOutput>().ok().and_then(|h| boot::open_protocol_exclusive::<GraphicsOutput>(h).ok());
+        // Not exclusively: that takes the screen away from the firmware's own text console, for the program started from
+        // here too. On a real PC the console then reports an error for every line, and the loader died of its first one
+        let gop = boot::get_handle_for_protocol::<GraphicsOutput>().ok().and_then(|handle| {
+            let params = OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
+            // the screen is only drawn to; it goes away only with the PC
+            unsafe { boot::open_protocol::<GraphicsOutput>(params, OpenProtocolAttributes::GetProtocol) }.ok()
+        });
         Screen { gop }
     }
 
