@@ -74,7 +74,7 @@ pub fn parse(text: &str) -> Option<Settings> {
                 };
                 default = true;
             }
-            "name" => s.name = value.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect(),
+            "name" => s.name = value.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(80).collect(),
             "part" => {
                 if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return None;
@@ -103,7 +103,7 @@ pub struct Unread {
 
 pub fn parse_unread(text: &str) -> Option<Unread> {
     let value = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='));
-    let on: String = value("unread")?.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect();
+    let on: String = value("unread")?.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(80).collect();
     (!on.is_empty()).then(|| Unread { on, old: value("why") == Some("old"), macos: value("default") == Some("macos") })
 }
 
@@ -371,6 +371,13 @@ mod tests {
         for bad in ["", "default=other", "default=both\nname=a\npart=00000000000000000000000000000000\npath=\\a", "default=other\nname=a\npart=zz\npath=\\a"] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_drive_named_with_its_serial_number_keeps_its_whole_name() {
+        let name = "Windows Boot Manager on 2 TB Western Digital drive (serial ending 512345)";
+        let s = Settings { macos_first: false, name: name.into(), partition: [1; 16], path: "\\a".into() };
+        assert_eq!(parse(&write(&s)).unwrap().name, name);
     }
 
     #[test]
