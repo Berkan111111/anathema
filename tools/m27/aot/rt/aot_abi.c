@@ -90,6 +90,19 @@ static const char *parse_into(const char *p, aty *into, u16 *off) {
     return p;
 }
 
+/* A run of bitfields after `off`; returns the offset behind it. @encode has their widths, not their declared type, so this
+ * takes the smallest integers that hold the run, on their own alignment: {?=fffs{?=b3b1b1b11}} (TemplateUI's lengths) is
+ * 16 bytes, returned in x0 and x1. With a byte or more for each field it came to 20, a result in memory: the bridge wrote
+ * it to whatever x8 still held (Books: over a string, which crashed later when it was released). */
+static u16 add_bits(aty *t, u16 off, unsigned bits) {
+    u16 n = (u16)((bits + 7) / 8), a = n <= 1 ? 1 : n <= 2 ? 2 : n <= 4 ? 4 : n <= 8 ? 8 : 4;
+    n = (u16)((n + a - 1) & ~(a - 1));
+    off = (u16)((off + a - 1) & ~(a - 1));
+    if (a > t->align) t->align = a;
+    for (u16 o = 0; o < n; o += a) add_leaf(t, (u16)(off + o), K_INT, (u8)a);
+    return (u16)(off + n);
+}
+
 static const char *parse_type(const char *p, aty *t) {
     memset(t, 0, sizeof *t);
     p = skip_quals(p);
@@ -123,7 +136,7 @@ static const char *parse_type(const char *p, aty *t) {
         t->kind = K_INT; t->size = t->align = 8;
         break;
     }
-    case 'b': /* bitfield in a struct: approximate as int of ceil(n/8) bytes */
+    case 'b': /* a bitfield in a union (in a struct: add_bits): an int of ceil(n/8) bytes */
         { int n = atoi(p); p = skip_digits(p); t->kind = K_INT; t->size = (u16)((n + 7) / 8); t->align = 1; }
         break;
     case '[': {
@@ -157,6 +170,16 @@ static const char *parse_type(const char *p, aty *t) {
         u16 off = 0, maxsz = 0;
         while (*p && *p != close) {
             if (*p == '"') { p++; while (*p && *p != '"') p++; if (*p) p++; continue; }
+            if (!is_union && *p == 'b') { /* bitfields next to each other share their bytes */
+                unsigned bits = 0;
+                while (*p == 'b') {
+                    bits += (unsigned)atoi(p + 1);
+                    p = skip_digits(p + 1);
+                    if (*p == '"') { p++; while (*p && *p != '"') p++; if (*p) p++; }
+                }
+                if (bits) off = add_bits(t, off, bits);
+                continue;
+            }
             u16 o = is_union ? 0 : off;
             aty sub;
             const char *q = parse_type(p, &sub);
