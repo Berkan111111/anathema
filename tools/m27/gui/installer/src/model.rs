@@ -950,6 +950,9 @@ pub struct State {
     /// could write, and goes out again only when it is known that nothing was written. Every sentence about whether a
     /// drive was erased asks this list.
     pub written: Vec<DriveKey>,
+    /// "Change which system starts first" was used: Some(true) when it was done, Some(false) when it stopped with a
+    /// problem and may have changed a part
+    pub boot_changed: Option<bool>,
     pub net: NetState,
     pub hw: HwCheck,
     pub licence: Licence,
@@ -968,7 +971,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
+        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], boot_changed: None, net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 

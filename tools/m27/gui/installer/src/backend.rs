@@ -285,6 +285,7 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
             let disks = sh.platform.disks();
             sh.set(|s| {
                 s.disks = disks;
+                s.boot_changed = Some(r.is_ok() || s.boot_changed == Some(true));
                 s.boot_move = r.map(BootMove::Done).unwrap_or_else(BootMove::Failed);
             });
         }),

@@ -1270,3 +1270,18 @@ fn the_version_is_shown_with_the_name_of_the_release() {
     assert_eq!(v.version_words(), wanted);
     assert!(v.plain_line().starts_with(&format!("Anathema {wanted}, macOS ")), "{}", v.plain_line());
 }
+
+/// "Shut down" after changing which system starts first must not say that nothing was changed.
+#[test]
+fn shutting_down_after_changing_what_starts_first_does_not_say_nothing_changed() {
+    let mut st = stage("speed=900,other");
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    st.app.backend.send(Cmd::Disks);
+    st.wait("the disks", |s| s.disks_loaded).unwrap();
+    assert_eq!(st.app.power_question(), "Nothing on this PC has been changed.");
+    let d = st.app.backend.state(|s| s.disks[0].clone());
+    st.app.backend.send(Cmd::BootMove(d, Some(Start::MacOs)));
+    st.wait("the change", |s| matches!(s.boot_move, BootMove::Done(_))).unwrap();
+    let said = st.app.power_question();
+    assert!(said.starts_with("Your change to which system starts first is kept."), "{said}");
+}

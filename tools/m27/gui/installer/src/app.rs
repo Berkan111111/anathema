@@ -143,6 +143,7 @@ pub struct Snap {
     pub other: OtherSystem,
     pub vendor: String,
     pub written: Vec<DriveKey>,
+    pub boot_changed: Option<bool>,
     pub media: Option<std::path::PathBuf>,
 }
 
@@ -448,6 +449,8 @@ impl App {
             (_, (true, false)) => "The drive was erased and has no system on it. Nothing else in this PC was changed.",
             // beside other systems, after "Start over", or on a drive that was chosen before this one
             _ if !self.snap.written.is_empty() => "What the installer already changed on the drive you chose stays that way. Nothing else in this PC was changed.",
+            _ if self.snap.boot_changed == Some(true) => "Your change to which system starts first is kept. Nothing else on this PC was changed.",
+            _ if self.snap.boot_changed == Some(false) => "Changing which system starts first ran into a problem, and a part of it may have been changed. Your files and your other systems were not erased. You can try the change again.",
             _ => "Nothing on this PC has been changed.",
         }
     }
@@ -1396,7 +1399,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), vendor: s.vendor.clone(), written: s.written.clone(), media: s.media.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.
