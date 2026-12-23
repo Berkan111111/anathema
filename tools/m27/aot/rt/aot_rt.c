@@ -1675,7 +1675,7 @@ void aot_icall(cpu_t *c, u64 target) {
  * document is a UsdDocument. Without the library a class is nil (isKindOfClass: says no), a function returns 0 and a
  * constant is 0, so only the feature is missing. The blob's layout: link.rs lazy_load_for_x86. */
 void _dyld_lazy_load(u32 *loaded, const void *mh);
-bool dlopen_preflight(const char *);
+_Bool dlopen_preflight(const char *);
 void aot_dyld_lazy_load(u32 *loaded, const void *mh) {
     const u8 *base = mh, *p = base + 32, *info = NULL;
     u64 text = 0, linkedit = 0; /* linkedit: what to add to a file offset in there */
