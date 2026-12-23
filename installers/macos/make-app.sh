@@ -54,6 +54,8 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 # The Licenses sheet: our licence and the repo's third party notices. The fonts' licences are already in Fonts/.
 cp ../../LICENSE "$APP/Contents/Resources/LICENSE"
 cp ../../THIRD_PARTY.md "$APP/Contents/Resources/THIRD_PARTY.txt"
+# the crates in anathema-flash
+cp ../../THIRD_PARTY_CRATES.txt "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
