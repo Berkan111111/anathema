@@ -127,9 +127,10 @@ struct Preferences {
     }
 }
 
-/// Asks for the attach-logs sheet. A new value each time, so `.sheet(item:)` shows it fresh.
-struct AttachLogsRequest: Identifiable {
+/// The sheet with the list of logs. A new value each time, so `.sheet(item:)` shows it fresh.
+struct LogSheet: Identifiable {
     let id = UUID()
+    var bundle: LogBundle
 }
 
 @Observable @MainActor
@@ -182,11 +183,15 @@ final class CompanionModel {
     var install: InstallPhase = .idle
     /// The restart request was refused: the screen then says to use the Apple menu.
     var restartFailed = false
-    var attachLogs: AttachLogsRequest?
-    var logFiles: [LogFile] = []
-    var unticked: Set<String> = []
-    var collectedFolder: URL?
-    var collectError: String?
+    var logSheet: LogSheet?
+    var collectingLogs = false
+    var logSaved: URL?
+    var logError: String?
+    /// The file of the sheet that is being read.
+    var openLog: String?
+    @ObservationIgnored var crashFolders: [URL]?
+    /// How long to wait for the helper. Mock mode has nobody to answer.
+    @ObservationIgnored var logTimeout: TimeInterval = 30
     /// A page no browser could open: the report screen shows its link to copy instead.
     var unopenedLink: URL?
     /// Snapshots only: the row whose Details start open.
@@ -518,29 +523,38 @@ final class CompanionModel {
         NSPasteboard.general.setString(url.absoluteString, forType: .string)
     }
 
-    // MARK: attach logs
+    // MARK: logs
 
-    func prepareAttachLogs() {
-        let found = AttachLogs.scan(home: home)
-        logFiles = AttachLogs.candidates(diagnostics: found.diagnostics, anathemaLogs: found.logs, hardwareText: hardwareText, now: now())
-        unticked = []
-        collectedFolder = nil; collectError = nil
-        attachLogs = AttachLogsRequest()
+    /// Gathers and cleans everything, then shows the list. Nothing is saved yet.
+    func collectLogs() async {
+        guard !collectingLogs else { return }
+        collectingLogs = true
+        defer { collectingLogs = false }
+        await makeReport()
+        guard let report else { return }
+        var system: [String: Data]?
+        // the helper does one thing at a time: an update comes first
+        if let services, !busy, services.helper.prepare() == .ready {
+            system = await SystemLogs(channel: services.channel, timeout: logTimeout).fetch()
+        }
+        let folders = crashFolders ?? LogFiles.crashFolders(home: home)
+        let (probe, now, found) = (probe, now(), system)
+        let bundle = await Task.detached(priority: .userInitiated) {
+            LogBundle.make(report: report, system: found, crashes: LogFiles.crashReports(in: folders, now: now), scrubber: probe.identity())
+        }.value
+        logSaved = nil; logError = nil; openLog = nil
+        logSheet = LogSheet(bundle: bundle)
     }
 
-    var ticked: [LogFile] { logFiles.filter { !unticked.contains($0.id) } }
-
-    func toggle(_ file: LogFile) {
-        if unticked.contains(file.id) { unticked.remove(file.id) } else { unticked.insert(file.id) }
-    }
-
-    func collect() {
+    func saveLogs() {
+        guard let bundle = logSheet?.bundle else { return }
+        let url = DesktopFile.free(desktop, "Anathema logs", "zip", date: now())
         do {
-            let folder = try AttachLogs.collect(ticked, hardwareText: hardwareText, into: desktop, date: now())
-            collectedFolder = folder; collectError = nil
-            reveal(folder)
+            try bundle.zip(date: now()).write(to: url, options: .withoutOverwriting)
+            logSaved = url; logError = nil
+            reveal(url)
         } catch {
-            collectError = "The folder could not be made on your Desktop."
+            logError = "The file could not be saved to your Desktop."
         }
     }
 }

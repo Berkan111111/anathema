@@ -13,15 +13,12 @@ enum Snapshots {
         CompanionBuild.make(mock: variant, defaults: UserDefaults(suiteName: "snap-\(UUID().uuidString)")!)
     }
 
-    static let canned: [LogFile] = {
-        let now = Date()
-        return [
-            LogFile(name: "hardware.txt", size: 1_840, path: "", modified: now, kind: .hardwareText),
-            LogFile(name: "Anathema.log", size: 21_300, path: "/Users/you/Library/Logs/Anathema/Anathema.log", modified: now, kind: .anathemaLog),
-            LogFile(name: "launchd_2026-12-10-091500.ips", size: 48_200, path: "/Users/you/Library/Logs/DiagnosticReports/launchd_2026-12-10-091500.ips", modified: now, kind: .diagnostic),
-            LogFile(name: "Kernel_2026-12-09-224012.panic", size: 301_000, path: "/Users/you/Library/Logs/DiagnosticReports/Kernel_2026-12-09-224012.panic", modified: now, kind: .diagnostic),
-        ]
-    }()
+    static let cannedLogs = LogBundle(items: [
+        LogItem(name: "hardware-report.txt", what: "The hardware report", text: String(repeating: "x", count: 1_840)),
+        LogItem(name: "start-log.txt", what: "The start log", text: String(repeating: "x", count: 4_300)),
+        LogItem(name: "install-log.txt", what: "The install log", text: String(repeating: "x", count: 212_000)),
+        LogItem(name: "crash-reports/WindowServer-2026-12-22-221408.ips", what: "Crash report", text: String(repeating: "x", count: 48_200)),
+    ], missing: [])
 
     /// A screen to draw, at a fixed size or (nil) the window's width and the content's own height.
     struct Shot {
@@ -52,9 +49,14 @@ enum Snapshots {
         m = model(); await m.loadHardware()
         window("05-report", m, .report)
 
+        m = model(); await m.loadHardware(); await m.makeReport()
+        window("05b-report-made", m, .report)
+
         m = model(); await m.loadHardware()
-        m.logFiles = canned; m.unticked = [canned[3].id]
-        made.append(Shot(name: "06-attach-logs", view: AnyView(AttachLogsView().environment(m)), size: CGSize(width: 640, height: 480)))
+        made.append(Shot(name: "06-logs", view: AnyView(LogSheetView(bundle: cannedLogs).environment(m)), size: CGSize(width: 680, height: 560)))
+
+        m = model(); await m.loadHardware()
+        window("21-what-works", m, .works)
 
         m = model(); await m.loadHardware()
         window("07-links", m, .links)

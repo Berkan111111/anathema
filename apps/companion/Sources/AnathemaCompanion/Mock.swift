@@ -162,6 +162,7 @@ enum CompanionBuild {
                                         key: MockRelease.shared.key.publicKey.rawRepresentation, serials: SerialStore(load: { 0 }, save: { _ in }))
             let m = model(MockUpdates.appVersion, MockSystemInfo(hasPrevious: mock == .undo), checker, services ?? MockUpdates.services())
             MockUpdates.preset(mock, on: m)
+            m.logTimeout = 0
             return m
         }
         let v = version ?? "dev"

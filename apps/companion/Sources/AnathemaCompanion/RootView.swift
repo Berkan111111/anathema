@@ -35,7 +35,7 @@ struct RootView: View {
                 .accessibilityLabel("App version \(model.appVersion)")
         }
         .frame(minWidth: 900, minHeight: 640)
-        .sheet(item: $model.attachLogs) { _ in AttachLogsView().frame(minWidth: 560, minHeight: 420) }
+        .sheet(item: $model.logSheet) { sheet in LogSheetView(bundle: sheet.bundle).frame(minWidth: 640, minHeight: 520) }
         .task {
             guard autoload else { return }
             await model.launch()
