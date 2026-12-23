@@ -63,7 +63,7 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 /// FNV-1a over the runtime sources, to notice prebuilt objects that are out of date
 fn rt_stamp(rtdir: &Path) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for f in ["aot.h", "aot_pop.h", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp"] {
+    for f in ["aot.h", "aot_pop.h", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_spatial.s"] {
         for b in std::fs::read(rtdir.join(f)).unwrap_or_default() {
             h = (h ^ b as u64).wrapping_mul(0x100000001b3);
         }
@@ -112,7 +112,7 @@ fn resolve_inc_dir(rt_objs_dir: Option<&Path>, baked: &Path) -> Result<PathBuf, 
     ))
 }
 
-const RT_FILES: [&str; 5] = ["aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp"];
+const RT_FILES: [&str; 6] = ["aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_spatial.s"];
 
 /// The compiler command for one source file. `portable_inc` is the compiler's own header
 /// directory when no SDK may be used (the generated code only needs stdint.h and stddef.h).
@@ -1078,6 +1078,11 @@ fn real_main() -> Result<(), String> {
     if need_cxx && !portable {
         files.push(rtdir.join("aot_cxx.cpp"));
     }
+    // SpatialPreview is in the arm64 dyld cache only: a program that imports it gets rt/aot_spatial.s's types
+    let need_spatial = m.imports.iter().any(|i| i.name.starts_with("_$s14SpatialPreview"));
+    if need_spatial && !portable {
+        files.push(rtdir.join("aot_spatial.s"));
+    }
     let mut inc_dir = rtdir.clone();
     // a missing compiler only matters if something is left to compile (the Cranelift backend needs none)
     let mut cc_missing = None;
@@ -1107,7 +1112,7 @@ fn real_main() -> Result<(), String> {
         report_set(|r| r.rt_stamp = stamp_txt.trim().to_string());
         inc_dir = resolve_inc_dir(Some(&dir), &rtdir)?;
         for f in RT_FILES {
-            if f == "aot_cxx.cpp" && !need_cxx {
+            if f == "aot_cxx.cpp" && !need_cxx || f == "aot_spatial.s" && !need_spatial {
                 continue;
             }
             let o = dir.join(format!("{f}.o"));
