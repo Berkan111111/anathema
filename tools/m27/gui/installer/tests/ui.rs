@@ -442,6 +442,61 @@ fn the_network_wizard_appears_only_when_the_cable_fails() {
     assert_eq!(st.app.backend.state(|s| s.net.ip.dns.clone()), "10.20.0.1", "an empty DNS field means the router");
 }
 
+/// The router restarts: the link is back long before anything hands out addresses. The installer goes on asking and is
+/// connected again without anybody touching it, by cable and by Wi-Fi.
+#[test]
+fn a_connection_that_was_lost_comes_back_by_itself() {
+    for net in ["wired", "wifi"] {
+        let mut st = stage(&format!("net={net},speed=900"));
+        if net == "wifi" {
+            st.wait("the scan", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.nets.is_empty()).unwrap();
+            assert!(st.click("Begin"));
+            assert!(st.click("FRITZ!Box 7590 KL"));
+            assert!(st.click("Password"));
+            st.type_text("correct horse");
+            assert!(st.click("Join"));
+        }
+        st.wait("the network", |s| s.net.ready()).unwrap();
+        st.sim.no_link.store(true, Ordering::SeqCst);
+        st.sim.no_answer.store(true, Ordering::SeqCst);
+        st.wait("the loss", |s| s.net.phase == NetPhase::Offline).unwrap();
+        st.sim.no_link.store(false, Ordering::SeqCst);
+        st.wait("the attempt without an answer", |s| s.net.phase == NetPhase::Offline && s.net.problem.as_deref().is_some_and(|p| p.contains("keeps asking"))).unwrap();
+        st.sim.no_answer.store(false, Ordering::SeqCst);
+        st.wait("the late answer", |s| s.net.ready()).unwrap();
+        if net == "wifi" {
+            assert_eq!(st.app.backend.state(|s| s.net.wifi.connected.clone()).as_deref(), Some("FRITZ!Box 7590 KL"));
+        }
+        // a short drop, with an answer at once
+        st.sim.no_link.store(true, Ordering::SeqCst);
+        st.wait("the second loss", |s| s.net.phase == NetPhase::Offline).unwrap();
+        st.sim.no_link.store(false, Ordering::SeqCst);
+        st.wait("the connection", |s| s.net.ready()).unwrap();
+    }
+}
+
+/// Settings made by hand are used again when the cable is back, not thrown away for automatic ones.
+#[test]
+fn settings_by_hand_survive_a_lost_link() {
+    let mut st = stage("net=nodhcp,speed=900");
+    st.wait("the attempt", |s| s.net.phase == NetPhase::Offline).unwrap();
+    assert!(st.click("Begin"));
+    assert!(st.click("Settings by hand"));
+    assert!(st.click("IP address"));
+    st.type_text("10.20.0.57");
+    assert!(st.click("Router"));
+    st.type_text("10.20.0.1");
+    assert!(st.click("Use these settings"));
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    // the watch looks every two seconds
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    st.sim.no_link.store(true, Ordering::SeqCst);
+    st.wait("the loss", |s| s.net.phase == NetPhase::Offline).unwrap();
+    st.sim.no_link.store(false, Ordering::SeqCst);
+    st.wait("the network again", |s| s.net.ready()).unwrap();
+    assert_eq!(st.app.backend.state(|s| (s.net.ip.address.clone(), s.net.manual)), ("10.20.0.57".to_string(), true));
+}
+
 /// Settings by hand are taken while the installer is still looking for Wi-Fi networks. (They were dropped without a
 /// word: the scan that follows a failed automatic attempt held the network guard for as long as it ran.)
 #[test]
