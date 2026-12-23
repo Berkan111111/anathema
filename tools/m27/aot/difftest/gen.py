@@ -176,7 +176,8 @@ class G:
         if x < 0.39: return self.conv(t, self.vamix(d), ('f', 'double'))
         if x < 0.41:
             q = r.randrange(3)
-            if q == 0: return self.conv(t, '(*pmath)(%s, %s)' % (self.ex(('f', 'double'), d + 1), self.ex(('f', 'double'), d + 1)), ('f', 'double'))
+            # + 0.0: which zero fmax and fmin return is up to the library
+            if q == 0: return self.conv(t, '((*pmath)(%s, %s) + 0.0)' % (self.ex(('f', 'double'), d + 1), self.ex(('f', 'double'), d + 1)), ('f', 'double'))
             if q == 1: return '(%s)(*pchar)(%s & 127)' % (t[1], self.ex(('i', 'int32_t'), d + 1))
             return '(%s)({ char b[80]; int n = (*pprint)(b, 80, "%%d %%g %%s %%llx", %s, %s, "x", (unsigned long long)%s); hi(b[0] ^ b[n - 1] << 8); n; })' % (t[1], self.ex(('i', 'int32_t'), d + 1), self.ex(('f', 'double'), d + 1), self.ex(('i', 'uint64_t'), d + 1))
         if x < 0.46: return '(%s ? %s : %s)' % (self.cond(d + 1), self.ex(t, d + 1), self.ex(t, d + 1))
@@ -259,7 +260,7 @@ class G:
                 if t[0] != 'p': out.append(['%s = %s;' % (v, self.ex(t, 0))])
             elif x < 0.66: p = self.scalar(); out.append([self.hash(*p)])
             elif x < 0.70 and self.funcs: out.append([self.call(r.choice(self.funcs), 1, True)])
-            elif x < 0.72: out.append([r.choice(['pmath = fmin;', 'pmath = fmax;', 'pmath = fmod;', 'pmath = copysign;', 'pmath = mine2;', 'pchar = tolower;', 'pchar = toupper;', 'pchar = abs;'])])
+            elif x < 0.72: out.append([r.choice(['pmath = fmin;', 'pmath = fmax;', 'pmath = fmod;', 'pmath = fdim;', 'pmath = mine2;', 'pchar = tolower;', 'pchar = toupper;', 'pchar = abs;'])])
             elif d > 2: continue
             else:
                 body = self.block(d + 1, r.randint(1, 4))
