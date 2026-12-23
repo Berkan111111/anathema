@@ -85,15 +85,108 @@ pub fn usable_clock(year: u16, month: u8, seconds: u64) -> Option<u64> {
     ((year, month) >= (2026, 12)).then_some(seconds)
 }
 
-/// The loop guard. `last` is what was remembered at the last restart into the other system: how many times in a row,
-/// and when. Returns what to remember before restarting once more, or None: we keep coming back, stop trying. Without a
-/// clock nothing is counted, and a time that has not moved is no sign of a restart: a wrong "it keeps coming back"
-/// would keep the PC from starting by itself for good.
-pub fn may_restart(last: Option<(u8, u64)>, now: Option<u64>) -> Option<(u8, u64)> {
-    let Some(now) = now else { return Some((0, 0)) };
+// ---- the loop guard ------------------------------------------------------------------------------------------------
+// A firmware that does not do what BootNext asks starts this menu again. It has to be noticed, and a PC on which the
+// other system simply ran must never be taken for one that loops.
+
+/// What was remembered just before restarting into the other system.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Attempt {
+    /// restarts in a row that are known to have come straight back
+    pub returns: u8,
+    /// restarts in a row after which nothing could tell
+    pub unsure: u8,
+    /// the entry asked for
+    pub entry: u16,
+    /// the boot counter (high 32 bits of GetNextMonotonicCount) and the clock at that moment, where there are any
+    pub boot: Option<u32>,
+    pub at: Option<u64>,
+}
+
+/// What this start can see.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    pub boot_next: Option<u16>,
+    pub boot: Option<u32>,
+    pub now: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Came {
+    /// straight back: the other system did not run
+    Back,
+    /// something ran in between
+    Later,
+    Unknown,
+}
+
+/// Whether the other system ran since `a`, asked in the order of what can be trusted: BootNext still set (the firmware
+/// passed it over), the boot counter (up by one at each reset), the clock, and else nobody knows.
+pub fn came(a: &Attempt, s: &Seen) -> Came {
+    if s.boot_next == Some(a.entry) {
+        return Came::Back;
+    }
+    if let (Some(then), Some(now)) = (a.boot, s.boot) {
+        match now.checked_sub(then) {
+            Some(1) => return Came::Back,
+            Some(n) if n > 1 => return Came::Later,
+            // the same or lower: this counter does not count
+            _ => {}
+        }
+    }
+    match (a.at, s.now) {
+        (Some(then), Some(now)) if now > then => {
+            if now - then < WINDOW {
+                Came::Back
+            } else {
+                Came::Later
+            }
+        }
+        _ => Came::Unknown,
+    }
+}
+
+/// The counts after this start: (straight back, could not tell).
+pub fn counted(last: Option<Attempt>, s: &Seen) -> (u8, u8) {
     match last {
-        Some((count, at)) if count > 0 && now > at && now - at < WINDOW => (count < 2).then_some((count + 1, now)),
-        _ => Some((1, now)),
+        None => (0, 0),
+        Some(a) => match came(&a, s) {
+            Came::Back => (a.returns.saturating_add(1), a.unsure),
+            Came::Unknown => (a.returns, a.unsure.saturating_add(1)),
+            Came::Later => (0, 0),
+        },
+    }
+}
+
+/// Whether to stop restarting by itself: twice known to have come straight back, or three times in a row where it
+/// could not be told.
+pub fn looping((returns, unsure): (u8, u8)) -> bool {
+    returns >= 2 || returns.saturating_add(unsure) >= 3
+}
+
+impl Attempt {
+    pub fn bytes(&self) -> [u8; 19] {
+        let mut b = [0u8; 19];
+        b[0] = self.returns;
+        b[1] = self.unsure;
+        b[2..4].copy_from_slice(&self.entry.to_le_bytes());
+        b[4] = u8::from(self.boot.is_some()) | (u8::from(self.at.is_some()) << 1);
+        b[5..9].copy_from_slice(&self.boot.unwrap_or(0).to_le_bytes());
+        b[9..17].copy_from_slice(&self.at.unwrap_or(0).to_le_bytes());
+        b[17..19].copy_from_slice(b"a2");
+        b
+    }
+    pub fn read(b: &[u8]) -> Option<Attempt> {
+        if b.len() != 19 || &b[17..19] != b"a2" {
+            return None;
+        }
+        Some(Attempt {
+            returns: b[0],
+            unsure: b[1],
+            entry: u16::from_le_bytes([b[2], b[3]]),
+            boot: (b[4] & 1 != 0).then(|| u32::from_le_bytes([b[5], b[6], b[7], b[8]])),
+            at: (b[4] & 2 != 0).then(|| u64::from_le_bytes(b[9..17].try_into().unwrap_or_default())),
+        })
     }
 }
 
@@ -116,44 +209,101 @@ mod tests {
         assert!(!is_opencore("\\EFI\\Microsoft\\Boot\\bootmgfw.efi") && !is_opencore(""));
     }
 
-    #[test]
-    fn a_firmware_that_ignores_the_request_is_noticed_on_the_second_return() {
-        let first = may_restart(None, Some(1000)).unwrap();
-        let second = may_restart(Some(first), Some(1030)).unwrap();
-        assert_eq!(may_restart(Some(second), Some(1060)), None);
-        assert_eq!(may_restart(Some(second), Some(2000)), Some((1, 2000)), "a later start is a new attempt");
-        assert_eq!(may_restart(Some((2, 5000)), Some(1000)), Some((1, 1000)), "a clock that went back");
+    fn attempt(returns: u8, unsure: u8, boot: Option<u32>, at: Option<u64>) -> Attempt {
+        Attempt { returns, unsure, entry: 7, boot, at }
+    }
+    fn seen(boot_next: Option<u16>, boot: Option<u32>, now: Option<u64>) -> Seen {
+        Seen { boot_next, boot, now }
     }
 
     #[test]
-    fn without_a_clock_nothing_is_ever_counted() {
-        // GetTime fails: the menu never decides that it is looping
-        let mut last = None;
-        for _ in 0..10 {
-            last = Some(may_restart(last, None).expect("never refused"));
-        }
-        assert_eq!(usable_clock(2000, 1, 5), None);
-        assert_eq!(usable_clock(2025, 6, 5), None);
-        assert_eq!(usable_clock(2027, 1, 5), Some(5));
+    fn boot_next_still_set_is_a_direct_return_whatever_else_says() {
+        let a = attempt(0, 0, Some(10), Some(1000));
+        assert_eq!(came(&a, &seen(Some(7), Some(50), Some(900_000))), Came::Back);
+        assert_eq!(came(&a, &seen(Some(3), Some(12), None)), Came::Later, "somebody else's next start says nothing");
     }
 
     #[test]
-    fn a_clock_that_starts_at_the_same_time_every_day_never_locks_the_menu() {
-        // an empty battery: an old date, so not usable at all
-        assert_eq!(may_restart(Some((2, 100)), usable_clock(2019, 1, 100)), Some((0, 0)));
-        // and even a date that passes: the same second again is no sign of a restart
-        let mut last = None;
-        for _ in 0..10 {
-            last = Some(may_restart(last, Some(7777)).expect("never refused"));
+    fn the_boot_counter_tells_without_a_clock() {
+        let a = attempt(0, 0, Some(10), None);
+        assert_eq!(came(&a, &seen(None, Some(11), None)), Came::Back);
+        assert_eq!(came(&a, &seen(None, Some(12), None)), Came::Later);
+        for broken in [Some(10), Some(3), None] {
+            assert_eq!(came(&a, &seen(None, broken, None)), Came::Unknown, "{broken:?}");
+        }
+        // it goes before the clock
+        let a = attempt(0, 0, Some(10), Some(1000));
+        assert_eq!(came(&a, &seen(None, Some(13), Some(1010))), Came::Later);
+    }
+
+    #[test]
+    fn the_clock_is_asked_only_when_the_counter_does_not_know() {
+        let a = attempt(0, 0, None, Some(1000));
+        assert_eq!(came(&a, &seen(None, None, Some(1030))), Came::Back);
+        assert_eq!(came(&a, &seen(None, None, Some(5000))), Came::Later);
+        for broken in [Some(1000), Some(500), None] {
+            assert_eq!(came(&a, &seen(None, None, broken)), Came::Unknown, "{broken:?}");
+        }
+    }
+
+    /// Plays starts against a firmware: what it does with the counter and the clock, and whether the other system ran.
+    /// Returns at which start (1 based) the menu stopped restarting.
+    fn play(starts: u32, ran: bool, counter: u8, clock: u8, keeps_next: bool) -> Option<u32> {
+        let (mut last, mut boot, mut now) = (None, 100u32, 10_000u64);
+        for n in 1..=starts {
+            let s = Seen {
+                boot_next: (keeps_next && last.is_some()).then_some(7),
+                boot: match counter { 0 => Some(boot), 1 => Some(100), _ => None },
+                now: match clock { 0 => Some(now), 1 => Some(10_000), _ => None },
+            };
+            let counts = counted(last, &s);
+            if looping(counts) {
+                return Some(n);
+            }
+            last = Some(Attempt { returns: counts.0, unsure: counts.1, entry: 7, boot: s.boot, at: s.now });
+            // the other system ran: another reset and much later; or straight back
+            boot += if ran { 2 } else { 1 };
+            now += if ran { 40_000 } else { 20 };
+        }
+        None
+    }
+
+    #[test]
+    fn three_normal_starts_in_a_row_never_stop_the_menu() {
+        for counter in 0..3 {
+            for clock in 0..3 {
+                assert_eq!(play(3, true, counter, clock, false), None, "counter {counter} clock {clock}");
+                if counter == 0 || clock == 0 {
+                    assert_eq!(play(50, true, counter, clock, false), None, "counter {counter} clock {clock}");
+                } else {
+                    assert_eq!(play(50, true, counter, clock, false), Some(4), "nothing knows: asks at the fourth");
+                }
+            }
         }
     }
 
     #[test]
-    fn three_normal_starts_in_a_row_are_no_loop() {
-        let mut last = None;
-        for start in [1_000, 5_000, 90_000] {
-            last = Some(may_restart(last, Some(start)).expect("a normal start"));
-            assert_eq!(last, Some((1, start)));
+    fn a_firmware_that_ignores_the_request_never_restarts_for_ever() {
+        for counter in 0..3 {
+            for clock in 0..3 {
+                for keeps_next in [false, true] {
+                    let stopped = play(50, false, counter, clock, keeps_next).expect("an endless loop");
+                    let knows = keeps_next || counter == 0 || clock == 0;
+                    assert_eq!(stopped, if knows { 3 } else { 4 }, "counter {counter} clock {clock} keeps {keeps_next}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn the_sources_can_change_between_starts_and_a_normal_start_clears_the_count() {
+        let back = counted(Some(attempt(0, 1, Some(10), None)), &seen(None, Some(11), None));
+        assert_eq!(back, (1, 1));
+        assert!(!looping(back));
+        assert!(looping(counted(Some(attempt(back.0, back.1, None, Some(1000))), &seen(None, None, Some(1020)))));
+        assert_eq!(counted(Some(attempt(1, 1, Some(10), None)), &seen(None, Some(20), None)), (0, 0));
+        let a = attempt(1, 2, Some(9), None);
+        assert_eq!(Attempt::read(&a.bytes()), Some(a));
+        assert_eq!(Attempt::read(b"old"), None);
     }
 }

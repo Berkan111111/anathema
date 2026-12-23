@@ -119,19 +119,26 @@ fn now() -> Option<u64> {
     usable_clock(t.year(), t.month(), seconds)
 }
 
-fn attempt() -> Option<(u8, u64)> {
-    let v = variable(cstr16!("AnathemaStart"), &OURS)?;
-    Some((*v.first()?, u64::from_le_bytes(v.get(1..9)?.try_into().ok()?)))
+fn last_attempt() -> Option<Attempt> {
+    Attempt::read(&variable(cstr16!("AnathemaStart"), &OURS)?)
 }
 
-fn remember(a: Option<(u8, u64)>) -> bool {
-    let mut v = Vec::new();
-    if let Some((count, at)) = a {
-        v.push(count);
-        v.extend(at.to_le_bytes());
+const KEPT: VariableAttributes = VariableAttributes::NON_VOLATILE.union(VariableAttributes::BOOTSERVICE_ACCESS).union(VariableAttributes::RUNTIME_ACCESS);
+
+/// Remembers an attempt, or with None forgets it. False when the firmware would not keep it.
+fn remember(a: Option<Attempt>) -> bool {
+    match a {
+        Some(a) => runtime::set_variable(cstr16!("AnathemaStart"), &OURS, KEPT, &a.bytes()).is_ok(),
+        None => {
+            let _ = runtime::delete_variable(cstr16!("AnathemaStart"), &OURS);
+            true
+        }
     }
-    let attr = VariableAttributes::NON_VOLATILE | VariableAttributes::BOOTSERVICE_ACCESS | VariableAttributes::RUNTIME_ACCESS;
-    runtime::set_variable(cstr16!("AnathemaStart"), &OURS, attr, &v).is_ok() || a.is_none()
+}
+
+/// The high half of the monotonic counter: the firmware raises it at each reset. Reading it does not.
+fn boot_count() -> Option<u32> {
+    boot::get_next_monotonic_count().ok().map(|v| (v >> 32) as u32)
 }
 
 // ---- drawing: our own letters, scaled to the screen ------------------------------------------------------------------
@@ -295,9 +302,20 @@ pub fn run() -> Status {
     items.push(Item::MacOs);
     let macos_first = settings.as_ref().is_some_and(|s| s.macos_first);
     let mut at = if macos_first { items.len() - 1 } else { 0 };
-    // coming straight back twice: the firmware does not restart into what it is asked for
-    let looping = other.is_some() && entry.is_some() && !macos_first && may_restart(attempt(), now()).is_none();
-    if looping {
+    // did we come straight back from asking for the other system?
+    let previous = last_attempt();
+    let next = variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE).and_then(|v| Some(u16::from_le_bytes(v.get(..2)?.try_into().ok()?)));
+    let sight = Seen { boot_next: next, boot: boot_count(), now: now() };
+    let mut counts = counted(previous, &sight);
+    if previous.is_some_and(|a| next == Some(a.entry)) {
+        // the firmware passed over it: it must not stay for some later start
+        let _ = runtime::delete_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE);
+    }
+    if previous.is_some() && counts == (0, 0) {
+        remember(None);
+    }
+    let stop = other.is_some() && entry.is_some() && !macos_first && looping(counts);
+    if stop {
         if direct_ok {
             items.insert(1, Item::Direct);
         }
@@ -379,9 +397,11 @@ pub fn run() -> Status {
             Item::Other => {
                 // the guard is written first: without it a firmware that ignores BootNext would loop. Chosen from the
                 // notice that it keeps coming back, it is one new attempt, and the count starts again
-                let next = may_restart(attempt(), now()).or_else(|| may_restart(None, now())).unwrap_or((0, 0));
-                let attr = VariableAttributes::NON_VOLATILE | VariableAttributes::BOOTSERVICE_ACCESS | VariableAttributes::RUNTIME_ACCESS;
-                if remember(Some(next)) && entry.is_some_and(|n| runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, attr, &n.to_le_bytes()).is_ok()) {
+                if stop {
+                    counts = (0, 0);
+                }
+                let asked = entry.map(|n| Attempt { returns: counts.0, unsure: counts.1, entry: n, boot: boot_count(), at: now() });
+                if asked.is_some_and(|a| remember(Some(a)) && runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, KEPT, &a.entry.to_le_bytes()).is_ok()) {
                     screen.show(&[(format!("Starting {name}"), false)]);
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
                 }
