@@ -691,6 +691,7 @@ pub struct Stage {
     pub secs: f64,
     /// seconds it is still expected to take
     pub left: f64,
+    /// what holds this stage up (`backend::NO_NET`), empty when nothing does
     pub note: String,
 }
 

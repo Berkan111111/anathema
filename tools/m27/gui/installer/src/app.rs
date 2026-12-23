@@ -270,6 +270,11 @@ impl App {
         }
     }
 
+    /// The network page is also reached from an installation that lost its connection, and leads back there.
+    fn after_network(&self, otherwise: Screen) -> Screen {
+        if matches!(self.snap.install.phase, Phase::Running | Phase::Failed) { Screen::Install } else { otherwise }
+    }
+
     pub fn go(&mut self, s: Screen) {
         if s == self.screen {
             return;
@@ -301,7 +306,7 @@ impl App {
                     self.go(Screen::Network)
                 }
             }
-            Screen::Network => self.go(Screen::ThisPc),
+            Screen::Network => self.go(self.after_network(Screen::ThisPc)),
             Screen::ThisPc => self.go(Screen::Licence),
             Screen::Licence => self.go(Screen::Disk),
             Screen::Disk => self.go(Screen::Account),
@@ -317,7 +322,7 @@ impl App {
                 self.net_view = NetView::Main;
                 return;
             }
-            Screen::Network => Screen::Welcome,
+            Screen::Network => self.after_network(Screen::Welcome),
             Screen::ThisPc => Screen::Network,
             Screen::Licence => Screen::ThisPc,
             Screen::Disk => Screen::Licence,
@@ -695,7 +700,7 @@ impl App {
                     // let "Connected" be seen for a moment, then carry on
                     if now - self.entered > 0.9 {
                         self.net_waiting = false;
-                        self.go(Screen::ThisPc);
+                        self.go(self.after_network(Screen::ThisPc));
                     }
                 } else if self.snap.net.phase == NetPhase::Offline || !matches!(self.snap.net.apple, Reach::Unknown | Reach::Checking | Reach::Ok) {
                     self.net_waiting = false;
