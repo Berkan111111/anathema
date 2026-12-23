@@ -865,7 +865,7 @@ impl App {
                         row(ui, "Remote help", "On", &format!("debug port {port}, asked for when this PC was started"));
                     }
                     ui.add_space(S8);
-                    w::para(ui, Type::Small, MUTED, "The installed system does not record which Anathema put it there yet. Note the lines above if you report a problem.");
+                    w::para(ui, Type::Small, INK2, "The installed system does not record which Anathema put it there yet. Note the lines above if you report a problem.");
                     buttons(ui, &mut |ui| {
                         let r = w::button(ui, Btn::Primary, "Close", true);
                         if self.take_focus("Close") {

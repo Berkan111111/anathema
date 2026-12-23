@@ -407,7 +407,10 @@ fn net_static(sh: &Arc<Shared>, iface: &str, ip: Ipv4) {
     sh.platform.link_up(iface);
     match sh.platform.apply_static(iface, &ip) {
         Ok(()) => online(sh, iface, ip, true),
-        Err(e) => offline(sh, Some(format!("Those settings could not be used: {e}."))),
+        Err(e) => {
+            sh.log("warn", format!("network settings: {e}"));
+            offline(sh, Some("Those settings didn’t work. Check the numbers and try again.".into()))
+        }
     }
 }
 
@@ -473,6 +476,9 @@ fn wifi_scan(sh: &Arc<Shared>) {
         return;
     }
     let r = sh.platform.wifi_scan(&iface);
+    if let Err(e) = &r {
+        sh.log("warn", format!("wifi: looking for networks failed: {e}"));
+    }
     sh.set(|s| {
         s.net.wifi.scanning = false;
         s.net.wifi.scanned = true;
@@ -484,7 +490,7 @@ fn wifi_scan(sh: &Arc<Shared>) {
                 nets.retain(|n| !n.ssid.is_empty() && seen.insert(n.ssid.clone()));
                 s.net.wifi.nets = nets;
             }
-            Err(e) => s.net.wifi.error = Some(format!("Looking for Wi-Fi networks failed: {e}.")),
+            Err(_) => s.net.wifi.error = Some("Couldn’t look for Wi-Fi networks. Try again, or use a cable.".into()),
         }
     });
 }
@@ -514,7 +520,10 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
                 JoinError::WrongPassword => "That password did not work. Check it and try again.".to_string(),
                 JoinError::NotFound => format!("\"{}\" is no longer in range.", net.ssid),
                 JoinError::Timeout => format!("\"{}\" did not answer in time. Try again, or move closer to the router.", net.ssid),
-                JoinError::Other(t) => format!("Could not join \"{}\": {t}.", net.ssid),
+                JoinError::Other(t) => {
+                    sh.log("warn", format!("wifi: joining failed: {t}"));
+                    format!("Couldn’t join \"{}\". Check the password and try again, or use a cable.", net.ssid)
+                }
             };
             sh.log("warn", format!("wifi: {text}"));
             sh.set(|s| {
@@ -536,8 +545,8 @@ fn fetch_b43(sh: &Arc<Shared>, legacy: bool) {
     let r = sh.platform.fetch_b43_firmware(legacy, &note);
     sh.set(|s| {
         s.net.wifi.fetching = None;
-        if let Err(e) = &r {
-            s.net.wifi.error = Some(format!("The firmware could not be fetched: {e}."));
+        if r.is_err() {
+            s.net.wifi.error = Some("The Wi-Fi files couldn’t be downloaded. Check the cable or phone connection and try again.".into());
         }
     });
     if let Err(e) = &r {
@@ -643,6 +652,19 @@ fn net_back(sh: &Arc<Shared>, iface: &str, fixed: Option<Ipv4>) {
 
 // ---- this PC, the licence ------------------------------------------------------------------------------------
 
+/// Intel family 6 models of the 12th to 14th generation Core processors: Alder Lake (0x97, 0x9a) and Raptor Lake
+/// (0xb7, 0xba, 0xbf).
+const STOPS_STARTING: [u32; 5] = [0x97, 0x9a, 0xb7, 0xba, 0xbf];
+/// Low-power Pentium, Celeron and Atom: Bonnell and Saltwell (0x1c, 0x26, 0x27, 0x35, 0x36), Silvermont (0x37, 0x4a,
+/// 0x4d), Airmont (0x4c, 0x5a), Goldmont (0x5c, 0x5f, 0x7a), Tremont (0x86, 0x96, 0x9c, Lakefield's 0x8a) and Gracemont
+/// alone (0xbe, the N100). A Pentium N3710 (0x4c) stopped right after the loader handed over; the others are its kin.
+const LOW_POWER: [u32; 18] = [0x1c, 0x26, 0x27, 0x35, 0x36, 0x37, 0x4a, 0x4d, 0x4c, 0x5a, 0x5c, 0x5f, 0x7a, 0x86, 0x96, 0x9c, 0x8a, 0xbe];
+
+/// Whether macOS most likely doesn't start on this Intel processor, by family and model.
+fn most_likely_stops((family, model): (u32, u32)) -> bool {
+    family == 6 && (STOPS_STARTING.contains(&model) || LOW_POWER.contains(&model))
+}
+
 fn hw_check(sh: &Arc<Shared>) {
     sh.set(|s| {
         s.hw.running = true;
@@ -668,6 +690,14 @@ fn hw_check(sh: &Arc<Shared>) {
         CoreEvent::Text(t) => sh.core_log("info", t),
         _ => {}
     });
+    // the core marks every Intel model the macOS kernel has no entry for. The loader presents those as an older one, and
+    // only the 12th to 14th generation and the low-power ones are known to stop all the same; the others are simply untried
+    let id = sh.platform.cpu_id();
+    for i in &mut items {
+        if i.item == "cpu" && i.status == Support::Unsupported && i.detail.contains("kernel does not know") && !id.is_some_and(most_likely_stops) {
+            i.status = Support::Unknown;
+        }
+    }
     let error = match r {
         Ok(0) => None,
         Ok(c) => Some(format!("the hardware check stopped (exit {c})")),
@@ -1298,6 +1328,7 @@ fn ticker(run: &Run, done: &AtomicBool) {
     let mut n = 0u32;
     let mut cooling = crate::cooling::Cooling::default();
     let mut no_speed_control = false;
+    let mut calm = eta::Calm::default();
     while !done.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(250));
         let dt = last.elapsed().as_secs_f64() * sh.platform.time_scale();
@@ -1358,6 +1389,16 @@ fn ticker(run: &Run, done: &AtomicBool) {
             for st in i.stages.iter_mut().filter(|st| st.state == StageState::Active) {
                 st.secs += dt;
             }
+            let copying = i.stages.iter().any(|st| st.id == "download" && st.title.starts_with("Copying"));
+            i.step_time = i.stages.iter().position(|st| st.state == StageState::Active).and_then(|k| {
+                let st = &i.stages[k];
+                match calm.see(k, now, st.done, st.total, st.id == "download") {
+                    eta::StepTime::Unknown => None,
+                    eta::StepTime::Left(words) => Some(format!("{} left in this step", words)),
+                    eta::StepTime::Waiting if copying => Some("Waiting for the USB drive. The time will show when it moves again.".into()),
+                    eta::StepTime::Waiting => Some("Waiting for the download. The time will show when it moves again.".into()),
+                }
+            });
             let (left, rough, fraction) = est.update(&mut i.stages, now);
             i.eta = Some(left);
             i.eta_rough = rough;
@@ -1376,4 +1417,22 @@ fn ticker(run: &Run, done: &AtomicBool) {
         let _ = sh.platform.set_speed(100);
     }
     sh.set(|s| s.install.cooling = crate::cooling::Cooling::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::most_likely_stops;
+
+    #[test]
+    fn low_power_and_12th_to_14th_generation_processors_get_the_warning() {
+        // Pentium N3710 (the reported one), Celeron N3350, N4020, N5105, an Atom Z3735F, the N100, i5-12400, i5-1340P
+        for m in [0x4c, 0x5c, 0x7a, 0x9c, 0x37, 0xbe, 0x97, 0xba] {
+            assert!(most_likely_stops((6, m)), "{m:#x}");
+        }
+        // the kernel's own list, and models nobody has told us about (11th generation, Broadwell-E)
+        for m in [0x3c, 0x8e, 0x9e, 0xa5, 0x8c, 0xa7, 0x4f] {
+            assert!(!most_likely_stops((6, m)), "{m:#x}");
+        }
+        assert!(!most_likely_stops((25, 0x4c)), "another family's model with the same number");
+    }
 }
