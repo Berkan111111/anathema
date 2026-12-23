@@ -149,6 +149,15 @@ pub struct Sim {
 }
 
 impl Sim {
+    /// Tests: whether anything beyond the router answers.
+    pub fn set_internet(&self, there: bool) {
+        if there {
+            let _ = std::fs::remove_file(&self.no_internet);
+        } else {
+            std::fs::write(&self.no_internet, b"").expect("the simulated PC's folder");
+        }
+    }
+
     pub fn new(sc: Scenario) -> Sim {
         // one folder for each simulated PC: tests run many of them in one process, at the same time
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -276,15 +285,6 @@ fn demo_wifi() -> Vec<WifiNet> {
         n("Müller WLAN", 33, WifiSecurity::Psk),
         n("DIRECT-9c-HP OfficeJet", 21, WifiSecurity::Psk),
     ]
-
-    /// Tests: whether anything beyond the router answers.
-    pub fn set_internet(&self, there: bool) {
-        if there {
-            let _ = std::fs::remove_file(&self.no_internet);
-        } else {
-            std::fs::write(&self.no_internet, b"").expect("the simulated PC's folder");
-        }
-    }
 }
 
 impl Platform for Sim {
