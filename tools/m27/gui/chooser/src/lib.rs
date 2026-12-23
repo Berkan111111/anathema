@@ -341,7 +341,8 @@ mod tests {
             for clock in [GOOD, STUCK, NONE] {
                 for keeps_next in [false, true] {
                     let stopped = play(50, false, counter, clock, keeps_next).expect("an endless loop");
-                    assert!(stopped <= u32::from(BLIND_LIMIT) + 1, "counter {counter} clock {clock} keeps {keeps_next}: {stopped}");
+                    // (a clock that stands still is only found out at the second restart: one more)
+                    assert!(stopped <= u32::from(BLIND_LIMIT) + 2, "counter {counter} clock {clock} keeps {keeps_next}: {stopped}");
                 }
             }
         }
