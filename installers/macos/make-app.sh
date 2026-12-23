@@ -40,8 +40,14 @@ APP="$OUT/Anathema.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Fonts"
 cp "$BIN/Anathema" "$APP/Contents/MacOS/Anathema"
+# the linker's debug notes name the folders it was built in, which a download must not show
+strip -S "$APP/Contents/MacOS/Anathema"
 cp "$FLASH" "$APP/Contents/MacOS/anathema-flash"
 chmod 755 "$APP/Contents/MacOS/anathema-flash"
+# Rust keeps source paths in the binary, and only the build of the helper can leave them out
+if [ -z "${CI:-}" ] && LC_ALL=C grep -qF "$HOME/" "$APP/Contents/MacOS/anathema-flash"; then
+  echo "warning: the helper names $HOME. Do not release it: build it with RUSTFLAGS=\"--remap-path-prefix=$HOME=/build\"" >&2
+fi
 cp Sources/AnathemaUI/Resources/Fonts/* "$APP/Contents/Resources/Fonts/"
 mkdir -p "$APP/Contents/Resources/Art"
 cp Sources/AnathemaUI/Resources/Art/*.json "$APP/Contents/Resources/Art/"
