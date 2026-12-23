@@ -1,18 +1,21 @@
 //! Display cards with a BAR macOS cannot take. With Resizable BAR on, the firmware gives a card a BAR as large as its
-//! video memory (8-32 GiB): BAR1 on NVIDIA cards, BAR0 on AMD's (their BAR2, the doorbells, is resizable too, up to 256
-//! MiB), BAR2 on Intel's Arc. macOS's PCI configurator takes no BAR over 1 GiB: IOPCIFamily's IOPCIConfigurator.cpp
-//! (MAX_BAR_SIZE) cuts the size to its low 32 bits, calls the BAR 32-bit and probes its upper dword as a BAR of its own.
-//! The BAR then gets no address and its upper half gets a 32-bit one (0xf2000000 in a QEMU VM with a 16 GiB BAR), and
-//! on real boards the start stops there. A larger 64-bit host bridge window does not help, the size limit comes first.
+//! video memory (8-32 GiB): BAR1 on NVIDIA cards, BAR0 on AMD's (their BAR2, the doorbells, is resizable too, up to
+//! 256 MiB), BAR2 on Intel's Arc. macOS's PCI configurator takes no BAR over 1 GiB: IOPCIFamily's
+//! IOPCIConfigurator.cpp (MAX_BAR_SIZE) cuts the size to its low 32 bits, calls the BAR 32-bit and probes its upper
+//! dword as a BAR of its own. The BAR then gets no address and its upper half gets a 32-bit one (0xf2000000 in a QEMU
+//! VM with a 16 GiB BAR). A larger 64-bit host bridge window does not help, the size limit comes first. macOS also
+//! switches the screen off for its PCI configuration and afterwards draws where the console's BAR went, which it does
+//! not know for such a BAR: the picture stands still at "kdp_core zlib memory", as on users' PCs, while in QEMU macOS
+//! goes on unseen.
 //!
-//! So before the kernel starts the loader shrinks such a BAR through the card's resizable BAR capability, to the size it
-//! has with Resizable BAR off (256 MiB). The address stays, so every bridge window above the card (AMD's and Intel's
-//! cards have a PCIe switch of their own) still holds the BAR, and the boot framebuffer the GOP put into its first
-//! megabytes stays valid. If the framebuffer ends past 256 MiB, the BAR gets 512 MiB or 1 GiB instead, which macOS
-//! takes too. The rule is the size, not the vendor: every resizable BAR over 256 MiB, since our boot line (npci=0x3000)
-//! has macOS place all BARs below 4 GiB, where 512 MiB or 1 GiB in one piece is often not free. (NVClean has NVIDIA's
-//! resource manager use only the first 256 MiB anyway.) Only display functions (class 03) are touched, nothing is ever
-//! enlarged, and nothing is put back: the firmware sizes the BARs again on every boot.
+//! So before the kernel starts the loader shrinks such a BAR through the card's resizable BAR capability, to the size
+//! it has with Resizable BAR off (256 MiB). The address stays, so every bridge window above the card (AMD's and
+//! Intel's cards have a PCIe switch of their own) still holds the BAR, and the boot framebuffer the GOP put into its
+//! first megabytes stays valid. If the framebuffer ends past 256 MiB, the BAR gets 512 MiB or 1 GiB instead, which
+//! macOS takes too. The rule is the size, not the vendor: every resizable BAR over 256 MiB, since our boot line
+//! (npci=0x3000) has macOS place all BARs below 4 GiB, where 512 MiB or 1 GiB in one piece is often not free. (NVClean
+//! has NVIDIA's resource manager use only the first 256 MiB anyway.) Only display functions (class 03) are touched,
+//! nothing is ever enlarged, and nothing is put back: the firmware sizes the BARs again on every boot.
 
 use alloc::format;
 use alloc::string::String;
@@ -114,13 +117,13 @@ pub fn describe(bar: u8, o: &Outcome) -> String {
             format!("BAR{} at {:#x} is not aligned to its size {}, left alone", bar, base, size_text(size))
         }
         Outcome::NoTargetSize { size, sizes } => format!(
-            "BAR{} {}: the card does not offer 256 MiB to 1 GiB (sizes {:#010x}), left alone",
+            "BAR{} {}: the card offers no size of 256 MiB to 1 GiB (sizes {:#010x}), left alone: turn Resize BAR off",
             bar,
             size_text(size),
             sizes
         ),
         Outcome::FramebufferBeyond { size, fb_end } => format!(
-            "BAR{} {}: the boot framebuffer ends at BAR offset {:#x}, past every smaller size, left alone",
+            "BAR{} {}: the boot framebuffer ends at BAR offset {:#x}, past every smaller size, left alone: turn Resize BAR off",
             bar,
             size_text(size),
             fb_end
