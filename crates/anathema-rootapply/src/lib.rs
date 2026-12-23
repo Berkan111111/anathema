@@ -627,6 +627,14 @@ impl Applier {
             self.t.chown(&format!("{cd}.plist"), 0, 0);
         }
 
+        // At the login window nobody's session is open, so there is nothing to lock, and its saver is Apple's video, which
+        // keeps two cores busy without a GPU. In a session the saver stays on, it is the only idle lock.
+        say("== no screen saver at the login window");
+        let ss = "/Library/Preferences/com.apple.screensaver";
+        self.defaults(ss, "loginWindowIdleTime", Value::Integer(0.into()))?;
+        self.t.chmod(&format!("{ss}.plist"), 0o644);
+        self.t.chown(&format!("{ss}.plist"), 0, 0);
+
         // .AppleSetupDone stays removed: WindowServer then lets windows order in before login, and
         // loginwindow still finds the local user, so no Setup Assistant runs
         say("== fix56: no .AppleSetupDone, no /System/Installation");
