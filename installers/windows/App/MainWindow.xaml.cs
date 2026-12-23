@@ -326,11 +326,6 @@ public sealed partial class MainWindow : Window
         }
         ProblemMessage.Text = p.Message;
         var hint = p.Hint;
-        if (s == Screen.Writing && !p.Declined && !_c.CopyWriteFailed)
-        {
-            hint = (hint.Length > 0 ? hint + " " : "") +
-                   "If writing had started, the drive may be incomplete. Unplug it, plug it back in and pick it again.";
-        }
         ProblemHint.Text = hint;
         ProblemHint.Visibility = Vis(hint.Length > 0);
     }
@@ -339,7 +334,7 @@ public sealed partial class MainWindow : Window
     {
         WelcomeNotice.Text = _c.HelperMissing
             ? "A part of this app is missing. Download the installer again."
-            : "Early research software. Graphics acceleration, Wi-Fi and sound are limited. Some PCs won’t boot.";
+            : "Early research software. Graphics, Wi-Fi and sound are limited. It needs an Intel 4th to 10th generation processor. AMD Ryzen is experimental. Intel 11th generation and newer do not work yet.";
     }
 
     private void RenderProgress(Screen s, Problem? p)
@@ -663,6 +658,7 @@ public sealed partial class MainWindow : Window
         text.AddRange(notes);
         var has = text.Count > 0 && working;
         DetailsArea.Visibility = Vis(has);
+        CopyDetailsText.Text = "Copy details";
         if (!has)
         {
             return;
@@ -749,6 +745,22 @@ public sealed partial class MainWindow : Window
             return;
         }
         _c.SetTyped(TypedBox.Text);
+    }
+
+    /// <summary>Everything under Details, also while they are closed.</summary>
+    private void CopyDetails_Click(object sender, RoutedEventArgs e)
+    {
+        var lines = new List<string>(_c.Notes);
+        if (_c.Problem is { } p)
+        {
+            lines.Add(p.Message);
+            lines.Add(p.Hint);
+            lines.Add(p.Details);
+        }
+        var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        data.SetText(string.Join("\n", lines));
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+        CopyDetailsText.Text = "Copied";
     }
 
     private void DetailsToggle_Click(object sender, RoutedEventArgs e)
