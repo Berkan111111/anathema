@@ -142,10 +142,13 @@ fn applies_like_apply_sh() {
     let job = job.as_dictionary().unwrap();
     assert_eq!(job["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/usr/local/sbin/anathema-btstub"));
     assert_eq!(job["UserName"].as_string(), Some("nobody"));
+    // the two CoreBluetooth names too: IOBluetooth waits for the first state message for ever
     let services: Vec<&String> = job["MachServices"].as_dictionary().unwrap().keys().collect();
-    assert_eq!(services, ["com.apple.server.bluetooth.general.xpc"]);
-    let c = [services[0].as_bytes(), b"\0"].concat();
-    assert!(stub.windows(c.len()).any(|w| w == c));
+    assert_eq!(services, ["general", "le.att", "classic"].map(|n| format!("com.apple.server.bluetooth.{n}.xpc")).iter().collect::<Vec<_>>());
+    for n in services {
+        let c = [n.as_bytes(), b"\0"].concat();
+        assert!(stub.windows(c.len()).any(|w| w == c), "{n}");
+    }
     assert!(!tree.join("private/var/db/.AppleSetupDone").exists());
     assert!(!tree.join("System/Library/dyld/dyld_shared_cache_x86_64.03").exists());
     assert_eq!(fs::read(tree.join("System/Library/dyld/dyld_shared_cache_x86_64")).unwrap(), b"patched");
