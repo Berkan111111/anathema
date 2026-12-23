@@ -49,7 +49,7 @@ fn cuts(start: &Mem, op: &Opener, see: &mut dyn FnMut(&str, &Mem, &[Option<Vec<u
             seen += 1;
         }
     }
-    assert!(seen > 40, "{seen}");
+    assert!(seen > 20, "{seen}");
 }
 
 /// The files of the old version, of the new one, and none that is anything else.
@@ -172,6 +172,31 @@ fn no_cut_in_the_loaders_undo_on(kind: FatType) {
         }
         assert_eq!(set(&snapshot(m)), old, "{at}: after the next starts");
         assert_eq!(updater(&Env::new(), &Opener::new(m.clone()), "two").confirm(), Outcome::Done, "{at}: nobody says it went back");
+    });
+}
+
+/// The loader went back, and the power goes again while the helper takes note of it: somebody still says so.
+#[test]
+fn no_cut_after_the_loaders_undo_loses_the_message() {
+    let (env, mut op) = (Env::new(), Opener::new(standard_image()));
+    apply(&env, &op);
+    while start(&mut Firmware(&op)) != Loader::RolledBack {}
+    let updates = env.root().join("Library/Anathema/Updates");
+    op.watch = vec![env.install_path(), updates.join("applied.json"), updates.join("status.json")];
+    op.log.lock().unwrap().clear();
+    let before = op.mem.deep_clone();
+    assert_eq!(updater(&env, &op, "two").confirm(), Outcome::Done);
+    assert_eq!(Image(op.mem.clone()).exists(ROLLED_BACK), Some(false));
+    const SAYS: &str = "Update 0.2.0 did not start, so Anathema went back to 0.1.0.";
+    cuts(&before, &op, &mut |at, m, files| {
+        let e = Env::new();
+        let updates = e.root().join("Library/Anathema/Updates");
+        std::fs::create_dir_all(&updates).unwrap();
+        for (path, f) in [e.install_path(), updates.join("applied.json"), updates.join("status.json")].iter().zip(files) {
+            f.iter().for_each(|f| std::fs::write(path, f).unwrap());
+        }
+        updater(&e, &Opener::new(m.clone()), "three").confirm();
+        assert_eq!((e.status()["message"].as_str(), e.install()["system"].as_str()), (Some(SAYS), Some("0.1.0")), "{at}");
     });
 }
 

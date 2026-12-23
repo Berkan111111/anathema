@@ -734,7 +734,6 @@ impl<'a> Updater<'a> {
             root.open_file(name).map_err(fe)?.read_to_string(&mut text).map_err(fe)?;
             let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
             let v = field("version=");
-            let swaps = if rolled_back { anathema_fat::swaps(&text) } else { vec![] };
             if rolled_back {
                 // the record first: if this is cut short, the marker is still there next boot
                 let install = read_install(&self.paths)?;
@@ -747,23 +746,15 @@ impl<'a> Updater<'a> {
             } else if !self.session.is_empty() && field("session=") == self.session {
                 return Ok(None); // no restart yet
             }
-            drop(root);
-            fs.unmount().map_err(fe)?;
-            for s in &swaps {
-                // with two loaders the first to come back can have started this Mac before the second was
-                let r = anathema_fat::Fat::open(self.esp.open()?)?.finish(s, &mut || self.esp.settle());
-                if let Err(e) = r {
-                    self.log(&format!("way back: {e}"));
-                }
+            if !rolled_back {
+                remove_if(&root, ROLLED_BACK)?;
+                remove_if(&root, name)?;
             }
-            let fs = open_fs(self.esp)?;
-            let root = fs.root_dir();
-            // these hold the files of the update that did not start
-            swaps.iter().try_for_each(|s| remove_if(&root, &s.from))?;
-            remove_if(&root, ROLLED_BACK)?;
-            remove_if(&root, name)?;
             drop(root);
             fs.unmount().map_err(fe)?;
+            if rolled_back {
+                self.end_of_the_way_back(&anathema_fat::swaps(&text))?;
+            }
             Ok(Some((v, rolled_back)))
         })();
         match r {
@@ -771,7 +762,7 @@ impl<'a> Updater<'a> {
                 self.log(&format!("update {v} did not start, the loader undid it"));
                 let old = read_install(&self.paths).ok().and_then(|i| i["system"].as_str().map(String::from)).unwrap_or_default();
                 self.set("rolled-back", "rollback", &v, "check", 1.0, &format!("Update {v} did not start, so Anathema went back to {old}."));
-                Outcome::Done
+                self.forget_the_way_back()
             }
             Ok(Some((v, false))) => {
                 self.log(&format!("confirmed update {v}"));
@@ -779,6 +770,34 @@ impl<'a> Updater<'a> {
                 Outcome::Done
             }
             Ok(None) => Outcome::Nothing,
+            Err(e) => {
+                self.log(&format!("confirm error: {e}"));
+                Outcome::Failed
+            }
+        }
+    }
+
+    /// What the loader left of its undo. With two loaders the first to come back can have started this Mac before the
+    /// second was; and the undo files now hold the update that did not start.
+    fn end_of_the_way_back(&self, swaps: &[anathema_fat::Swap]) -> Result<(), String> {
+        for s in swaps {
+            if let Err(e) = anathema_fat::Fat::open(self.esp.open()?)?.finish(s, &mut || self.esp.settle()) {
+                self.log(&format!("way back: {e}"));
+            }
+        }
+        let fs = open_fs(self.esp)?;
+        swaps.iter().try_for_each(|s| remove_if(&fs.root_dir(), &s.from))?;
+        fs.unmount().map_err(fe)
+    }
+
+    /// Only after the message: the loader's marker is all that knows the update was undone.
+    fn forget_the_way_back(&self) -> Outcome {
+        let r = open_fs(self.esp).and_then(|fs| {
+            remove_if(&fs.root_dir(), ROLLED_BACK)?;
+            fs.unmount().map_err(fe)
+        });
+        match r {
+            Ok(()) => Outcome::Done,
             Err(e) => {
                 self.log(&format!("confirm error: {e}"));
                 Outcome::Failed
