@@ -1803,16 +1803,16 @@ mod uefi_app {
 
     const UPDATE_LOG: &str = "anathema/update.log";
 
-    // the list of system programs in the kext collection is damaged: back to the collection from before the last update
-    // when it is still here and whole, else stop and say how to get a good one. The kernel is not started either way.
-    fn damaged_list(why: &str, trial: bool) -> Status {
+    // the kext collection has no whole list of system programs: back to the collection from before the last update when
+    // it is still here and has one, else stop and say how to get a good one. The kernel is not started either way.
+    fn unusable_list(fault: trustlist::Fault, trial: bool) -> Status {
         use anathema_xboot::update::{undo_damaged, Esp, Outcome};
         if trial {
-            return fail(&alloc::format!("the test kext collection's list of system programs is damaged ({why}): not started. The next start uses the installed one."));
+            return fail(&alloc::format!("the test kext collection is not started: its list of system programs {fault}. The next start uses the installed one."));
         }
         let mut note = String::new();
         let done = on_boot_volume(|v| {
-            let done = undo_damaged(v, |kc| matches!(trustlist::check(kc), trustlist::List::Good(1..)), &mut note);
+            let done = undo_damaged(v, trustlist::can_replace, &mut note);
             if !note.is_empty() {
                 let mut log = v.read(UPDATE_LOG).filter(|l| l.len() <= 16 * 1024).unwrap_or_default();
                 log.extend_from_slice(note.as_bytes());
@@ -1826,7 +1826,7 @@ mod uefi_app {
             boot::stall(core::time::Duration::from_secs(5));
             uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
         }
-        fail_for(&trustlist::damaged_message(why), 60)
+        fail_for(&trustlist::stop_message(fault), 60)
     }
 
     pub(super) fn run() -> Status {
@@ -2108,24 +2108,30 @@ mod uefi_app {
             .unwrap_or_else(|_| uefi::CString16::try_from("\\anathema\\xkc.bin").unwrap());
         let kc_path: &uefi::CStr16 = &kc_name;
         let mut kext_blob: Vec<u8> = kc_try.or_else(|| fs.read(kc_path).ok()).unwrap_or_default();
-        let mut trust_list = trustlist::check(&kext_blob);
-        if matches!(trust_list, trustlist::List::Damaged(_)) && !trial_kc {
+        // an install's own list of system programs, whole: without it macOS would hang at the login window
+        let without_list = args.split_whitespace().any(|a| a == trustlist::NO_LIST_ARG);
+        let mut trust_list = trustlist::check(&kext_blob, without_list);
+        if trust_list.is_err() && !trial_kc {
             // one more read, should only the first have gone wrong
             if let Ok(again) = fs.read(kc_path) {
-                if !matches!(trustlist::check(&again), trustlist::List::Damaged(_)) {
+                let second = trustlist::check(&again, without_list);
+                if second.is_ok() {
                     println!("trust list: damaged in the first read of the kext collection, whole in the second");
-                    trust_list = trustlist::check(&again);
+                    trust_list = second;
                     kext_blob = again;
                 }
             }
         }
         match trust_list {
-            trustlist::List::Good(n) => println!("trust list: {} programs, checksum ok", n),
-            trustlist::List::Empty => println!("trust list: none in this kext collection"),
-            trustlist::List::NoSlot => {}
-            trustlist::List::Damaged(why) => {
+            Ok(trustlist::List::Good(n)) => println!("trust list: {} programs, checksum ok", n),
+            Ok(trustlist::List::LeftOut) => {
+                println!("trust list: empty, started anyway ({}): no program counts as part of the system", trustlist::NO_LIST_ARG);
+                com1("anathema-xboot: trust list: empty, started anyway (anx_no_trust_list=1): no program counts as part of the system\n");
+            }
+            Ok(trustlist::List::NotRead) => {}
+            Err(fault) => {
                 drop(fs);
-                return damaged_list(why, trial_kc);
+                return unusable_list(fault, trial_kc);
             }
         }
         if want_amd_patch {

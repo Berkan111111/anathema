@@ -1,41 +1,95 @@
 //! The install's list of system programs, checked before the kernel starts. It lives in the kext collection, in
 //! AnathemaAMFI's slot (tools/m27/kext/AnathemaAMFI/trustcache.h has the format). When it is damaged AnathemaAMFI
-//! rejects all of it, as it must, and then no program counts as part of the system: the login window takes the password
-//! and hangs. So a damaged list stops the start here, or brings the earlier collection back (update.rs, `undo_damaged`).
-//! AnathemaAMFI still checks the list itself.
+//! rejects all of it, as it must, and then no program counts as part of the system: securityd answers Apple's own
+//! programs as strangers, the login window takes the password and hangs. A list that is missing or empty ends the same
+//! way. So an AnathemaAMFI that reads a list is only started with a whole one: anything else stops the start here, or
+//! brings the earlier collection back (update.rs, `undo_damaged`). AnathemaAMFI still checks the list itself.
 
 use alloc::format;
 use alloc::string::String;
+use core::fmt;
 
 const SLOT_MARK: &[u8; 16] = b"AnathemaTCSlot1\0";
 /// mark, room u32, length u32
 const SLOT_HEADER: usize = 24;
+/// AnathemaAMFI keeps the size of its slot this far before the mark (`struct anx_tc_room`, trustcache.h)
+const SIZE_BEFORE: usize = 16;
 const HEADER: usize = 32;
 const ENTRY: usize = 22;
 const TRAILER: usize = 32;
 const CDHASH: usize = 20;
 const MAX_ENTRIES: usize = 1 << 20;
 
+/// One of the reasons AnathemaAMFI can log (trustcache.c, anx_tc_reason). Only one that reads its list from a slot has
+/// it, so a collection with this text and no slot has lost the slot's mark; one without the text never had a slot.
+pub const SLOT_READER_TEXT: &[u8] = b"its size does not fit the room for it\0";
+
+/// Boot argument for a build made without a list on purpose (M27_TRUST_CACHE=0): an empty list does not stop the start.
+/// It does not cover a damaged list or a missing slot.
+pub const NO_LIST_ARG: &str = "anx_no_trust_list=1";
+
+/// Why a kext collection is not started.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Fault {
+    /// AnathemaAMFI reads a list, and the place for it is not there
+    Missing,
+    /// the place is there with nothing in it
+    Empty,
+    Damaged(&'static str),
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Fault::Missing => f.write_str("cannot be found (damaged)"),
+            Fault::Empty => f.write_str("is empty"),
+            Fault::Damaged(why) => write!(f, "is damaged ({why})"),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum List {
     /// whole, with this many programs
     Good(usize),
-    /// a slot with no list in it: a collection built without one (never by the installer, which refuses that)
-    Empty,
-    /// no slot, so no AnathemaAMFI that reads one (`boot_data::amfi_pairing` decides about those)
-    NoSlot,
-    /// what is wrong with it
-    Damaged(&'static str),
+    /// empty, and the caller allowed that
+    LeftOut,
+    /// this collection's AnathemaAMFI reads no list (`boot_data::amfi_pairing` decides about those)
+    NotRead,
 }
 
-/// What the loader says when it stops because of a damaged list and there is nothing to go back to.
-pub fn damaged_message(why: &str) -> String {
+/// Whether the kext collection `kc` may be started. `without_list`: an empty list is on purpose ([`NO_LIST_ARG`]).
+pub fn check(kc: &[u8], without_list: bool) -> Result<List, Fault> {
+    match slot(kc) {
+        Ok(None) if has(kc, SLOT_READER_TEXT) => Err(Fault::Missing),
+        Ok(None) => Ok(List::NotRead),
+        Ok(Some(0)) if without_list => Ok(List::LeftOut),
+        Ok(Some(0)) => Err(Fault::Empty),
+        Ok(Some(n)) => Ok(List::Good(n)),
+        Err(why) => Err(Fault::Damaged(why)),
+    }
+}
+
+/// Whether `kc` can take the place of a collection that cannot be started: only one with a whole list.
+pub fn can_replace(kc: &[u8]) -> bool {
+    matches!(check(kc, false), Ok(List::Good(_)))
+}
+
+/// What the loader says when it stops because of the list and there is nothing to go back to.
+pub fn stop_message(fault: Fault) -> String {
+    let on_purpose = match fault {
+        Fault::Empty => format!("\nA build made without the list on purpose starts with {NO_LIST_ARG} in \\anathema\\xargs.txt."),
+        _ => String::new(),
+    };
     format!(
-        "the kext collection (\\anathema\\xkc.bin) is damaged: its list of system programs cannot be used ({why}). macOS \
-         would stop at the login window, so it is not started. The disk may be failing, or something changed the file.\n\
+        "macOS is not started: the list of system programs in the kext collection (\\anathema\\xkc.bin) {fault}. macOS would \
+         stop at the login window.\n\
          There is no whole earlier copy on this disk's EFI partition to go back to.\n\
-         To start macOS again: put a good copy of this installation's own \\anathema\\xkc.bin back on the EFI partition \
-         (from a backup), or start from the install stick."
+         After a system update: restart the computer. After {} starts that do not reach macOS the update is undone.\n\
+         Otherwise the disk may be failing, or something changed the file. To start macOS again, put a good copy of this \
+         installation's own \\anathema\\xkc.bin back on the EFI partition (from a backup), or start from the install \
+         stick.{on_purpose}",
+        crate::update::MAX_TRIES
     )
 }
 
@@ -43,25 +97,28 @@ fn word(b: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize)
 }
 
-/// The list in the kext collection `kc`, by the same rules as AnathemaAMFI's anx_tc_load_slot.
-pub fn check(kc: &[u8]) -> List {
+fn has(kc: &[u8], text: &[u8]) -> bool {
+    kc.windows(text.len()).any(|w| w == text)
+}
+
+/// How many programs the list in `kc` names, by the same rules as AnathemaAMFI's anx_tc_load_slot. `None`: no slot.
+fn slot(kc: &[u8]) -> Result<Option<usize>, &'static str> {
     let mut found = kc.windows(SLOT_MARK.len()).enumerate().filter(|(_, w)| w == SLOT_MARK).map(|(i, _)| i);
-    let Some(at) = found.next() else { return List::NoSlot };
+    let Some(at) = found.next() else { return Ok(None) };
     if found.next().is_some() {
-        return List::Damaged("there are two of them");
+        return Err("there are two of them");
     }
     let slot = &kc[at..];
-    let (Some(room), Some(len)) = (word(slot, 16), word(slot, 20)) else { return List::Damaged("cut short") };
-    if len > room || slot.len() - SLOT_HEADER < room {
-        return List::Damaged("its size does not fit the room for it");
+    let (Some(room), Some(len)) = (word(slot, 16), word(slot, 20)) else { return Err("cut short") };
+    if len > room || slot.len() - SLOT_HEADER < room || at.checked_sub(SIZE_BEFORE).and_then(|b| word(kc, b)) != Some(SLOT_HEADER + room) {
+        return Err("its size does not fit the room for it");
     }
+    let room = &slot[SLOT_HEADER..SLOT_HEADER + room];
     if len == 0 {
-        return List::Empty;
+        // nothing ever writes a list without its length
+        return if room.iter().all(|b| *b == 0) { Ok(Some(0)) } else { Err("its length is gone") };
     }
-    match list(&slot[SLOT_HEADER..SLOT_HEADER + len]) {
-        Ok(n) => List::Good(n),
-        Err(why) => List::Damaged(why),
-    }
+    list(&room[..len]).map(Some)
 }
 
 fn list(b: &[u8]) -> Result<usize, &'static str> {
