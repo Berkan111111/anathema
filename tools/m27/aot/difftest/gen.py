@@ -26,7 +26,8 @@ EXTRA = ['', '', '-mcpu=apple-m1', '-mcpu=apple-m4', '-ffast-math -fno-finite-ma
 
 R_TYPES = INT + FLT + VEC
 
-HEAD = r'''#include <math.h>
+HEAD = r'''#include <ctype.h>
+#include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -48,6 +49,8 @@ typedef int16_t vs8 __attribute__((vector_size(16)));
 typedef float vf2 __attribute__((vector_size(8)));
 EXT uint64_t H; EXT int depth, calls; EXT volatile int vol; EXT int64_t gi[16]; EXT double gd[16]; EXT uint8_t gb[64];
 EXT int va_int(int n, ...); EXT double va_mix(const char *f, ...);
+/* pointers that start as functions of the system's libraries and get others at run time */
+EXT double (*pmath)(double, double); EXT int (*pchar)(int); EXT int (*pprint)(char *, size_t, const char *, ...);
 /* every float to integer conversion: out of the type's range C's own is undefined, and a register's old upper bits then
    became an index past an array's end */
 static inline int64_t f2i(double d) { int64_t r; __asm__("fcvtzs %0, %d1" : "=r"(r) : "w"(d)); return r; }
@@ -55,6 +58,7 @@ static inline void hi(uint64_t v) { H = (H ^ v) * 1099511628211u; H ^= H >> 31; 
 static inline void hd(double d) { union { double d; uint64_t u; } x = {d}; volatile uint64_t u = x.u; hi((u & 0x7fffffffffffffffull) > 0x7ff0000000000000ull ? 7 : u); }
 '''
 TAIL = r'''uint64_t H = 14695981039346656037u; int depth, calls; volatile int vol; int64_t gi[16]; double gd[16]; uint8_t gb[64];
+double (*pmath)(double, double) = fmax; int (*pchar)(int) = toupper; int (*pprint)(char *, size_t, const char *, ...) = snprintf;
 int va_int(int n, ...) { va_list a; va_start(a, n); unsigned r = n; while (n-- > 0) r = r * 31 + va_arg(a, int); va_end(a); return r; }
 double va_mix(const char *f, ...) { va_list a, b; va_start(a, f); va_copy(b, a); double r = 0; for (; *f; f++) switch (*f) {
   case 'i': r += va_arg(a, int); break; case 'l': r = r * 0.5 + (double)va_arg(a, int64_t); break; case 'd': { double d = va_arg(a, double); hd(d); r += d == d && fabs(d) < 1e30 ? d : 1; break; } }
@@ -170,6 +174,11 @@ class G:
                 return self.conv(t, self.call(f, d + 1), f[1])
         if x < 0.36: return '(%s)va_int(%s)' % (t[1], self.vaint(d))
         if x < 0.39: return self.conv(t, self.vamix(d), ('f', 'double'))
+        if x < 0.41:
+            q = r.randrange(3)
+            if q == 0: return self.conv(t, '(*pmath)(%s, %s)' % (self.ex(('f', 'double'), d + 1), self.ex(('f', 'double'), d + 1)), ('f', 'double'))
+            if q == 1: return '(%s)(*pchar)(%s & 127)' % (t[1], self.ex(('i', 'int32_t'), d + 1))
+            return '(%s)({ char b[80]; int n = (*pprint)(b, 80, "%%d %%g %%s %%llx", %s, %s, "x", (unsigned long long)%s); hi(b[0] ^ b[n - 1] << 8); n; })' % (t[1], self.ex(('i', 'int32_t'), d + 1), self.ex(('f', 'double'), d + 1), self.ex(('i', 'uint64_t'), d + 1))
         if x < 0.46: return '(%s ? %s : %s)' % (self.cond(d + 1), self.ex(t, d + 1), self.ex(t, d + 1))
         if t[0] == 'f':
             if x < 0.56: return '(%s)%s(%s)' % (t[1], r.choice(['sqrt', 'fabs', 'floor', 'ceil', 'trunc', 'round', 'rint', 'sqrtf', 'fabsf', 'floorf', 'roundf', 'nearbyint']), self.ex(t, d + 1))
@@ -250,6 +259,7 @@ class G:
                 if t[0] != 'p': out.append(['%s = %s;' % (v, self.ex(t, 0))])
             elif x < 0.66: p = self.scalar(); out.append([self.hash(*p)])
             elif x < 0.70 and self.funcs: out.append([self.call(r.choice(self.funcs), 1, True)])
+            elif x < 0.72: out.append([r.choice(['pmath = fmin;', 'pmath = fmax;', 'pmath = fmod;', 'pmath = copysign;', 'pmath = mine2;', 'pchar = tolower;', 'pchar = toupper;', 'pchar = abs;'])])
             elif d > 2: continue
             else:
                 body = self.block(d + 1, r.randint(1, 4))
@@ -310,7 +320,7 @@ class G:
                     m.append('s.%s = %s;' % (p, 'mk%d(x + %d)' % (t[1], k) if t[0] == 's' else '(%s){(%s)(x + %d)}' % (t[1], 'float' if t[1] in ('vf4', 'vf2', 'vd2') else 'int8_t', k) if t[0] == 'v' else '(%s)(x * %d + %d)' % (t[1], q * 7 + 1, k)))
             o.append('static NOINL void h%d(S%d s) { %s }\nstatic NOINL S%d mk%d(int64_t x) { S%d s; memset(&s, 0, sizeof s); %s return s; }' % (i, i, ' '.join(h), i, i, i, ' '.join(m)))
         o.append('static uint64_t scr[160][64]; static NOINL void *scratch(int k) { return scr[k]; }\nstatic int64_t cb0(int32_t a, double b) { hi(a); return a + 1; } static int64_t cb1(int32_t a, double b) { hd(b); return gi[a & 15]; } static int64_t cb2(int32_t a, double b) { gd[a & 15] = b; return (int64_t)a << 20; }')
-        o.append('static int cmpi(const void *a, const void *b) { int32_t x = *(int32_t *)a, y = *(int32_t *)b; return x < y ? -1 : x > y; } static int cmpu(const void *a, const void *b) { uint32_t x = *(uint32_t *)a, y = *(uint32_t *)b; hi(1); return x < y ? 1 : x > y ? -1 : 0; }')
+        o.append('static double mine2(double a, double b) { return a > b ? a : 1; } static int cmpi(const void *a, const void *b) { int32_t x = *(int32_t *)a, y = *(int32_t *)b; return x < y ? -1 : x > y; } static int cmpu(const void *a, const void *b) { uint32_t x = *(uint32_t *)a, y = *(uint32_t *)b; hi(1); return x < y ? 1 : x > y ? -1 : 0; }')
         for f in self.funcs:
             o.append('EXT %s; static %s = %s;' % (self.proto(f), self.proto(f).replace(' %s(' % f[0], ' (*volatile p%s)(' % f[0], 1), f[0]))
         for f in self.funcs:
@@ -478,7 +488,7 @@ class Batch:
         objs = []
         for g in self.gs:
             if lib and not g.lib: continue
-            src = re.sub(r'\b(f\d+|H|depth|calls|vol|gi|gd|gb|va_int|va_mix|main)\b', r'\1_%d' % g.seed, g.source(lib))
+            src = re.sub(r'\b(f\d+|H|depth|calls|vol|gi|gd|gb|va_int|va_mix|pmath|pchar|pprint|main)\b', r'\1_%d' % g.seed, g.source(lib))
             p = os.path.join(self.d, 'arm', '%d%s' % (g.seed, '-lib' if lib else ''))
             f = p + ('.cpp' if g.cxx else '.c')
             with open(f, 'w') as h: h.write(src.replace('int main_', 'extern "C" int main_') if g.cxx else src)
