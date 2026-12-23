@@ -18,7 +18,7 @@ impl Pci for Pc {
     fn read32(&mut self, at: Bdf, off: u16) -> u32 {
         self.f.get(&at).map_or(u32::MAX, |c| c.get(&off).copied().unwrap_or(0))
     }
-    fn size64(&mut self, at: Bdf, off: u16) -> u64 {
+    fn size(&mut self, at: Bdf, off: u16) -> u64 {
         self.asked.push((at, off));
         self.sizes[&(at, off)]
     }
@@ -30,6 +30,7 @@ impl Pc {
     }
     fn device(&mut self, at: Bdf, id: u32, class: u32) {
         self.set(at, 0, id);
+        self.set(at, 4, 0x0010_0007);
         self.set(at, 8, class << 8);
         self.set(at, 0x0c, 0x0080_0000);
     }
@@ -144,6 +145,25 @@ fn macos_may_move_the_other_devices() {
 }
 
 #[test]
+fn devices_the_firmware_had_no_room_for_count_too() {
+    // as OVMF leaves it when a second device with 256 MiB does not fit: decode off, the bridge's window without it
+    let mut pc = a520(4 * GIB);
+    pc.bridge((0, 3, 1), (6, 6), (0xd000_0000, 0xd01f_ffff), Some((0x8_0000_0000, 0x9_001f_ffff)));
+    pc.bridge((0, 1, 2), (1, 1), (0xc000_0000, 0xcfff_ffff), None);
+    pc.bridge((0, 1, 3), (2, 2), (0xd020_0000, 0xd03f_ffff), None);
+    pc.device((2, 0, 0), 0x0001_1af4, 0x058000);
+    pc.set((2, 0, 0), 4, 0);
+    pc.set((2, 0, 0), 0x10, 0xf000_0000);
+    pc.sizes.insert(((2, 0, 0), 0x10), 256 * MIB);
+    assert_eq!(pc.see().homeless, [256 * MIB]);
+    let reserved = [(0xaef0_0000, 0xaeff_ffff), (0xe000_0000, 0xefff_ffff), (0xfec0_0000, 0xffff_ffff)];
+    for ram_end in [0xaef0_0000, 0xaf00_0000] {
+        let (line, note) = with_places_above_4g(ARGS, &pc.see(), ram_end, &reserved, (0xe000_0000, 0xefff_ffff));
+        assert!(line.contains("npci=0x1000"), "{note}");
+    }
+}
+
+#[test]
 fn a_reserved_entry_over_the_pci_window_is_no_memory() {
     let mut s = a520(256 * MIB).see();
     // 0xd0000000 up: room for the card, but the firmware lists all of it as reserved
@@ -247,4 +267,17 @@ fn a_bar_is_sized_with_decode_off_and_put_back() {
     assert_eq!(size_bar(&mut b, 0x18), 2 * MIB);
     assert!(!b.1, "written while the card answered to it");
     assert_eq!((b.0[&0x18], b.0[&0x1c], b.0[&4]), (0x1000_000c, 8, 7));
+    // a 32-bit BAR: the next register is another one and stays untouched
+    struct Bar32(HashMap<u16, u32>);
+    impl Config for Bar32 {
+        fn read32(&mut self, off: u16) -> u32 {
+            self.0[&off]
+        }
+        fn write32(&mut self, off: u16, v: u32) {
+            self.0.insert(off, if off == 0x10 { v & 0xf000_0000 } else { v });
+        }
+    }
+    let mut b = Bar32(HashMap::from([(4, 0), (0x10, 0xf000_0000)]));
+    assert_eq!(size_bar(&mut b, 0x10), 256 * MIB);
+    assert_eq!(b.0, HashMap::from([(4, 0), (0x10, 0xf000_0000)]));
 }

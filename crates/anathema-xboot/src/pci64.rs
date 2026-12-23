@@ -29,8 +29,8 @@ pub type Bdf = (u8, u8, u8);
 /// The machine's configuration space
 pub trait Pci {
     fn read32(&mut self, at: Bdf, off: u16) -> u32;
-    /// How much the 64-bit BAR at `off` decodes (size_bar, with nothing else running)
-    fn size64(&mut self, at: Bdf, off: u16) -> u64;
+    /// How much the memory BAR at `off` decodes (size_bar, with nothing else running)
+    fn size(&mut self, at: Bdf, off: u16) -> u64;
 }
 
 struct Function<'a>(&'a mut dyn Pci, Bdf);
@@ -42,16 +42,22 @@ impl Config for Function<'_> {
     fn write32(&mut self, _: u16, _: u32) {}
 }
 
-/// The size of a 64-bit BAR, as every PCI enumerator asks for it: decode off, all ones, read back, all as it was
+/// The size of a memory BAR, as every PCI enumerator asks for it: decode off, all ones, read back, all as it was
 pub fn size_bar(c: &mut dyn Config, off: u16) -> u64 {
     let command = c.read32(4) & 0xffff;
-    let (lo, hi) = (c.read32(off), c.read32(off + 4));
+    let lo = c.read32(off);
     c.write32(4, command & !2);
     c.write32(off, u32::MAX);
-    c.write32(off + 4, u32::MAX);
-    let mask = (c.read32(off) & !0xf) as u64 | (c.read32(off + 4) as u64) << 32;
+    let mut mask = u64::from(c.read32(off) & !0xf);
     c.write32(off, lo);
-    c.write32(off + 4, hi);
+    if lo & 7 == 4 {
+        let hi = c.read32(off + 4);
+        c.write32(off + 4, u32::MAX);
+        mask |= u64::from(c.read32(off + 4)) << 32;
+        c.write32(off + 4, hi);
+    } else if mask != 0 {
+        mask |= !0 << 32;
+    }
     c.write32(4, command);
     mask.wrapping_neg()
 }
@@ -74,6 +80,8 @@ pub struct Survey {
     pub needs: Vec<Need>,
     /// what bridges and devices on the root buses have below 4 GiB
     pub taken: Vec<Range>,
+    /// BARs that the firmware found no place for: macOS looks for one. Sizes
+    pub homeless: Vec<u64>,
     /// a card's BARs that stay too large for macOS wherever they lie: function, BAR number, address, size
     pub too_large: Vec<(Bdf, u8, u64, u64)>,
 }
@@ -151,7 +159,7 @@ pub fn survey(pci: &mut dyn Pci, first: u8, last: u8) -> Survey {
                 let is64 = v & 7 == 4;
                 let base = (v & !0xf) as u64 | (pci.read32(f, reg + 4) as u64) << 32;
                 if is64 && base >= GIB4 {
-                    let size = size_later(&mut Function(pci, f), n).unwrap_or_else(|| pci.size64(f, reg));
+                    let size = size_later(&mut Function(pci, f), n).unwrap_or_else(|| pci.size(f, reg));
                     // a BAR that takes no writes says nothing
                     if size.is_power_of_two() && size < 1 << 47 {
                         if size > rebar::MACOS_MAX {
@@ -170,6 +178,26 @@ pub fn survey(pci: &mut dyn Pci, first: u8, last: u8) -> Survey {
             // largest first they lie without gaps; a bridge's window ends at a full MiB
             let size = sizes.iter().sum::<u64>().next_multiple_of(1 << 20);
             out.needs.push(Need { card, size, align });
+        }
+    }
+    // a device without memory decode whose BAR lies in no window of a bridge on the root bus
+    for &(at, _) in found.iter().filter(|f| !f.1 && bridges.iter().any(|b| (b.0..=b.1).contains(&f.0 .0))) {
+        if pci.read32(at, 4) & 2 != 0 {
+            continue;
+        }
+        let mut n = 0;
+        while n < 6 {
+            let v = pci.read32(at, 0x10 + 4 * n);
+            let is64 = v & 7 == 4;
+            let high = is64 && pci.read32(at, 0x14 + 4 * n) != 0;
+            let base = v as u64 & !0xf;
+            if v & 1 == 0 && v != 0 && !high && !out.taken.iter().any(|t| t.0 <= base && base <= t.1) {
+                let size = pci.size(at, 0x10 + 4 * n);
+                if size.is_power_of_two() && size <= rebar::MACOS_MAX {
+                    out.homeless.push(size);
+                }
+            }
+            n += if is64 { 2 } else { 1 };
         }
     }
     out
@@ -223,7 +251,8 @@ pub fn with_places_above_4g(args: &str, s: &Survey, ram_end: u64, reserved: &[Ra
     let fixed: Vec<Range> = memory.chain([&ecam]).copied().collect();
     let all: Vec<Range> = fixed.iter().chain(&s.taken).copied().collect();
     // IOPCIFamily first leaves everything where it is; if a device has no room then, it places all of them anew
-    let anew: Vec<Need> = s.needs.iter().copied().chain(s.taken.iter().map(movable)).collect();
+    let homeless = s.homeless.iter().map(|&size| Need { card: (0, 0, 0), size, align: size });
+    let anew: Vec<Need> = s.needs.iter().copied().chain(s.taken.iter().map(movable)).chain(homeless).collect();
     let why = match s.needs.iter().max_by_key(|n| n.size) {
         _ if choice == Some("1") => String::from("anxpci64=1"),
         // places above 4 GiB do not help there: IOPCIFamily refuses the size itself
@@ -238,7 +267,7 @@ pub fn with_places_above_4g(args: &str, s: &Survey, ram_end: u64, reserved: &[Ra
                 "graphics card {:02x}:{:02x}.{} is above 4 GiB and needs {} MiB in one piece, largest free piece below {:#x}-{:#x}",
                 b, d, f, n.size >> 20, hole.0, hole.1
             );
-            if fits(&s.needs, ram_end, &all) || fits(&anew, ram_end, &fixed) {
+            if s.homeless.is_empty() && fits(&s.needs, ram_end, &all) || fits(&anew, ram_end, &fixed) {
                 return (args.into(), format!("pci64: {}: fits, boot line left alone", text));
             }
             text

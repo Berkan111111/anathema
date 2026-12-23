@@ -447,7 +447,7 @@ mod uefi_app {
         fn read32(&mut self, (b, d, f): pci64::Bdf, off: u16) -> u32 {
             unsafe { rebar::Ecam::new(xhci::cfg_addr(self.ecam, self.first, b, d, f)) }.read32(off)
         }
-        fn size64(&mut self, (b, d, f): pci64::Bdf, off: u16) -> u64 {
+        fn size(&mut self, (b, d, f): pci64::Bdf, off: u16) -> u64 {
             // the console draws through such a BAR: no timer callback may run while its decode is off
             let _tpl = unsafe { boot::raise_tpl(boot::Tpl::HIGH_LEVEL) };
             pci64::size_bar(&mut unsafe { rebar::Ecam::new(xhci::cfg_addr(self.ecam, self.first, b, d, f)) }, off)
