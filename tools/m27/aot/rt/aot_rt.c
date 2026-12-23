@@ -853,7 +853,7 @@ static void enter_arm(cpu_t *c, eframe *f, int sig) {
     c->sp = sp;
     c->x[30] = 0;
     c->depth++;
-    erec er = {c->erec, (u64)f->rsp - 8, save, save_v, save_sp};
+    erec er = {c->erec, (u64)f->rsp - 8, save, save_v, save_sp, c->depth - 1};
     c->erec = &er;
     f->fn(c, (u32)f->entry);
     if (go) aot_go_leave(c);
@@ -990,8 +990,14 @@ void aot_enter_c(eframe *f) {
  * bytes, 24 words, which is exactly what it needs: the magic, the signal mask, x19..x29, sp, d8..d15, and the
  * exception-entry chain and depth, which a longjmp out of a callback (through an x86 qsort, a signal handler)
  * must take back. The x86 part is in a per-thread table keyed by the jmp_buf's address. longjmp puts both back
- * and returns from the setjmp call again. A jmp_buf filled by another image's setjmp is not found: fatal. */
+ * and returns from the setjmp call again. A jmp_buf that another image's setjmp filled (the program's, for a libpng
+ * in a library of its own) names that image's jump: this image takes its entries back and hands over. An image between
+ * the two keeps its arm stack where it was. */
 #define SJ_MAGIC 0x31706d6a73373233ull
+typedef struct { u64 magic; u64 (*rsp)(u64 env); void (*jump)(u64 env, u32 val, u32 how); } sjowner;
+static u64 sj_rsp(u64 env);
+static void sj_jump(u64 env, u32 val, u32 how);
+static const sjowner sj_own = { SJ_MAGIC, sj_rsp, sj_jump };
 enum { SJ_MASK, SJ_PLAIN, SJ_SIG }; /* setjmp/longjmp, _setjmp/_longjmp, sigsetjmp/siglongjmp */
 void aot_sjmp_resume(const u64 *regs) __attribute__((noreturn));
 
@@ -1044,7 +1050,7 @@ void aot_setjmp_c(cpu_t *c, u32 how, const u64 *regs) {
         pthread_sigmask(SIG_BLOCK, NULL, &m);
         fl = 1 | (u64)m << 32;
     }
-    jb[0] = SJ_MAGIC;
+    jb[0] = SJ_MAGIC ^ (u64)&sj_own;
     jb[1] = fl;
     for (int i = 0; i < 11; i++) jb[2 + i] = c->x[19 + i];
     jb[13] = c->sp;
@@ -1060,8 +1066,19 @@ void aot_longjmp(cpu_t *c, u32 how) {
     u32 val = (u32)c->x[1];
     sjrec *r = c->sjtab ? sj_find(c->sjtab, (u64)jb) : NULL;
     u64 here = (u64)__builtin_frame_address(0);
-    if (!r || jb[0] != SJ_MAGIC || r->regs[6] <= here + 16) {
-        aot_err("m27aot[%s]: longjmp to %p, which no setjmp of this image filled (or its function returned)\n", aot_name,
+    const sjowner *o = (const sjowner *)(jb[0] ^ SJ_MAGIC);
+    if (o != &sj_own && (u64)o >> 32 && !((u64)o >> 47) && !((u64)o & 7) && o->magic == SJ_MAGIC && o->rsp((u64)jb) > here + 16) {
+        for (u64 rsp = o->rsp((u64)jb); c->erec && c->erec->efp < rsp; c->erec = c->erec->prev) {
+            for (int i = 0; i < 12; i++) c->x[19 + i] = c->erec->x[i];
+            for (int i = 0; i < 8; i++) c->v[8 + i].d[0] = c->erec->d[i];
+            c->sp = c->erec->sp;
+            c->depth = c->erec->depth;
+        }
+        CEXC(c) = 0;
+        o->jump((u64)jb, val, how);
+    }
+    if (!r || o != &sj_own || r->regs[6] <= here + 16) {
+        aot_err("m27aot[%s]: longjmp to %p, which no setjmp filled (or its function returned)\n", aot_name,
                 (void *)jb);
         aot_die();
     }
@@ -1081,6 +1098,19 @@ void aot_longjmp(cpu_t *c, u32 how) {
     CEXC(c) = 0;
     memcpy((void *)r->regs[6], r->frame, r->fsize);
     aot_sjmp_resume(r->regs);
+}
+
+/* for another image's longjmp: the stack pointer it would go back to (0: not one of ours), and the jump */
+static u64 sj_rsp(u64 env) {
+    cpu_t *c = aot_cpu();
+    sjrec *r = c->sjtab ? sj_find(c->sjtab, env) : NULL;
+    return r ? r->regs[6] : 0;
+}
+static void sj_jump(u64 env, u32 val, u32 how) {
+    cpu_t *c = aot_cpu();
+    c->x[0] = env;
+    c->x[1] = val;
+    aot_longjmp(c, how);
 }
 
 /* arm -> x86 with no signature knowledge: integer/pointer args in x0..x7 and the arm

@@ -1148,12 +1148,26 @@ pub fn icsig_table(m: &[(String, String)]) -> String {
     format!("{names}{ccs}const unsigned aot_nicsig = {};\n", m.len())
 }
 
+/// C functions programs hand to each other's images as pointers (a logger's printf, longjmp for a libpng of its own): the
+/// image that calls one neither imports it nor names it, so these are in every table.
+const PASSED_AROUND: &[&str] = &[
+    "NSLog", "NSLogv", "CFEqual", "__snprintf_chk", "__sprintf_chk", "__vsnprintf_chk", "__vsprintf_chk", "_longjmp", "asprintf", "dprintf", "err", "errx",
+    "execl", "execle", "execlp", "fcntl", "fprintf", "fscanf", "fwprintf", "ioctl", "longjmp", "mmap", "mprotect", "open", "openat", "printf", "scanf", "sem_open",
+    "semctl", "shm_open", "siglongjmp", "snprintf", "sprintf", "sscanf", "swprintf", "syslog", "vasprintf", "vdprintf", "verr", "verrx", "vfprintf", "vfscanf",
+    "vfwprintf", "vprintf", "vscanf", "vsnprintf", "vsprintf", "vsscanf", "vswprintf", "vsyslog", "vwarn", "vwarnx", "vwprintf", "warn", "warnx", "wprintf",
+];
+
 /// (name, encoding) for that table, in strcmp byte order (also the Cranelift glue's source): every name `csig()` knows,
 /// and of the C functions whose calls need something else than registers copied (a variadic one, a `va_list`, a narrow
-/// result ...) those the program can have a pointer to. It imports them (`log = printf`) or asks dlsym for them, and
+/// result ...) PASSED_AROUND and those the program can have a pointer to. It imports them (`log = printf`) or asks dlsym for them, and
 /// then their name is one of its strings.
 pub(crate) fn icsig_entries(m: &crate::macho::Macho) -> Vec<(String, String)> {
     let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for n in PASSED_AROUND {
+        if let Some(e) = pointer_enc(&format!("_{n}")) {
+            out.insert((*n).into(), e);
+        }
+    }
     for i in &m.imports {
         if let Some(e) = pointer_enc(&i.name) {
             out.insert(crate::x86names::x86_name(&i.name).get(1..).unwrap_or_default().into(), e); // as dladdr says it
@@ -1861,10 +1875,12 @@ mod pointer_tests {
     fn c_functions_called_through_a_pointer() {
         let mut m = crate::cfg::tests::image(&[0xd65f_03c0]);
         let get = |m: &crate::macho::Macho, n: &str| icsig_entries(m).into_iter().find(|e| e.0 == n).map(|e| e.1);
-        assert_eq!(get(&m, "printf"), None);
-        m.imports.push(crate::macho::Import { name: "_printf".into(), lib_ordinal: 1, weak: false });
         assert!(get(&m, "printf").is_some_and(|e| e.starts_with("!v1,") && e.ends_with(":vprintf")));
-        let text = b"snprintf\0stat\0write\0longjmp\0";
+        assert!(PASSED_AROUND.iter().all(|n| get(&m, n).is_some_and(|e| e.starts_with('!'))));
+        assert_eq!(get(&m, "vfprintf_l"), None);
+        m.imports.push(crate::macho::Import { name: "_vfprintf_l".into(), lib_ordinal: 1, weak: false });
+        assert!(get(&m, "vfprintf_l").is_some());
+        let text = b"printf\0stat\0write\0";
         m.data[0x4200..0x4200 + text.len()].copy_from_slice(text);
         let mut sc = m.segs[1].sects.first().cloned().unwrap_or_else(|| m.segs[0].sects[0].clone());
         (sc.name, sc.addr, sc.size, sc.flags) = ("__cstring".into(), 0x1_0000_4200, text.len() as u64, 2);
@@ -1873,7 +1889,6 @@ mod pointer_tests {
         m.imports[0].name = "_dlsym".into();
         assert_eq!(get(&m, "stat").as_deref(), Some("!@0:stat$INODE64"));
         assert_eq!(get(&m, "longjmp").as_deref(), Some("!j0"));
-        assert!(get(&m, "snprintf").is_some_and(|e| e.starts_with("!v3,")));
         assert_eq!(get(&m, "write"), None);
     }
 }
