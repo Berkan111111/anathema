@@ -227,6 +227,7 @@ pub fn run(a: &Args) -> Result<()> {
         Ok(s) => s,
         Err(e) => return fail("args", format!("{e:#}"), ""),
     };
+    let keyboard_stamp = payload::keyboard(&account, a.opt("keyboard"))?;
     let source = match a.opt("source") {
         Some(s) => s.to_string(),
         // a whole package when there is one (fetch --full, or an older fetch), else the block store
@@ -374,7 +375,7 @@ pub fn run(a: &Args) -> Result<()> {
     };
     let companion_build = crate::rt::commit(&ctx.assets.join("rt"));
     let companion_stamp = format!("{} {companion_build}", fingerprint(&companion));
-    let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}{keyboard_stamp}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
     if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
         return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
     }

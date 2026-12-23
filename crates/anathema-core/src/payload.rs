@@ -277,6 +277,25 @@ fn base64(d: &[u8]) -> String {
     s
 }
 
+/// Keeps the keyboard layout chosen in the installer (its id, "de") beside the account for root-apply, and returns what
+/// it adds to the stamp of the root step. A layout nobody mapped is no reason to stop: macOS then starts with U.S.
+pub fn keyboard(dir: &Path, id: Option<&str>) -> Result<String> {
+    let file = dir.join("keyboard");
+    match id.filter(|i| anathema_rootapply::mac_layout(i).is_some()) {
+        Some(id) => {
+            fs::write(&file, format!("{id}\n"))?;
+            Ok(format!(" keyboard {id}"))
+        }
+        None => {
+            if let Some(id) = id {
+                ev::log(format!("no macOS keyboard layout is known for {id:?}: macOS starts with U.S."));
+            }
+            let _ = fs::remove_file(&file);
+            Ok(String::new())
+        }
+    }
+}
+
 /// A still picture through the wallpaper image extension: no GPU for aerials (gen_wallpaper_index.py).
 fn wallpaper_index() -> Result<Vec<u8>> {
     const PICTURE: &str = "file:///System/Library/Wallpapers/.default/DefaultAerial.jpg";
@@ -357,7 +376,7 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
-    for name in ["user", "fullname", "shd.b64", "kcpassword"] {
+    for name in ["user", "fullname", "keyboard", "shd.b64", "kcpassword"] {
         if account.join(name).exists() {
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
@@ -431,6 +450,32 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn every_layout_the_installer_offers_has_one_in_macos() {
+        let offered: Vec<&str> = include_str!("../../../tools/m27/gui/installer/assets/keymaps/keymaps.txt").lines().filter_map(|l| l.strip_prefix('@')?.split('\t').next()).collect();
+        assert!(offered.len() > 60);
+        for id in offered {
+            assert!(anathema_rootapply::mac_layout(id).is_some(), "{id}");
+        }
+        assert_eq!(anathema_rootapply::mac_layout("us"), Some(("US", "U.S.", 0)));
+        for id in ["", "#", "xx"] {
+            assert_eq!(anathema_rootapply::mac_layout(id), None);
+        }
+    }
+
+    #[test]
+    fn an_unknown_layout_does_not_stop_the_build_or_leave_an_old_one() {
+        let d = std::env::temp_dir().join(format!("anathema-keyboard-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        assert_eq!(keyboard(&d, Some("fr")).unwrap(), " keyboard fr");
+        assert_eq!(fs::read_to_string(d.join("keyboard")).unwrap(), "fr\n");
+        for id in [Some("xx"), None] {
+            assert_eq!(keyboard(&d, id).unwrap(), "");
+            assert!(!d.join("keyboard").exists());
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
     /// `build --password-stdin --user NAME` as far as it can run without Apple's packages: the account the build
     /// writes (creds/user, creds/shd.b64) is copied into the payload like `make` does, and root-apply puts the hash
     /// into the user record. Only `--test-autologin` (a kcpassword) turns autologin on; otherwise nothing logs in.
@@ -448,6 +493,9 @@ mod tests {
             assert_eq!(fs::read_to_string(account.join("user")).unwrap(), "mallory\n");
             assert!(!fs::read_to_string(account.join("shd.b64")).unwrap().is_empty());
             assert_eq!(account.join("kcpassword").exists(), autologin);
+            // and one has a keyboard layout: it must reach the file the login window reads
+            let layout = (!autologin).then_some("de");
+            assert_eq!(keyboard(&account, layout).unwrap(), if autologin { "" } else { " keyboard de" });
 
             // `make` copies the account and the two apps, then stops for want of Apple's files; the rest of the
             // payload root-apply reads is made up here
@@ -503,6 +551,22 @@ mod tests {
             assert_eq!(p.get("iterations").unwrap().as_unsigned_integer(), Some(ITERATIONS as u64));
             let salt = p.get("salt").unwrap().as_data().unwrap();
             assert_eq!(p.get("entropy").unwrap().as_data().unwrap(), pbkdf2_sha512(b"correct horse", salt, ITERATIONS, 128));
+
+            let hi = tree.join("Library/Preferences/com.apple.HIToolbox.plist");
+            assert_eq!(hi.exists(), layout.is_some());
+            if layout.is_some() {
+                let hi = Value::from_file(hi).unwrap();
+                let hi = hi.as_dictionary().unwrap();
+                assert_eq!(hi.get("AppleCurrentKeyboardLayoutInputSourceID").unwrap().as_string(), Some("com.apple.keylayout.German-DIN-2137"));
+                for k in ["AppleEnabledInputSources", "AppleSelectedInputSources"] {
+                    let l = hi.get(k).unwrap().as_array().unwrap();
+                    assert_eq!(l.len(), 1);
+                    let l = l[0].as_dictionary().unwrap();
+                    assert_eq!(l.get("InputSourceKind").unwrap().as_string(), Some("Keyboard Layout"));
+                    assert_eq!(l.get("KeyboardLayout Name").unwrap().as_string(), Some("German-DIN-2137"));
+                    assert_eq!(l.get("KeyboardLayout ID").unwrap().as_signed_integer(), Some(-18133));
+                }
+            }
 
             let lw = Value::from_file(tree.join(ll)).unwrap();
             let lw = lw.as_dictionary().unwrap();
