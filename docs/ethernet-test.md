@@ -26,7 +26,10 @@ program and our drivers) and, in the same folder, Apple's
 | `undo` | go back to the old one |
 
 On another computer with internet, `anathema-core collection --out DIR --installed-xkc XKC` makes the same file from a copy of
-your PC's own `anathema/xkc.bin`; put it next to the script as `xkc-try.bin` and the Kernel Debug Kit isn't needed.
+your PC's own `anathema/xkc.bin`; put it next to the script and `anathema-core` as `xkc-try.bin`, and the Kernel Debug Kit isn't needed.
+
+If the driver set was made for another version of Anathema, and your system uses drivers that it lacks, the script says so and
+changes nothing.
 
 A driver you kept stays until something replaces `xkc.bin`: a system update or a new installation brings its own drivers.
 If your network is gone after one, try the driver again with a kit made for that version. `undo` notices that case and leaves

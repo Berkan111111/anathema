@@ -35,7 +35,8 @@ const USAGE: &str = "usage: anathema-core <command>
   write-stick --disk image:PATH --confirm image:PATH --out DIR
   collection --out DIR --installed-xkc XKC [--cache DIR] [--assets DIR]    only the kernel collection, as DIR/xkc-try.bin: an
                           installed system whose loader finds it in \\anathema starts with it once, then goes back to its own.
-                          XKC is that system's anathema/xkc.bin: its list of system programs is taken over
+                          XKC is that system's anathema/xkc.bin: its list of system programs is taken over,
+                          and a driver set that lacks one of its kexts is refused (--made FILE: only check FILE)
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
   licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)
 write-stick makes an image file; anathema-flash puts one on a USB drive";

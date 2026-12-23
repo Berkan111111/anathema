@@ -335,8 +335,21 @@ pub const TEST_VM_ROOTS: [&str; 3] = ["com.apple.iokit.IOSerialFamily", "com.app
 
 /// `collection`: a driver tried on an installed system without reinstalling. The loader takes xkc-try.bin for one start
 /// (docs/boot-report.md), so a collection that doesn't start costs one restart. `--installed-xkc` is that system's own xkc.bin:
-/// its list of system programs describes the installed volume, and only it goes into the new collection.
+/// its list of system programs describes the installed volume, and only it goes into the new collection. A driver set that
+/// lacks one of its kexts is refused ([`fits`]). `--made XKC`: only check a collection made before, on another computer.
 pub fn try_once(a: &crate::Args) -> Result<()> {
+    let installed = a.path("installed-xkc").context("collection needs --installed-xkc XKC, the installed system's anathema/xkc.bin: its list of system programs goes into the new one")?;
+    let read = |p: &Path| fs::read(p).with_context(|| format!("reading {}", p.display()));
+    let old = read(&installed)?;
+    let list = installed_list(&old, &installed)?;
+    if let Some(made) = a.path("made") {
+        let new = read(&made)?;
+        fits(&old, &new)?;
+        if installed_list(&new, &made)? != list {
+            return crate::fail("other-system", "This driver file was made for another installation of Anathema", "make it again from this system's xkc.bin");
+        }
+        return Ok(());
+    }
     let out = PathBuf::from(a.need("out")?);
     let ctx = Ctx {
         cache: a.path("cache").unwrap_or_else(crate::default_cache),
@@ -351,8 +364,6 @@ pub fn try_once(a: &crate::Args) -> Result<()> {
         test_vm: false,
         gpu: false,
     };
-    let installed = a.path("installed-xkc").context("collection needs --installed-xkc XKC, the installed system's anathema/xkc.bin: its list of system programs goes into the new one")?;
-    let list = installed_list(&installed)?;
     fs::create_dir_all(&out)?;
     let held = out.join(crate::build::TRUST_CACHE);
     ensure!(!held.exists(), "{} exists already: use an empty folder for --out", held.display());
@@ -360,17 +371,42 @@ pub fn try_once(a: &crate::Args) -> Result<()> {
     let work = out.join("collection-work");
     let made = build(&ctx, &work);
     fs::remove_file(&held)?;
-    made?;
+    let new = made.and_then(|()| read(&work.join("xkc.bin")));
+    let ok = new.and_then(|new| fits(&old, &new));
     let file = out.join("xkc-try.bin");
-    fs::copy(work.join("xkc.bin"), &file)?;
-    fs::remove_dir_all(&work)?;
+    if ok.is_ok() {
+        fs::copy(work.join("xkc.bin"), &file)?;
+    }
+    let _ = fs::remove_dir_all(&work);
+    ok?;
     ev::emit(serde_json::json!({"event": "collection", "path": file.display().to_string(), "sha256": hash::sha256(&fs::read(&file)?)}));
     Ok(())
 }
 
-fn installed_list(xkc: &Path) -> Result<Vec<u8>> {
-    let image = fs::read(xkc).with_context(|| format!("reading {}", xkc.display()))?;
-    anathema_media::trustcache::embedded(&image)
+/// The installed system runs with the kexts of its own collection: without its sandbox kext, for one, launchd restarts the
+/// PC. So everything in it has to be in the new one too: Apple's kexts in the same version, ours not in an older one.
+fn fits(installed: &[u8], new: &[u8]) -> Result<()> {
+    use anathema_kc::drvcov::catalog::{xkc_versions, ANATHEMA_PREFIX};
+    let number = |v: &str| v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let new: std::collections::HashMap<String, String> = xkc_versions(new).context("the new collection")?.into_iter().collect();
+    let mut lacks = Vec::new();
+    for (id, had) in xkc_versions(installed).context("the installed collection")? {
+        match new.get(&id) {
+            None => lacks.push(id),
+            Some(v) if id.starts_with(ANATHEMA_PREFIX) && number(v) >= number(&had) => {}
+            Some(v) if *v == had => {}
+            Some(v) => lacks.push(format!("{id} {had} (it has {v})")),
+        }
+    }
+    if !lacks.is_empty() {
+        let text = format!("This driver set was made for another version of Anathema. The installed system uses drivers that it lacks: {}", lacks.join(", "));
+        return crate::fail("other-system", text, "use a driver set made for the installed version");
+    }
+    Ok(())
+}
+
+fn installed_list(image: &[u8], xkc: &Path) -> Result<Vec<u8>> {
+    anathema_media::trustcache::embedded(image)
         .with_context(|| format!("the list of system programs in {}", xkc.display()))?
         .with_context(|| format!("{} has no list of system programs: that system is older than 0.2.0 and needs a test kit made for it", xkc.display()))
 }
@@ -625,11 +661,9 @@ mod tests {
         assert_eq!(crate::Args::parse(&words, &crate::FLAGS).unwrap().path("installed-xkc"), Some(PathBuf::from("x")));
         // `collection --installed-xkc`: the list comes out of the installed collection as it went in
         put(Some(&[entry(1, tc::FLAG_M27AOT)])).unwrap();
-        assert_eq!(installed_list(&kext).unwrap(), fs::read(&list).unwrap());
-        fs::write(&kext, &image).unwrap();
-        assert!(installed_list(&kext).is_err(), "an installed collection without its list");
-        fs::write(&kext, b"a collection from before 0.2.0").unwrap();
-        assert!(format!("{:#}", installed_list(&kext).unwrap_err()).contains("older than 0.2.0"));
+        assert_eq!(installed_list(&fs::read(&kext).unwrap(), &kext).unwrap(), fs::read(&list).unwrap());
+        assert!(installed_list(&image, &kext).is_err(), "an installed collection without its list");
+        assert!(format!("{:#}", installed_list(b"a collection from before 0.2.0", &kext).unwrap_err()).contains("older than 0.2.0"));
         assert!(put(Some(&[])).is_err(), "an empty list");
         assert!(put(Some(&[entry(1, tc::FLAG_APPLE | tc::FLAG_NO_PLATFORM), entry(2, 0)])).is_err(), "nothing it would mark");
         let mut bad = tc::encode(&[7; 16], &[entry(1, tc::FLAG_M27AOT)]).unwrap();
@@ -640,6 +674,49 @@ mod tests {
         assert!(usable_trust_list(&list).is_err(), "a damaged list");
         assert!(put(Some(&[entry(1, tc::FLAG_M27AOT), entry(2, tc::FLAG_NO_PLATFORM)])).is_ok());
         assert_ne!(fs::read(&kext).unwrap(), image, "the list went in");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// An xkc.bin's header and prelink info, and in place of the kexts a trust cache
+    fn collection(kexts: &[(&str, &str)], list: &[u8]) -> Vec<u8> {
+        let mut block = b"AnathemaTCSlot1\0".to_vec();
+        block.extend_from_slice(&4096u32.to_le_bytes());
+        block.extend_from_slice(&0u32.to_le_bytes());
+        block.resize(block.len() + 4096, 0);
+        anathema_media::trustcache::embed(&mut block, list).unwrap();
+        let infos: Vec<String> = kexts.iter().map(|(id, v)| format!("<dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleVersion</key><string>{v}</string></dict>")).collect();
+        let plist = format!("<plist version=\"1.0\"><dict><key>_PrelinkInfoDictionary</key><array>{}</array></dict></plist>", infos.concat());
+        let words = [anathema_kc::link::MAGIC, 0, 0, block.len() as u64, plist.len() as u64, 0, 0, 0];
+        [words.iter().flat_map(|w| w.to_le_bytes()).collect(), block, plist.into_bytes()].concat()
+    }
+
+    /// A driver set for another version is refused before anything is put on the boot partition. The one that lacked
+    /// 5dced19d's sandbox kext made launchd restart the PC.
+    #[test]
+    fn a_collection_that_lacks_an_installed_kext_is_refused() {
+        use anathema_media::trustcache as tc;
+        let list = |b| tc::encode(&[b; 16], &[tc::Entry { cdhash: [b; 20], hash_type: tc::HASH_SHA256, flags: tc::FLAG_M27AOT }]).unwrap();
+        let (l1, l2) = (list(1), list(2));
+        let had = [("com.apple.security.sandbox", "300.0"), ("net.summyt.anathema.re", "1.9.0")];
+        let old = collection(&had, &l1);
+        let d = std::env::temp_dir().join(format!("anathema-kc-fits-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("old"), &old).unwrap();
+        // through the command, as try-driver.sh runs it for a finished file
+        let check = |kexts: &[(&str, &str)], list: &[u8]| {
+            fs::write(d.join("new"), collection(kexts, list)).unwrap();
+            let words = ["--installed-xkc", d.join("old").to_str().unwrap(), "--made", d.join("new").to_str().unwrap()].map(String::from);
+            try_once(&crate::Args::parse(&words, &crate::FLAGS).unwrap()).map_err(|e| {
+                assert_eq!(e.downcast_ref::<crate::Fail>().expect("a refusal, not a fault").code, "other-system");
+                e.to_string()
+            })
+        };
+        check(&had, &l1).unwrap();
+        check(&[had[0], ("net.summyt.anathema.re", "1.10.0"), ("net.summyt.anathema.rge", "1.0.0")], &l1).unwrap();
+        assert!(check(&had[1..], &l1).unwrap_err().ends_with("lacks: com.apple.security.sandbox"));
+        assert!(check(&[("com.apple.security.sandbox", "301.0"), had[1]], &l1).unwrap_err().contains("sandbox 300.0 (it has 301.0)"), "another macOS");
+        assert!(check(&[had[0], ("net.summyt.anathema.re", "1.8.0")], &l1).unwrap_err().contains("re 1.9.0"), "ours, older");
+        assert!(check(&had, &l2).unwrap_err().contains("another installation"), "another volume's list");
         fs::remove_dir_all(&d).unwrap();
     }
 
