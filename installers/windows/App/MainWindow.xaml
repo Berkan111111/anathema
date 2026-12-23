@@ -354,12 +354,12 @@
                                                 HorizontalAlignment="Left">
                                             <TextBlock x:Name="DetailsToggleText" Style="{StaticResource LinkText}" Text="▸ Details" />
                                         </Button>
-                                        <TextBox x:Name="DetailsBox" Style="{StaticResource MonoText}" Visibility="Collapsed"
-                                                 AutomationProperties.Name="Details" />
                                         <Button x:Name="CopyDetails" Style="{StaticResource LinkButton}" Click="CopyDetails_Click"
                                                 HorizontalAlignment="Left">
                                             <TextBlock x:Name="CopyDetailsText" Style="{StaticResource LinkText}" Text="Copy details" />
                                         </Button>
+                                        <TextBox x:Name="DetailsBox" Style="{StaticResource MonoText}" Visibility="Collapsed"
+                                                 AutomationProperties.Name="Details" />
                                     </StackPanel>
                                 </StackPanel>
                             </ScrollViewer>

@@ -655,7 +655,11 @@ public sealed partial class MainWindow : Window
         {
             text.Add(p.Details);
         }
-        text.AddRange(notes);
+        else
+        {
+            // after a failure the notes are already at the top of its details
+            text.AddRange(notes);
+        }
         var has = text.Count > 0 && working;
         DetailsArea.Visibility = Vis(has);
         CopyDetailsText.Text = "Copy details";
@@ -750,13 +754,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Everything under Details, also while they are closed.</summary>
     private void CopyDetails_Click(object sender, RoutedEventArgs e)
     {
-        var lines = new List<string>(_c.Notes);
-        if (_c.Problem is { } p)
-        {
-            lines.Add(p.Message);
-            lines.Add(p.Hint);
-            lines.Add(p.Details);
-        }
+        var lines = _c.Problem is { } p ? new List<string> { p.Details } : new List<string>(_c.Notes);
         var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
         data.SetText(string.Join("\n", lines));
         Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
