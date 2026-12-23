@@ -712,6 +712,8 @@ pub struct Install {
     pub eta: Option<f64>,
     /// true while the estimate rests on typical numbers rather than this PC's
     pub eta_rough: bool,
+    /// What the screen says about the time left in the running step, when there is something sure to say.
+    pub step_time: Option<String>,
     pub fraction: f32,
     /// the download is done (or far enough) and the account is still missing
     pub waiting_for_account: bool,
@@ -736,7 +738,7 @@ pub struct Install {
 
 impl Default for Install {
     fn default() -> Self {
-        Install { phase: Phase::Idle, stages: vec![], elapsed: 0.0, eta: None, eta_rough: true, fraction: 0.0, waiting_for_account: false, failure: None, disk: None, user: String::new(), full_name: String::new(), peak_ram_mib: 0, peak_scratch_mib: 0, cooling: crate::cooling::Cooling::default(), hottest: None, place: Place::Whole, log_copy: None, boot_entry: None }
+        Install { phase: Phase::Idle, stages: vec![], elapsed: 0.0, eta: None, eta_rough: true, step_time: None, fraction: 0.0, waiting_for_account: false, failure: None, disk: None, user: String::new(), full_name: String::new(), peak_ram_mib: 0, peak_scratch_mib: 0, cooling: crate::cooling::Cooling::default(), hottest: None, place: Place::Whole, log_copy: None, boot_entry: None }
     }
 }
 

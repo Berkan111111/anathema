@@ -402,7 +402,10 @@ fn net_static(sh: &Arc<Shared>, iface: &str, ip: Ipv4) {
     sh.platform.link_up(iface);
     match sh.platform.apply_static(iface, &ip) {
         Ok(()) => online(sh, iface, ip, true),
-        Err(e) => offline(sh, Some(format!("Those settings could not be used: {e}."))),
+        Err(e) => {
+            sh.log("warn", format!("network settings: {e}"));
+            offline(sh, Some("Those settings didn’t work. Check the numbers and try again.".into()))
+        }
     }
 }
 
@@ -468,6 +471,9 @@ fn wifi_scan(sh: &Arc<Shared>) {
         return;
     }
     let r = sh.platform.wifi_scan(&iface);
+    if let Err(e) = &r {
+        sh.log("warn", format!("wifi: looking for networks failed: {e}"));
+    }
     sh.set(|s| {
         s.net.wifi.scanning = false;
         s.net.wifi.scanned = true;
@@ -479,7 +485,7 @@ fn wifi_scan(sh: &Arc<Shared>) {
                 nets.retain(|n| !n.ssid.is_empty() && seen.insert(n.ssid.clone()));
                 s.net.wifi.nets = nets;
             }
-            Err(e) => s.net.wifi.error = Some(format!("Looking for Wi-Fi networks failed: {e}.")),
+            Err(_) => s.net.wifi.error = Some("Couldn’t look for Wi-Fi networks. Try again, or use a cable.".into()),
         }
     });
 }
@@ -510,7 +516,10 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
                 JoinError::WrongPassword => "That password did not work. Check it and try again.".to_string(),
                 JoinError::NotFound => format!("\"{}\" is no longer in range.", net.ssid),
                 JoinError::Timeout => format!("\"{}\" did not answer in time. Try again, or move closer to the router.", net.ssid),
-                JoinError::Other(t) => format!("Could not join \"{}\": {t}.", net.ssid),
+                JoinError::Other(t) => {
+                    sh.log("warn", format!("wifi: joining failed: {t}"));
+                    format!("Couldn’t join \"{}\". Check the password and try again, or use a cable.", net.ssid)
+                }
             };
             sh.log("warn", format!("wifi: {text}"));
             sh.set(|s| {
@@ -532,8 +541,8 @@ fn fetch_b43(sh: &Arc<Shared>, legacy: bool) {
     let r = sh.platform.fetch_b43_firmware(legacy, &note);
     sh.set(|s| {
         s.net.wifi.fetching = None;
-        if let Err(e) = &r {
-            s.net.wifi.error = Some(format!("The firmware could not be fetched: {e}."));
+        if r.is_err() {
+            s.net.wifi.error = Some("The Wi-Fi files couldn’t be downloaded. Check the cable or phone connection and try again.".into());
         }
     });
     if let Err(e) = &r {
@@ -606,6 +615,10 @@ fn net_watch(sh: &Arc<Shared>) {
 
 // ---- this PC, the licence ------------------------------------------------------------------------------------
 
+/// Intel family 6 models of the 12th to 14th generation Core processors: Alder Lake (0x97, 0x9a) and Raptor Lake
+/// (0xb7, 0xba, 0xbf).
+const STOPS_STARTING: [u32; 5] = [0x97, 0x9a, 0xb7, 0xba, 0xbf];
+
 fn hw_check(sh: &Arc<Shared>) {
     sh.set(|s| {
         s.hw.running = true;
@@ -631,6 +644,14 @@ fn hw_check(sh: &Arc<Shared>) {
         CoreEvent::Text(t) => sh.core_log("info", t),
         _ => {}
     });
+    // the core marks every Intel model the macOS kernel has no entry for. The loader presents those as an older one, and
+    // only the 12th to 14th generation is known to stop all the same; the others are simply untried
+    let id = sh.platform.cpu_id();
+    for i in &mut items {
+        if i.item == "cpu" && i.status == Support::Unsupported && i.detail.contains("kernel does not know") && !id.is_some_and(|(f, m)| f == 6 && STOPS_STARTING.contains(&m)) {
+            i.status = Support::Unknown;
+        }
+    }
     let error = match r {
         Ok(0) => None,
         Ok(c) => Some(format!("the hardware check stopped (exit {c})")),
@@ -1200,6 +1221,7 @@ fn ticker(run: &Run, done: &AtomicBool) {
     let mut n = 0u32;
     let mut cooling = crate::cooling::Cooling::default();
     let mut no_speed_control = false;
+    let mut calm = eta::Calm::default();
     while !done.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(250));
         let dt = last.elapsed().as_secs_f64() * sh.platform.time_scale();
@@ -1260,6 +1282,16 @@ fn ticker(run: &Run, done: &AtomicBool) {
             for st in i.stages.iter_mut().filter(|st| st.state == StageState::Active) {
                 st.secs += dt;
             }
+            let copying = i.stages.iter().any(|st| st.id == "download" && st.title.starts_with("Copying"));
+            i.step_time = i.stages.iter().position(|st| st.state == StageState::Active).and_then(|k| {
+                let st = &i.stages[k];
+                match calm.see(k, now, st.done, st.total, st.id == "download") {
+                    eta::StepTime::Unknown => None,
+                    eta::StepTime::Left(words) => Some(format!("{} left in this step", words)),
+                    eta::StepTime::Waiting if copying => Some("Waiting for the USB drive. The time will show when it moves again.".into()),
+                    eta::StepTime::Waiting => Some("Waiting for the download. The time will show when it moves again.".into()),
+                }
+            });
             let (left, rough, fraction) = est.update(&mut i.stages, now);
             i.eta = Some(left);
             i.eta_rough = rough;
