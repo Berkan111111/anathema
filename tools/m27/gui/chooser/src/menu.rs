@@ -307,15 +307,16 @@ pub fn run() -> Status {
     let next = variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE).and_then(|v| Some(u16::from_le_bytes(v.get(..2)?.try_into().ok()?)));
     let sight = Seen { boot_next: next, boot: boot_count(), now: now() };
     let mut counts = counted(previous, &sight);
+    let quick = quick_now(previous, sight.now);
     if previous.is_some_and(|a| next == Some(a.entry)) {
         // the firmware passed over it: it must not stay for some later start
         let _ = runtime::delete_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE);
     }
     // (kept without a clock: it counts the restarts made blind)
-    if previous.is_some() && counts == (0, 0) && moved(previous, sight.now) {
+    if previous.is_some() && counts == (0, 0) && quick == 0 && moved(previous, sight.now) {
         remember(None);
     }
-    let stop = other.is_some() && entry.is_some() && !macos_first && looping(counts, previous.map_or(0, |a| a.blind));
+    let stop = other.is_some() && entry.is_some() && !macos_first && (looping(counts, previous.map_or(0, |a| a.blind)) || quick >= QUICK_LIMIT);
     if stop {
         if direct_ok {
             items.insert(1, Item::Direct);
@@ -356,9 +357,12 @@ pub fn run() -> Status {
         screen.show(&lines);
         let mut chosen = None;
         let mut redraw = false;
+        // by a key, and not by the countdown running out
+        let mut by_hand = false;
         while !redraw && chosen.is_none() {
             match key() {
                 Some(p) => {
+                    by_hand = true;
                     left = None;
                     redraw = true;
                     match p {
@@ -403,7 +407,9 @@ pub fn run() -> Status {
                 }
                 let at = now();
                 let blind = blind_after(if stop { None } else { previous }, at);
-                let asked = entry.map(|n| Attempt { returns: counts.0, unsure: counts.1, entry: n, blind, boot: boot_count(), at });
+                // somebody choosing starts the count of quick starts again
+                let quick = if stop || by_hand { 0 } else { quick };
+                let asked = entry.map(|n| Attempt { returns: counts.0, unsure: counts.1, entry: n, blind, quick, boot: boot_count(), at });
                 if asked.is_some_and(|a| remember(Some(a)) && runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, KEPT, &a.entry.to_le_bytes()).is_ok()) {
                     screen.show(&[(format!("Starting {name}"), false)]);
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);

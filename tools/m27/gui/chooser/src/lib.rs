@@ -15,6 +15,26 @@ pub const SURELY_BACK: u64 = 30;
 pub const SURELY_LATER: u64 = 600;
 /// Restarts in a row without a clock after which the menu waits once, whatever a counter says.
 pub const BLIND_LIMIT: u8 = 10;
+/// Starts in a row each under `SURELY_LATER` after the attempt before, after which the menu waits once, whatever the
+/// counter says: a slow direct return with a counter that lies looks like a start after something ran. High enough for
+/// the few restarts in a row that system updates make.
+pub const QUICK_LIMIT: u8 = 8;
+
+/// How many quick starts in a row there have been, counting this one. A long gap starts over; without a working clock
+/// nothing changes (`BLIND_LIMIT` is for that).
+pub fn quick_now(last: Option<Attempt>, now: Option<u64>) -> u8 {
+    let Some(a) = last else { return 0 };
+    match (a.at, now) {
+        (Some(then), Some(now)) if now > then => {
+            if now - then < SURELY_LATER {
+                a.quick.saturating_add(1)
+            } else {
+                0
+            }
+        }
+        _ => a.quick,
+    }
+}
 
 /// Whether a program is Anathema's kernel loader, told the way the updater tells it. The menu itself must never match:
 /// an updater would take it for the loader and write over it.
@@ -105,6 +125,8 @@ pub struct Attempt {
     pub entry: u16,
     /// restarts in a row made without a usable clock
     pub blind: u8,
+    /// restarts in a row that each came soon after the one before, by a working clock
+    pub quick: u8,
     /// the boot counter (high 32 bits of GetNextMonotonicCount) and the clock at that moment, where there are any
     pub boot: Option<u32>,
     pub at: Option<u64>,
@@ -196,20 +218,21 @@ pub fn moved(last: Option<Attempt>, now: Option<u64>) -> bool {
 }
 
 impl Attempt {
-    pub fn bytes(&self) -> [u8; 20] {
-        let mut b = [0u8; 20];
+    pub fn bytes(&self) -> [u8; 21] {
+        let mut b = [0u8; 21];
         b[0] = self.returns;
         b[1] = self.unsure;
         b[2..4].copy_from_slice(&self.entry.to_le_bytes());
         b[4] = u8::from(self.boot.is_some()) | (u8::from(self.at.is_some()) << 1);
         b[5..9].copy_from_slice(&self.boot.unwrap_or(0).to_le_bytes());
         b[9..17].copy_from_slice(&self.at.unwrap_or(0).to_le_bytes());
-        b[17..19].copy_from_slice(b"a3");
+        b[17..19].copy_from_slice(b"a4");
         b[19] = self.blind;
+        b[20] = self.quick;
         b
     }
     pub fn read(b: &[u8]) -> Option<Attempt> {
-        if b.len() != 20 || &b[17..19] != b"a3" {
+        if b.len() != 21 || &b[17..19] != b"a4" {
             return None;
         }
         Some(Attempt {
@@ -217,6 +240,7 @@ impl Attempt {
             unsure: b[1],
             entry: u16::from_le_bytes([b[2], b[3]]),
             blind: b[19],
+            quick: b[20],
             boot: (b[4] & 1 != 0).then(|| u32::from_le_bytes([b[5], b[6], b[7], b[8]])),
             at: (b[4] & 2 != 0).then(|| u64::from_le_bytes(b[9..17].try_into().unwrap_or_default())),
         })
@@ -243,7 +267,7 @@ mod tests {
     }
 
     fn attempt(returns: u8, unsure: u8, boot: Option<u32>, at: Option<u64>) -> Attempt {
-        Attempt { returns, unsure, entry: 7, blind: 0, boot, at }
+        Attempt { returns, unsure, entry: 7, blind: 0, quick: 0, boot, at }
     }
     fn seen(boot_next: Option<u16>, boot: Option<u32>, now: Option<u64>) -> Seen {
         Seen { boot_next, boot, now }
@@ -292,6 +316,11 @@ mod tests {
     /// Plays starts against a firmware: what it does with the counter and the clock, and whether the other system ran.
     /// Returns at which start (1 based) the menu stopped restarting.
     fn play(starts: u32, ran: bool, counter: u8, clock: u8, keeps_next: bool) -> Option<u32> {
+        play_at(starts, ran, counter, clock, keeps_next, if ran { 40_000 } else { 20 })
+    }
+
+    /// `play`, with the time between two starts given.
+    fn play_at(starts: u32, ran: bool, counter: u8, clock: u8, keeps_next: bool, gap: u64) -> Option<u32> {
         let (mut last, mut boot, mut now) = (None, 100u32, 10_000u64);
         for n in 1..=starts {
             let s = Seen {
@@ -301,19 +330,39 @@ mod tests {
             };
             let counts = counted(last, &s);
             let before = blind_after(last, s.now);
-            if looping(counts, before.saturating_sub(1)) {
+            let quick = quick_now(last, s.now);
+            if looping(counts, before.saturating_sub(1)) || quick >= QUICK_LIMIT {
                 return Some(n);
             }
-            last = Some(Attempt { returns: counts.0, unsure: counts.1, entry: 7, blind: before, boot: s.boot, at: s.now });
+            last = Some(Attempt { returns: counts.0, unsure: counts.1, entry: 7, blind: before, quick, boot: s.boot, at: s.now });
             // the other system ran: another reset and much later; or straight back
             boot += match counter {
                 LAZY => 1,
                 DOUBLE => if ran { 4 } else { 2 },
                 _ => if ran { 2 } else { 1 },
             };
-            now += if ran { 40_000 } else { 20 };
+            now += gap;
         }
         None
+    }
+
+    #[test]
+    fn a_slow_direct_return_with_a_lying_counter_is_stopped_all_the_same() {
+        // the firmware deletes BootNext and ignores it, and coming back takes a minute and a half
+        for counter in [DOUBLE, NONE, STUCK] {
+            let stopped = play_at(50, false, counter, GOOD, false, 90).expect("an endless loop");
+            assert!(stopped <= u32::from(QUICK_LIMIT) + 1, "counter {counter}: {stopped}");
+        }
+    }
+
+    #[test]
+    fn a_healthy_pc_that_restarts_six_times_in_ten_minutes_never_waits() {
+        assert_eq!(play_at(6, true, GOOD, GOOD, false, 100), None);
+        // and a long gap starts the count again
+        let a = Attempt { quick: 7, ..attempt(0, 0, Some(10), Some(1000)) };
+        assert_eq!(quick_now(Some(a), Some(1599)), 8);
+        assert_eq!(quick_now(Some(a), Some(1600)), 0);
+        assert_eq!(quick_now(Some(a), None), 7);
     }
 
     #[test]
