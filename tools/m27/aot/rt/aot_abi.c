@@ -1319,7 +1319,7 @@ static void call_variadic(cpu_t *c, u64 target, u64 stret_target, const plan *p)
         n = 0;
         while (n < lim && va[n]) n++;
         n = n < 22 ? 22 : n < lim ? n + 1 : lim;
-        memset(kinds, 'i', (size_t)n);
+        for (int i = 0; i < n; i++) kinds[i] = 'i'; /* memset would make every program import __memset_chk */
     }
     call_typed_va(c, target, stret_target, s, kinds, n);
 }
