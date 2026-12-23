@@ -40,6 +40,10 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-23
+
+- The NVMe drive macOS starts from now counts as a built-in one, as on a Mac: grey icon, "Internal" in Disk Utility, and its volumes stay where they are at logout. The loader names the drive in the device tree and AnathemaACPIPlatform sets `built-in` on it. All other drives stay as they were, also a start from USB or from a port for plugging (Thunderbolt, ExpressCard). `anxinternal=0` turns it off. 26C62 in QEMU, two full boots with logout, sleep and restart, with and without; no real PC yet. New: other partitions of the start drive, a Windows one for example, are now mounted before the login too (NTFS read-only, as before).
+
 ### 2026-12-22
 
 - [#473](https://github.com/summythq/anathema/pull/473) VMs only: Apple's AppleVirtIO no longer takes QEMU's virtio random number device, on which it kept one processor busy and used up memory for ever. 26C62 in QEMU, collection built from main with this change: kernel_task 4 to 11 % with the device attached (104 % before, on an older image), wired memory flat; a boot without the device is fine too. Still open: the same driver spins on virtio-net, virtio-serial and virtio-balloon, as before, so leave those out of a VM.
