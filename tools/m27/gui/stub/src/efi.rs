@@ -178,28 +178,22 @@ unsafe fn whole(base: *mut u8, linux: (usize, usize, usize), initrd: Option<(usi
     match result {
         Ok(0) => true,
         Ok(_) => {
-            say("part of the installer was read wrongly the first time and right the second");
+            say("This USB stick is starting to fail. Write the installer to another one when you can.");
+            boot::stall(core::time::Duration::from_secs(5));
             true
         }
         Err(()) => false,
     }
 }
 
-/// The page for a stick that cannot be read: what to do, and a key that restarts.
-fn unreadable(from_volume: bool) -> ! {
+/// A page that stays until it has been read: what happened and what to do, then a key restarts the PC.
+fn page(text: &str) -> ! {
     uefi::system::with_stdout(|out| {
         let _ = out.clear();
-        let _ = out.write_str(if from_volume {
-            "\r\n  This USB stick could not be read.\r\n\r\n  \
-             The installer on it came off damaged, also when read a second time.\r\n\r\n  \
-             1. Plug the stick into another USB port and try again.\r\n  \
-             2. If that does not help, write the installer to another USB stick.\r\n"
-        } else {
-            "\r\n  The installer did not arrive whole over the network.\r\n\r\n  \
-             1. Restart and try again.\r\n  \
-             2. If that does not help, start the installer from a USB stick.\r\n"
-        });
-        let _ = out.write_str("\r\n  Nothing on this PC has been changed.\r\n\r\n  Press Enter to restart.\r\n");
+        for line in text.lines() {
+            let _ = write!(out, "\r\n  {line}");
+        }
+        let _ = out.write_str("\r\n\r\n  Press Enter to restart.\r\n");
     });
     // a key pressed earlier (S, for safe mode) must not restart the PC before this was read
     uefi::system::with_stdin(|input| {
@@ -214,13 +208,32 @@ fn unreadable(from_volume: bool) -> ! {
     }
 }
 
+/// The same words as the start-up's page (image/board/overlay/etc/anathema/stick-page).
+const STICK: &str = "This USB stick could not be read.\n\n\
+    Part of the installer on it is damaged.\n\n\
+    1. Plug the stick into another USB port and try again.\n\
+    2. If that does not help, write the installer to another USB stick.\n\n\
+    Nothing on this PC has been changed.";
+const NETWORK: &str = "The installer did not arrive whole over the network.\n\n\
+    1. Restart and try again.\n\
+    2. If that does not help, start the installer from a USB stick.\n\n\
+    Nothing on this PC has been changed.";
+const NOT_STARTED: &str = "The installer could not start on this PC.\n\n\
+    1. Restart and try again.\n\
+    2. If that does not help, write the installer to a USB stick again.\n\n\
+    Nothing on this PC has been changed.";
+const SECURE_BOOT: &str = "Secure Boot is on, so the installer cannot start.\n\n\
+    1. Restart and open the PC's firmware settings (often F2 or Delete).\n\
+    2. Turn Secure Boot off.\n\
+    3. Start from the USB stick again.\n\n\
+    Nothing on this PC has been changed.";
+
 #[entry]
 fn main() -> Status {
     let me = boot::image_handle();
     let (base, size, device, options) = {
         let Ok(li) = boot::open_protocol_exclusive::<LoadedImage>(me) else {
-            say("cannot look at the program that was started");
-            return Status::LOAD_ERROR;
+            page(NOT_STARTED);
         };
         // load options given to us (a boot manager entry, a shell): text in UTF-16
         let options: Option<String> = li.load_options_as_bytes().map(|b| char::decode_utf16(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0)).map(|c| c.unwrap_or(' ')).collect());
@@ -267,7 +280,7 @@ fn main() -> Status {
 
     // before the kernel sees any of it: a worn stick gives back a wrong block without saying so
     if !unsafe { whole(base.cast_mut(), linux, initrd, sums) } {
-        unreadable(from_volume);
+        page(if from_volume { STICK } else { NETWORK });
     }
     let image = unsafe { core::slice::from_raw_parts(base, size) };
     let linux = &image[linux.0..linux.0 + linux.1];
@@ -278,39 +291,28 @@ fn main() -> Status {
             INITRD = (initrd.as_ptr(), initrd.len());
             let handle = match boot::install_protocol_interface(None, &DEVICE_PATH, INITRD_PATH.as_ptr().cast()) {
                 Ok(h) => h,
-                Err(_) => {
-                    say("cannot offer the initramfs to the kernel");
-                    return Status::LOAD_ERROR;
-                }
+                Err(_) => page(NOT_STARTED),
             };
             if boot::install_protocol_interface(Some(handle), &LOAD_FILE2, (&raw const PROTOCOL).cast()).is_err() {
-                say("cannot offer the initramfs to the kernel");
-                return Status::LOAD_ERROR;
+                page(NOT_STARTED);
             }
         }
     }
 
     let kernel = match boot::load_image(me, LoadImageSource::FromBuffer { buffer: linux, file_path: None }) {
         Ok(k) => k,
-        Err(e) => {
-            say(if e.status() == Status::SECURITY_VIOLATION || e.status() == Status::ACCESS_DENIED { "the firmware refused to start the kernel: turn Secure Boot off in the firmware setup" } else { "the firmware could not load the kernel" });
-            boot::stall(core::time::Duration::from_secs(15));
-            return e.status();
-        }
+        Err(e) if e.status() == Status::SECURITY_VIOLATION || e.status() == Status::ACCESS_DENIED => page(SECURE_BOOT),
+        Err(_) => page(NOT_STARTED),
     };
     // the kernel reads its command line from its load options, as UTF-16; they must outlive this function
     let wide: Vec<u16> = cmdline.encode_utf16().chain([0]).collect();
     let wide = wide.leak();
     match boot::open_protocol_exclusive::<LoadedImage>(kernel) {
         Ok(mut li) => unsafe { li.set_load_options(wide.as_ptr().cast(), (wide.len() * 2) as u32) },
-        Err(_) => say("cannot pass the command line to the kernel; starting it without"),
+        Err(_) => say("Some start-up settings could not be passed on. Starting without them."),
     }
     match boot::start_image(kernel) {
         Ok(()) => Status::SUCCESS,
-        Err(e) => {
-            say("the kernel did not start");
-            boot::stall(core::time::Duration::from_secs(15));
-            e.status()
-        }
+        Err(_) => page(NOT_STARTED),
     }
 }
