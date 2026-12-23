@@ -112,9 +112,11 @@ fn start_file(device: Handle, path: &str) -> uefi::Result {
     boot::start_image(image)
 }
 
-fn now() -> u64 {
+fn now() -> Option<u64> {
     // seconds that only need to be right relative to a minute ago
-    runtime::get_time().map(|t| ((((t.year() as u64 * 12 + t.month() as u64) * 31 + t.day() as u64) * 24 + t.hour() as u64) * 60 + t.minute() as u64) * 60 + t.second() as u64).unwrap_or(0)
+    let t = runtime::get_time().ok()?;
+    let seconds = ((((t.year() as u64 * 12 + t.month() as u64) * 31 + t.day() as u64) * 24 + t.hour() as u64) * 60 + t.minute() as u64) * 60 + t.second() as u64;
+    usable_clock(t.year(), t.month(), seconds)
 }
 
 fn attempt() -> Option<(u8, u64)> {
@@ -375,8 +377,9 @@ pub fn run() -> Status {
                 }
             }
             Item::Other => {
-                // the guard is written first: without it a firmware that ignores BootNext would loop
-                let next = may_restart(attempt(), now()).unwrap_or((1, now()));
+                // the guard is written first: without it a firmware that ignores BootNext would loop. Chosen from the
+                // notice that it keeps coming back, it is one new attempt, and the count starts again
+                let next = may_restart(attempt(), now()).or_else(|| may_restart(None, now())).unwrap_or((0, 0));
                 let attr = VariableAttributes::NON_VOLATILE | VariableAttributes::BOOTSERVICE_ACCESS | VariableAttributes::RUNTIME_ACCESS;
                 if remember(Some(next)) && entry.is_some_and(|n| runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, attr, &n.to_le_bytes()).is_ok()) {
                     screen.show(&[(format!("Starting {name}"), false)]);

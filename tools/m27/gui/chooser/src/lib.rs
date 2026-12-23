@@ -78,11 +78,21 @@ pub fn is_opencore(path: &str) -> bool {
     p.ends_with("opencore.efi") || p.contains("\\efi\\oc\\")
 }
 
+/// A clock that can be trusted to say what happened a minute ago. None: the firmware gave no time, or a date before
+/// this program was written, which is what a PC with an empty clock battery comes up with (often the same at every
+/// start).
+pub fn usable_clock(year: u16, month: u8, seconds: u64) -> Option<u64> {
+    ((year, month) >= (2026, 12)).then_some(seconds)
+}
+
 /// The loop guard. `last` is what was remembered at the last restart into the other system: how many times in a row,
-/// and when. Returns what to remember before restarting once more, or None: we keep coming back, stop trying.
-pub fn may_restart(last: Option<(u8, u64)>, now: u64) -> Option<(u8, u64)> {
+/// and when. Returns what to remember before restarting once more, or None: we keep coming back, stop trying. Without a
+/// clock nothing is counted, and a time that has not moved is no sign of a restart: a wrong "it keeps coming back"
+/// would keep the PC from starting by itself for good.
+pub fn may_restart(last: Option<(u8, u64)>, now: Option<u64>) -> Option<(u8, u64)> {
+    let Some(now) = now else { return Some((0, 0)) };
     match last {
-        Some((count, at)) if now >= at && now - at < WINDOW => (count < 2).then_some((count + 1, now)),
+        Some((count, at)) if count > 0 && now > at && now - at < WINDOW => (count < 2).then_some((count + 1, now)),
         _ => Some((1, now)),
     }
 }
@@ -108,10 +118,42 @@ mod tests {
 
     #[test]
     fn a_firmware_that_ignores_the_request_is_noticed_on_the_second_return() {
-        let first = may_restart(None, 1000).unwrap();
-        let second = may_restart(Some(first), 1030).unwrap();
-        assert_eq!(may_restart(Some(second), 1060), None);
-        assert_eq!(may_restart(Some(second), 2000), Some((1, 2000)), "a later start is a new attempt");
-        assert_eq!(may_restart(Some((2, 5000)), 1000), Some((1, 1000)), "a clock that went back");
+        let first = may_restart(None, Some(1000)).unwrap();
+        let second = may_restart(Some(first), Some(1030)).unwrap();
+        assert_eq!(may_restart(Some(second), Some(1060)), None);
+        assert_eq!(may_restart(Some(second), Some(2000)), Some((1, 2000)), "a later start is a new attempt");
+        assert_eq!(may_restart(Some((2, 5000)), Some(1000)), Some((1, 1000)), "a clock that went back");
+    }
+
+    #[test]
+    fn without_a_clock_nothing_is_ever_counted() {
+        // GetTime fails: the menu never decides that it is looping
+        let mut last = None;
+        for _ in 0..10 {
+            last = Some(may_restart(last, None).expect("never refused"));
+        }
+        assert_eq!(usable_clock(2000, 1, 5), None);
+        assert_eq!(usable_clock(2025, 6, 5), None);
+        assert_eq!(usable_clock(2027, 1, 5), Some(5));
+    }
+
+    #[test]
+    fn a_clock_that_starts_at_the_same_time_every_day_never_locks_the_menu() {
+        // an empty battery: an old date, so not usable at all
+        assert_eq!(may_restart(Some((2, 100)), usable_clock(2019, 1, 100)), Some((0, 0)));
+        // and even a date that passes: the same second again is no sign of a restart
+        let mut last = None;
+        for _ in 0..10 {
+            last = Some(may_restart(last, Some(7777)).expect("never refused"));
+        }
+    }
+
+    #[test]
+    fn three_normal_starts_in_a_row_are_no_loop() {
+        let mut last = None;
+        for start in [1_000, 5_000, 90_000] {
+            last = Some(may_restart(last, Some(start)).expect("a normal start"));
+            assert_eq!(last, Some((1, start)));
+        }
     }
 }

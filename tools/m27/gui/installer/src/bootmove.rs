@@ -40,6 +40,8 @@ impl Esp {
 pub fn settings(other: &efi::Loader, name: &str, macos_first: bool) -> String {
     let part: String = other.unique.iter().map(|b| format!("{b:02x}")).collect();
     let name: String = name.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect();
+    // the menu draws ASCII only, and refuses settings with no name in them
+    let name = if name.trim().is_empty() { "the other system".to_string() } else { name };
     format!("default={}\nname={name}\npart={part}\npath={}\n", if macos_first { "macos" } else { "other" }, other.path)
 }
 
@@ -244,6 +246,11 @@ mod tests {
     }
 
     /// An old update helper writes a new loader over the menu: it is the one that is kept when the choice is made again.
+    #[test]
+    fn a_name_the_menu_cannot_draw_still_gives_usable_settings() {
+        assert!(settings(&win(), "\u{6211}\u{7684}", false).contains("name=the other system\n"));
+    }
+
     #[test]
     fn a_loader_written_over_the_menu_becomes_the_loader() {
         let (root, vars) = beta1("updated");
