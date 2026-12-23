@@ -334,7 +334,7 @@ fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, Path
 pub const TEST_VM_ROOTS: [&str; 3] = ["com.apple.iokit.IOSerialFamily", "com.apple.driver.AppleVirtIO", "com.apple.driver.ApplePVPanic"];
 
 /// `collection`: a driver tried on an installed system without reinstalling. The loader takes xkc-try.bin for one start
-/// (docs/boot-report.md), so a collection that doesn't start costs one restart. `--installed` is that system's own xkc.bin:
+/// (docs/boot-report.md), so a collection that doesn't start costs one restart. `--installed-xkc` is that system's own xkc.bin:
 /// its list of system programs describes the installed volume, and only it goes into the new collection.
 pub fn try_once(a: &crate::Args) -> Result<()> {
     let out = PathBuf::from(a.need("out")?);
@@ -351,7 +351,7 @@ pub fn try_once(a: &crate::Args) -> Result<()> {
         test_vm: false,
         gpu: false,
     };
-    let installed = a.path("installed").context("collection needs --installed XKC, the installed system's anathema/xkc.bin: its list of system programs goes into the new one")?;
+    let installed = a.path("installed-xkc").context("collection needs --installed-xkc XKC, the installed system's anathema/xkc.bin: its list of system programs goes into the new one")?;
     let list = installed_list(&installed)?;
     fs::create_dir_all(&out)?;
     let held = out.join(crate::build::TRUST_CACHE);
@@ -620,7 +620,10 @@ mod tests {
             put_trust_cache(&usable_trust_list(&list)?, &kext)
         };
         assert!(put(None).is_err(), "no list");
-        // `collection --installed`: the list comes out of the installed collection as it went in
+        // the option takes a value: `--installed` is a switch of `check`, and a clash only showed on a real command line
+        let words = ["--out", "o", "--installed-xkc", "x"].map(String::from);
+        assert_eq!(crate::Args::parse(&words, &crate::FLAGS).unwrap().path("installed-xkc"), Some(PathBuf::from("x")));
+        // `collection --installed-xkc`: the list comes out of the installed collection as it went in
         put(Some(&[entry(1, tc::FLAG_M27AOT)])).unwrap();
         assert_eq!(installed_list(&kext).unwrap(), fs::read(&list).unwrap());
         fs::write(&kext, &image).unwrap();

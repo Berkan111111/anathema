@@ -25,7 +25,7 @@ program and our drivers) and, in the same folder, Apple's
 | `keep` | after a start where it worked: use it from now on |
 | `undo` | go back to the old one |
 
-On another computer with internet, `anathema-core collection --out DIR --installed XKC` makes the same file from a copy of
+On another computer with internet, `anathema-core collection --out DIR --installed-xkc XKC` makes the same file from a copy of
 your PC's own `anathema/xkc.bin`; put it next to the script as `xkc-try.bin` and the Kernel Debug Kit isn't needed.
 
 A driver you kept stays until something replaces `xkc.bin`: a system update or a new installation brings its own drivers.
