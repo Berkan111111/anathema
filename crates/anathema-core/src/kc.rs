@@ -69,7 +69,7 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 7] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 10] = [
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
     ("AnathemaEM.kext", "net.summyt.anathema.em"),
@@ -77,6 +77,11 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 7] = [
     ("AnathemaRE.kext", "net.summyt.anathema.re"),
     ("AnathemaHDA.kext", "net.summyt.anathema.hda"),
     ("AnathemaFB.kext", "net.summyt.anathema.fb"),
+    // a laptop's own keyboard and touchpad: PS/2, HID over I2C, and the GPIO controller an AMD laptop's touchpad
+    // interrupts through. Each looks for its device in ACPI first and touches nothing on a PC without it
+    ("AnathemaPS2.kext", "net.summyt.anathema.ps2"),
+    ("AnathemaI2CHID.kext", "net.summyt.anathema.i2chid"),
+    ("AnathemaAMDGPIO.kext", "net.summyt.anathema.amdgpio"),
 ];
 /// Our Ethernet drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
 /// cards, so a bundle carries one of the two.
@@ -100,7 +105,7 @@ const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 6;
+const LINK_REV: u32 = 7;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
