@@ -1098,6 +1098,9 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     for d in disks::list().iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
         let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
         let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
+        // a drive that was changed from GPT to MBR often still has the old GPT: what its MBR says counts
+        let mut first = [0u8; 512];
+        let entries = if dev.read_exact_at(&mut first, 0).is_ok() && mbr_has_replaced_the_gpt(&first) { vec![] } else { entries };
         if starts_in_bios_mode(&entries) && d.bus != Bus::Usb {
             unclear.get_or_insert_with(|| (d.friendly(), true));
         }
@@ -1198,6 +1201,13 @@ enum Looks {
     Old,
     /// it could not be read, and may hold one
     Unread,
+}
+
+fn mbr_has_replaced_the_gpt(first: &[u8; 512]) -> bool {
+    let kinds: Vec<u8> = (0..4).map(|i| first[446 + 16 * i + 4]).filter(|k| *k != 0).collect();
+    // a boot sector of a file system has no such table: its flags are neither 0 nor 0x80
+    let table = (0..4).all(|i| matches!(first[446 + 16 * i], 0 | 0x80));
+    first[510..512] == [0x55, 0xaa] && table && !kinds.is_empty() && !kinds.contains(&0xee)
 }
 
 /// Whether the system on a GPT drive starts in BIOS mode: a partition for the BIOS start (Linux with GRUB) and no EFI
@@ -1359,6 +1369,20 @@ mod tests {
         assert!(starts_in_bios_mode(&[bios.clone(), linux.clone(), e(ESP_GUID, NAME_ESP)]), "ours beside it changes nothing");
         assert!(!starts_in_bios_mode(&[bios, linux.clone(), e(ESP_GUID, "EFI")]), "it has an EFI partition: that one is searched");
         assert!(!starts_in_bios_mode(&[linux]) && !starts_in_bios_mode(&[]), "a data drive");
+    }
+
+    #[test]
+    fn an_mbr_wins_over_the_gpt_it_replaced() {
+        let mbr = |kinds: &[u8]| {
+            let mut s = [0u8; 512];
+            kinds.iter().enumerate().for_each(|(i, k)| s[446 + 16 * i + 4] = *k);
+            (s[510], s[511]) = (0x55, 0xaa);
+            s
+        };
+        assert!(mbr_has_replaced_the_gpt(&mbr(&[7, 7])));
+        assert!(!mbr_has_replaced_the_gpt(&mbr(&[0xee])), "a GPT drive");
+        assert!(!mbr_has_replaced_the_gpt(&mbr(&[0xee, 7])), "a hybrid MBR: the GPT is in use");
+        assert!(!mbr_has_replaced_the_gpt(&mbr(&[])) && !mbr_has_replaced_the_gpt(&[0; 512]), "a GPT with no protective MBR");
     }
 
     #[test]
