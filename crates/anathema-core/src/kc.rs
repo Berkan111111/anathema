@@ -93,8 +93,10 @@ fn kdk(cache: &Path, k: &Kdk) -> Result<PathBuf> {
     }
     // with a pinned chunk index only the kernel's and the kexts' chunks are downloaded (0.24 of 1.26 GB for 26C60);
     // if that fails in any way, the whole dmg as before
+    // a dmg somebody already put there (no network: `collection` on the machine itself) is used without asking the server
     let name = k.url.rsplit('/').next().unwrap_or("");
-    if let Some(ix) = anathema_media::chunkindex::find("kdk", name, k.size) {
+    let dmg = cache.join("kdk").join(format!("{}.dmg", k.build));
+    if let Some(ix) = anathema_media::chunkindex::find("kdk", name, k.size).filter(|_| !dmg.is_file()) {
         let _ = fs::remove_dir_all(&tree);
         match kdk_ranged(cache, k, ix, &tree) {
             Ok(()) => {
@@ -107,8 +109,9 @@ fn kdk(cache: &Path, k: &Kdk) -> Result<PathBuf> {
             }
         }
     }
-    let dmg = cache.join("kdk").join(format!("{}.dmg", k.build));
-    ev::log(format!("downloading Kernel Debug Kit {} from {}", k.build, k.url));
+    if !dmg.is_file() {
+        ev::log(format!("downloading Kernel Debug Kit {} from {}", k.build, k.url));
+    }
     let mut prog = ev::Progress::new("bytes");
     download::download_verified(k.url, &dmg, k.size, k.sha256, &mut |a, b| prog.at(a, b))?;
     let _ = fs::remove_dir_all(&tree);

@@ -10,28 +10,21 @@ You don't have to reinstall. The driver sits in one file on the boot partition (
 Anathema's loader can use another one **for a single start**. If that start hangs or crashes, hold the power button: the
 next start is back on the old file by itself. macOS and your files are not touched.
 
-The new collection holds Apple's own drivers next to ours, so we can't send it to you: a small program makes it on your
-side. You need another computer, or another system on the same PC, with internet (it downloads about 240 MB), and a USB
-drive.
+The new collection holds Apple's own drivers next to ours, so we can't send it to you: `tools/m27/kext/try-driver.sh`
+makes it on your PC, in macOS, without a network. You need a USB drive with our test kit on it (this script, a small
+program and our drivers) and, in the same folder, Apple's
+[Kernel Debug Kit](https://github.com/dortania/KdkSupportPkg/releases/download/26C60/Kernel_Debug_Kit_27.3_build_26C60.dmg)
+(1.2 GB), downloaded on any computer.
 
-1. **On the computer with internet**, unpack the kit we gave you, open a terminal in its folder and run
-   `./anathema-core collection --out .` (Windows: `anathema-core.exe collection --out .`). After a few minutes there is a
-   file `xkc-try.bin`. Copy it and `try-driver.sh` to the USB drive.
-2. **In macOS on the PC**, plug the USB drive in, open Terminal and run this with the drive's name in place of `USB`:
+| In Terminal, `sudo sh /Volumes/YOURDRIVE/anathema-driver-test/try-driver.sh` and then | |
+| --- | --- |
+| nothing | gets the new driver ready for the next start, and only that one |
+| `report` | writes `report.txt` onto the USB drive: your card, its chip revision, driver, address and speed |
+| `keep` | after a start where it worked: use it from now on |
+| `undo` | go back to the old one |
 
-   ```sh
-   sudo sh /Volumes/USB/try-driver.sh
-   ```
-
-   It says "ready". If it says anything else, nothing was changed: send us the text.
-3. **Restart**, and do the test below. Take a photo if the screen stops.
-4. **If the network works** and you want to keep it, run it once more in that same session, then restart:
-
-   ```sh
-   sudo sh /Volumes/USB/try-driver.sh keep
-   ```
-
-   To go back later: the same line with `undo`. If you do nothing, the next start is on the old driver again.
+On another computer with internet, `anathema-core collection --out DIR` makes the same file; put it next to the script as
+`xkc-try.bin` and the Kernel Debug Kit isn't needed.
 
 ## The test
 
