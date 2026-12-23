@@ -611,6 +611,12 @@ impl Program {
                                 res.insert(a, Resolved::Table(ts));
                             }
                         }
+                        V::Row { base } if matches!(ins, Insn::Br { .. }) => {
+                            let ts = self.branch_row(base);
+                            if ts.len() > 1 {
+                                res.insert(a, Resolved::Table(ts));
+                            }
+                        }
                         _ => {}
                     }
                     if let Insn::Blr { .. } = ins {
@@ -887,6 +893,7 @@ impl Program {
                 let v = match (get(r, rn), get(r, rm)) {
                     (V::Const(b), V::Ent { tab, lg, signed }) => V::Tgt { base: b, tab, lg, signed, sh: amt },
                     (V::Ent { tab, lg, signed }, V::Const(b)) if amt == 0 => V::Tgt { base: b, tab, lg, signed, sh: 0 },
+                    (V::Const(base), V::Unk) if amt == 2 => V::Row { base },
                     _ => V::Unk,
                 };
                 set(r, rd, v)
@@ -1003,6 +1010,13 @@ impl Program {
             _ => false,
         });
         adds && back.iter().any(|i| matches!(**i, Insn::Ld { size, addr: Addr::Reg { .. }, .. } if size <= 2))
+    }
+
+    /// The cases of a `br` into a row of `b` instructions, as hand-written assembly has them (tract's kernels, in every
+    /// Rust program that runs a network with it: `adr x3, row; add x3, x3, x2, lsl #2; br x3`). There is no table to
+    /// read: the row is code, and ends at the first instruction that is not a `b`.
+    fn branch_row(&self, base: u64) -> Vec<u64> {
+        (0..1024).map(|i| base + 4 * i).take_while(|a| matches!(self.insns.get(a), Some((_, Insn::B { .. })))).collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1399,6 +1413,8 @@ enum V {
     Ent { tab: u64, lg: u8, signed: bool },
     /// base + (entry << sh)
     Tgt { base: u64, tab: u64, lg: u8, signed: bool, sh: u8 },
+    /// code address + (unknown index << 2): one of the instructions from there on
+    Row { base: u64 },
 }
 
 /// The value each write (address, register) left, from one scan of resolve_indirect.
@@ -1764,6 +1780,21 @@ pub(crate) mod tests {
             other => panic!("br x10 not resolved to the table: {:?}", other.is_some()),
         }
         assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 32)]);
+    }
+
+    #[test]
+    fn a_row_of_branches_is_a_jump_table() {
+        // tract's matrix kernels: 0: adr x3, 3  1: add x3, x3, x2, lsl #2  2: br x3  3: b 6  4: b 7  5: b 6  6: ret  7: ret
+        let row = [0x1000_0063, 0x8b02_0863, 0xd61f_0060, 0x1400_0003, 0x1400_0003, 0x1400_0001, RET, RET];
+        let p = Program::build(&image(&row));
+        match p.resolved.get(&(CODE + 8)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 12, CODE + 16, CODE + 20]),
+            other => panic!("br x3 not resolved to the row: {:?}", other.is_some()),
+        }
+        // the same into other code: nothing says where that ends
+        let mut other = row;
+        other[3] = 0xd503_201f;
+        assert!(!p.resolved.is_empty() && Program::build(&image(&other)).resolved.get(&(CODE + 8)).is_none());
     }
 
     #[test]
