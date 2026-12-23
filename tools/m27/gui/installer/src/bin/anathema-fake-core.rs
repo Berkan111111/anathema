@@ -122,7 +122,7 @@ fn check(weak: bool, new_cpu: bool) {
         if new_cpu {
             // the wording of the shared table (crates/anathema-core/data/compat.json) for an Intel model outside the
             // kernel's list
-            item("cpu", "13th Gen Intel(R) Core(TM) i5-13400", "unsupported", "the macOS 27 kernel does not know this processor yet; known to stop on a real laptop", 0);
+            item("cpu", "13th Gen Intel(R) Core(TM) i5-13400", "unsupported", "the macOS 27 kernel does not know this processor; the loader presents it as Haswell. 12th to 14th generation most likely stops while starting, others have not been reported", 0);
         } else {
             item("cpu", "Intel(R) Core(TM) i5-4570 CPU @ 3.20GHz", "supported", "Haswell to Cascade Lake boot to the desktop in QEMU", 0);
         }

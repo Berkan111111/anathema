@@ -56,6 +56,13 @@ pub fn find(id: &str) -> Option<&'static Layout> {
     layouts().iter().find(|l| l.id == id)
 }
 
+/// Whether every character of `text` is typed with the same key and Shift on this layout as on the US one, which is what
+/// macOS starts with. A character the US layout cannot type at all does not.
+pub fn same_on_us(layout: &str, text: &str) -> bool {
+    let (Some(here), Some(us)) = (find(layout), find("us")) else { return true };
+    text.chars().all(|c| c == ' ' || us.keys.iter().any(|(code, lv)| (0..2).any(|i| lv[i] == c as u32 && here.keys.get(code).is_some_and(|x| x[i] == c as u32))))
+}
+
 /// A short tag for the layout, as printed on a status line ("US", "DE").
 pub fn tag(id: &str) -> String {
     id.split(':').next().unwrap_or(id).to_uppercase()
@@ -173,6 +180,16 @@ mod tests {
         assert_eq!(t.press(KEY_A, Mods { caps: true, shift: true, ..Mods::default() }).as_deref(), Some("q"));
         let mut us = Typist::new("us");
         assert_eq!(us.press(KEY_2, Mods { caps: true, ..Mods::default() }).as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn characters_that_move_are_told_from_those_that_stay() {
+        assert!(same_on_us("de", "Abc 123"));
+        assert!(!same_on_us("de", "lazy"), "y and z change places");
+        assert!(!same_on_us("de", "a@b"), "AltGr Q here, Shift 2 there");
+        assert!(!same_on_us("fr", "a"), "the key that types q on US");
+        assert!(!same_on_us("de", "é"));
+        assert!(same_on_us("us", "P@ss w0rd!"));
     }
 
     #[test]
