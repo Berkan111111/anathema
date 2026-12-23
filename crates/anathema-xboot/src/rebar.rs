@@ -5,8 +5,8 @@
 //! dword as a BAR of its own. The BAR then gets no address and its upper half gets a 32-bit one (0xf2000000 in a QEMU
 //! VM with a 16 GiB BAR). A larger 64-bit host bridge window does not help, the size limit comes first. macOS also
 //! switches the screen off for its PCI configuration and afterwards draws where the console's BAR went, which it does
-//! not know for such a BAR: the picture stands still at "kdp_core zlib memory", as on users' PCs, while in QEMU macOS
-//! goes on unseen.
+//! not know for such a BAR: the picture stands still there, while in QEMU macOS mounts its disk and starts its services,
+//! but WindowServer gets no framebuffer.
 //!
 //! So before the kernel starts the loader shrinks such a BAR through the card's resizable BAR capability, to the size
 //! it has with Resizable BAR off (256 MiB). The address stays, so every bridge window above the card (AMD's and
@@ -25,9 +25,11 @@ use alloc::vec::Vec;
 pub const EXT_CAP_REBAR: u16 = 0x15;
 /// The size every card has with Resizable BAR off, and the largest one left alone
 pub const TARGET: u64 = 256 << 20;
+/// The largest BAR macOS takes at all (MAX_BAR_SIZE)
+pub const MACOS_MAX: u64 = 1 << 30;
 /// BAR size codes tried in this order, 256 MiB to 1 GiB (macOS's limit): the sizes are 1 MiB << code, and the
 /// capability register offers a size with bit (code + 4)
-const TARGET_CODES: [u32; 3] = [8, 9, 10];
+pub(crate) const TARGET_CODES: [u32; 3] = [8, 9, 10];
 
 /// One function's configuration space, by dword
 pub trait Config {
@@ -98,6 +100,17 @@ pub enum Outcome {
     Failed { from: u64, to: u64, control_after: u32, bar_size: u64, base_after: u64, restored: bool },
 }
 
+impl Outcome {
+    /// The BAR stayed larger than macOS can take
+    pub fn too_large(&self) -> bool {
+        match *self {
+            Outcome::NoTargetSize { size, .. } | Outcome::FramebufferBeyond { size, .. } | Outcome::Misaligned { size, .. } => size > MACOS_MAX,
+            Outcome::Unassigned(size) | Outcome::Failed { from: size, .. } => size > MACOS_MAX,
+            _ => false,
+        }
+    }
+}
+
 fn size_text(s: u64) -> String {
     if s >= 1 << 30 && s % (1 << 30) == 0 {
         format!("{} GiB", s >> 30)
@@ -151,7 +164,7 @@ pub fn describe(bar: u8, o: &Outcome) -> String {
     }
 }
 
-fn is_display(c: &mut dyn Config) -> bool {
+pub(crate) fn is_display(c: &mut dyn Config) -> bool {
     c.read32(8) >> 24 == 0x03 && c.read32(0x0c) >> 16 & 0x7f == 0
 }
 
