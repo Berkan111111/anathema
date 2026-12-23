@@ -1260,14 +1260,13 @@ pub fn stage_detail(st: &Stage) -> String {
 /// own text, hint and code go to Details, never into these.
 pub fn failure_words(f: Option<&Failure>) -> (&'static str, String, &'static str, Act) {
     let code = f.map(|f| f.code.as_str()).unwrap_or("");
-    let kept = " What was already downloaded is kept.";
     match code {
         "license" => ("Apple’s license couldn’t be checked.", "Check your internet connection, then try again.".into(), "Try again", Act::Retry),
         // a damaged part of the USB drive's copy, and no network to get it from
-        "media" => ("Part of macOS on the USB drive can’t be read.", format!("Plug in an Ethernet cable or a phone with USB tethering, then try again.{kept}"), "Try again", Act::Retry),
-        "network" => ("You appear to be offline.", format!("Connect to the internet, then try again.{kept}"), "Try again", Act::Retry),
+        "media" => ("Part of macOS on the USB drive can’t be read.", "Plug in an Ethernet cable or a phone with USB tethering, then try again.".into(), "Try again", Act::Retry),
+        "network" => ("You appear to be offline.", "Connect to the internet, then try again.".into(), "Try again", Act::Retry),
         "timeout" => ("This step is taking too long.", "Check your connection, then try again.".into(), "Try again", Act::Retry),
-        "fetch" => ("macOS couldn’t be downloaded from Apple.", format!("Check your internet connection, then try again.{kept}"), "Try again", Act::Retry),
+        "fetch" => ("macOS couldn’t be downloaded from Apple.", "Check your internet connection, then try again.".into(), "Try again", Act::Retry),
         "space" => ("There isn’t enough free space.", "The drive is smaller than this installation needs. Choose another drive.".into(), "Choose another drive", Act::ChooseAgain),
         "assets" | "translator" => ("This installer is missing some files it needs.", "Make the installer’s USB drive again from a fresh download.".into(), "Shut down", Act::PowerOff),
         "prepare-check" if f.is_some_and(|f| f.disk_erased) => ("The drive was removed or changed.", "It may already have been erased. Choose the drive again.".into(), "Choose another drive", Act::ChooseAgain),
