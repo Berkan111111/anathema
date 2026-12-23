@@ -1836,12 +1836,48 @@ void aot_ffi_closure_alloc(cpu_t *c, u64 target) {
  * What arm code passes is replaced by a packed copy for the call (GSS copies what it keeps), and an OID or a set it gets
  * back by one it can walk. Sets on this side always have the arm layout, whoever made them, so the functions that make,
  * extend, search and free one are done here.
- * An OID the x86 library exports (GSS_C_NT_*) is packed already and comes through here too. The 8 bytes at offset 4 tell
+ * An OID the x86 library exports is packed already and comes through here too, if it isn't one of those below. The 8 bytes at offset 4 tell
  * them apart: a pointer if packed; on arm64 the padding and the low half of the pointer, which is no user address above
  * __PAGEZERO (4 GB) unless that half is below 0x8000, in the first pages of a 4 GB block. */
 typedef struct { u32 len; u8 *el; } gss_oid;
 typedef struct { u64 count; gss_oid *el; } gss_set;
 enum { GSS_OID_IN = 1, GSS_SET_IN, GSS_OID_OUT, GSS_SET_OUT, GSS_CB_IN, GSS_IOV /* its count is the next argument */ };
+
+/* The OIDs programs name most, in arm64's layout: an import of one is bound here instead of to the library's (link.rs), so
+ * that a program can read its fields or make it the one element of a set. Their values are fixed by RFC 1964, 2743, 2744,
+ * 4178 and 4121; GSS.framework exports the structs, Kerberos.framework pointers to them. */
+#define GSS_NAMED(id, sym, bytes) const gss_oid gss_o_##id __asm__("___gss_" sym "_oid_desc") = {sizeof bytes - 1, (u8 *)bytes}
+GSS_NAMED(krb5, "krb5_mechanism", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x02");
+GSS_NAMED(spnego, "spnego_mechanism", "\x2b\x06\x01\x05\x05\x02");
+GSS_NAMED(ntlm, "ntlm_mechanism", "\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a");
+GSS_NAMED(iakerb, "iakerb_mechanism", "\x2b\x06\x01\x05\x02\x05");
+GSS_NAMED(user, "c_nt_user_name", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x01");
+GSS_NAMED(uid, "c_nt_machine_uid_name", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x02");
+GSS_NAMED(struid, "c_nt_string_uid_name", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x03");
+GSS_NAMED(host, "c_nt_hostbased_service", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x04");
+GSS_NAMED(hostx, "c_nt_hostbased_service_x", "\x2b\x06\x01\x05\x06\x02");
+GSS_NAMED(anon, "c_nt_anonymous", "\x2b\x06\x01\x05\x06\x03");
+GSS_NAMED(export, "c_nt_export_name", "\x2b\x06\x01\x05\x06\x04");
+GSS_NAMED(princ, "krb5_nt_principal_name", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x02\x01");
+static const gss_oid gss_o_princ2 = {10, (u8 *)"\x2a\x86\x48\x86\xf7\x12\x01\x02\x02\x02"}, gss_o_krb5old = {5, (u8 *)"\x2b\x05\x01\x05\x02"};
+#define GSS_NAMED_PTR(id, sym) const gss_oid *gss_p_##id __asm__("_" sym)
+GSS_NAMED_PTR(user, "GSS_C_NT_USER_NAME") = &gss_o_user;
+GSS_NAMED_PTR(uid, "GSS_C_NT_MACHINE_UID_NAME") = &gss_o_uid;
+GSS_NAMED_PTR(struid, "GSS_C_NT_STRING_UID_NAME") = &gss_o_struid;
+GSS_NAMED_PTR(host, "GSS_C_NT_HOSTBASED_SERVICE") = &gss_o_host;
+GSS_NAMED_PTR(hostx, "GSS_C_NT_HOSTBASED_SERVICE_X") = &gss_o_hostx;
+GSS_NAMED_PTR(anon, "GSS_C_NT_ANONYMOUS") = &gss_o_anon;
+GSS_NAMED_PTR(export, "GSS_C_NT_EXPORT_NAME") = &gss_o_export;
+GSS_NAMED_PTR(user2, "gss_nt_user_name") = &gss_o_user;
+GSS_NAMED_PTR(uid2, "gss_nt_machine_uid_name") = &gss_o_uid;
+GSS_NAMED_PTR(struid2, "gss_nt_string_uid_name") = &gss_o_struid;
+GSS_NAMED_PTR(host2, "gss_nt_service_name") = &gss_o_host;
+GSS_NAMED_PTR(host3, "gss_nt_service_name_v2") = &gss_o_host;
+GSS_NAMED_PTR(export2, "gss_nt_exported_name") = &gss_o_export;
+GSS_NAMED_PTR(princ, "gss_nt_krb5_name") = &gss_o_princ;
+GSS_NAMED_PTR(princ2, "gss_nt_krb5_principal") = &gss_o_princ2;
+GSS_NAMED_PTR(krb5, "gss_mech_krb5") = &gss_o_krb5;
+GSS_NAMED_PTR(krb5old, "gss_mech_krb5_old") = &gss_o_krb5old;
 
 static gss_oid gss_read(const void *p) {
     u64 at4;
