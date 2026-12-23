@@ -320,9 +320,58 @@ pub fn others_unchanged(before: &Table, after: &Table, except: &[u32], added: &[
         && added.iter().all(|n| before.raw_entry(*n).iter().all(|&b| b == 0) || except.contains(n))
 }
 
+/// The entries of a drive's partition table for LOOKING only, never for writing: from whichever copy has its signature,
+/// without the checks `read_table` makes. A drive whose two copies differ (a system cloned to a larger drive) or that
+/// has no protective MBR still has its systems, and they must not be overlooked.
+pub fn entries_to_look_at(f: &std::fs::File, sectors: u64) -> Vec<Entry> {
+    use std::os::unix::fs::FileExt;
+    for lba in [1, sectors.saturating_sub(1)] {
+        let mut h = [0u8; 512];
+        if f.read_exact_at(&mut h, lba * SECTOR).is_err() || &h[..8] != b"EFI PART" {
+            continue;
+        }
+        let at = u64::from_le_bytes(h[72..80].try_into().unwrap_or_default());
+        let count = u32::from_le_bytes(h[80..84].try_into().unwrap_or_default()) as usize;
+        let size = u32::from_le_bytes(h[84..88].try_into().unwrap_or_default()) as usize;
+        if count > 1024 || !(ENTRY..=4096).contains(&size) || at >= sectors {
+            continue;
+        }
+        let mut all = vec![0u8; count * size];
+        if f.read_exact_at(&mut all, at * SECTOR).is_err() {
+            continue;
+        }
+        let found: Vec<Entry> = all.chunks_exact(size).enumerate().filter(|(_, e)| e[..16].iter().any(|&b| b != 0)).map(|(i, e)| read_entry(i as u32 + 1, &e[..ENTRY])).collect();
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    vec![]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_that_may_not_be_written_is_still_looked_at() {
+        // one copy only, and no protective MBR: read_table refuses it, and its boot partition is still found
+        let mut d = vec![0u8; 64 * 512];
+        d[512..520].copy_from_slice(b"EFI PART");
+        d[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes());
+        d[512 + 80..512 + 84].copy_from_slice(&4u32.to_le_bytes());
+        d[512 + 84..512 + 88].copy_from_slice(&128u32.to_le_bytes());
+        d[1024..1040].copy_from_slice(&guid_bytes(ESP_GUID));
+        d[1024 + 16..1024 + 32].copy_from_slice(&[5; 16]);
+        d[1024 + 32..1024 + 40].copy_from_slice(&40u64.to_le_bytes());
+        d[1024 + 40..1024 + 48].copy_from_slice(&50u64.to_le_bytes());
+        let path = std::env::temp_dir().join(format!("anathema-loose-{}", std::process::id()));
+        std::fs::write(&path, &d).unwrap();
+        let f = std::fs::File::open(&path).unwrap();
+        let found = entries_to_look_at(&f, 64);
+        assert_eq!(found.iter().map(|e| (e.number, e.kind.as_str(), e.unique, e.first)).collect::<Vec<_>>(), vec![(1, ESP_GUID, [5; 16], 40)]);
+        assert!(read_table(&f, 64).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
 
     const SECT: u64 = 2_000_000;
 

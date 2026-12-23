@@ -955,7 +955,7 @@ pub fn last_boot_entry() -> Option<BootEntry> {
 
 /// The unique ids of the partitions in a drive's table, as far as it can be read (a drive without one has none).
 fn partitions_in(dev: &File, sectors: u64) -> Vec<[u8; 16]> {
-    read_table(dev, sectors).map(|t| t.used().iter().map(|e| e.unique).collect()).unwrap_or_default()
+    gpt::entries_to_look_at(dev, sectors).iter().map(|e| e.unique).collect()
 }
 
 /// The variables are mounted read-only while the installer runs; they are opened only around a change of ours.
@@ -1073,8 +1073,12 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     let mut rank = usize::MAX;
     for d in disks::list().iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
         let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
-        let Ok(table) = read_table(&dev, d.size / SECTOR) else { continue };
-        for e in table.used().into_iter().filter(|e| e.kind == ESP_GUID && e.name != NAME_ESP) {
+        let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
+        // partitions the system sees and we cannot: that is not "no other system"
+        if entries.is_empty() && !d.parts.is_empty() {
+            unclear.get_or_insert_with(|| d.friendly());
+        }
+        for e in entries.into_iter().filter(|e| e.kind == ESP_GUID && e.name != NAME_ESP) {
             let at = Path::new("/run/anathema/other-esp");
             if fs::create_dir_all(at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &dev_of(&d.id, e.number).display().to_string(), &at.display().to_string()]).is_err() {
                 unclear.get_or_insert_with(|| d.friendly());
