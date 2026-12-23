@@ -1,8 +1,9 @@
 # Testing the wired network on your PC
 
-For anyone with a Realtek 2.5 or 5 gigabit port (RTL8125, RTL8126, Killer E3000). Our driver, AnathemaRGE, works on one
-user's board with an RTL8125B, by their word. **Every other chip has only run emulated or not at all**, and your result
-decides whether we may say it works.
+For anyone with a Realtek 2.5 or 5 gigabit port (RTL8125, RTL8126, Killer E3000). Our driver, AnathemaRGE, has run
+on one real board, an RTL8125B at 1 Gbit: about 31 MB without an error, by aiyan's side's reading of the report. **2.5 Gbit
+on a real link and every other chip have only run emulated or not at all**, and your result decides whether we may say it
+works.
 The same steps help for any other wired card.
 
 ## Trying a new driver on an installed system

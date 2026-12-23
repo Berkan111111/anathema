@@ -266,8 +266,8 @@ if [ "${M27_NET_RE:-0}" = 1 ]; then
   log "AnathemaRE ($KEXT_BUILD build)"; kext_build AnathemaRE
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.re"
 fi
-# AnathemaRGE, a port of OpenBSD's rge(4) for the Realtek RTL8125A/B/BP/D and RTL8126 (one user's
-# RTL8125B works, the rest is tested on QEMU's rtl8125 model). On every M27_NET=1 stick: Apple's AppleEthernetRL matches those chips too but refuses every revision except the
+# AnathemaRGE, a port of OpenBSD's rge(4) for the Realtek RTL8125A/B/BP/D and RTL8126 (one real
+# RTL8125B board at 1 Gbit, the rest on QEMU's rtl8125 model). On every M27_NET=1 stick: Apple's AppleEthernetRL matches those chips too but refuses every revision except the
 # RTL8125CP, so without this one they have no en0. AnathemaRGE's probe reads the revision and leaves the CP to Apple's.
 # Realtek's MAC and PHY microcode is compiled in: kext/AnathemaRGE/fetch_firmware.py downloads OpenBSD's rgemcode.h at a
 # pinned revision (hash checked; RGE_MCODE=path for a local copy) when the kext is built, and Realtek's notice is copied
