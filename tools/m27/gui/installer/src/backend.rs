@@ -618,6 +618,15 @@ fn net_watch(sh: &Arc<Shared>) {
 /// Intel family 6 models of the 12th to 14th generation Core processors: Alder Lake (0x97, 0x9a) and Raptor Lake
 /// (0xb7, 0xba, 0xbf).
 const STOPS_STARTING: [u32; 5] = [0x97, 0x9a, 0xb7, 0xba, 0xbf];
+/// Low-power Pentium, Celeron and Atom: Bonnell and Saltwell (0x1c, 0x26, 0x27, 0x35, 0x36), Silvermont (0x37, 0x4a,
+/// 0x4d), Airmont (0x4c, 0x5a), Goldmont (0x5c, 0x5f, 0x7a), Tremont (0x86, 0x96, 0x9c, Lakefield's 0x8a) and Gracemont
+/// alone (0xbe, the N100). A Pentium N3710 (0x4c) stopped right after the loader handed over; the others are its kin.
+const LOW_POWER: [u32; 18] = [0x1c, 0x26, 0x27, 0x35, 0x36, 0x37, 0x4a, 0x4d, 0x4c, 0x5a, 0x5c, 0x5f, 0x7a, 0x86, 0x96, 0x9c, 0x8a, 0xbe];
+
+/// Whether macOS most likely doesn't start on this Intel processor, by family and model.
+fn most_likely_stops((family, model): (u32, u32)) -> bool {
+    family == 6 && (STOPS_STARTING.contains(&model) || LOW_POWER.contains(&model))
+}
 
 fn hw_check(sh: &Arc<Shared>) {
     sh.set(|s| {
@@ -645,10 +654,10 @@ fn hw_check(sh: &Arc<Shared>) {
         _ => {}
     });
     // the core marks every Intel model the macOS kernel has no entry for. The loader presents those as an older one, and
-    // only the 12th to 14th generation is known to stop all the same; the others are simply untried
+    // only the 12th to 14th generation and the low-power ones are known to stop all the same; the others are simply untried
     let id = sh.platform.cpu_id();
     for i in &mut items {
-        if i.item == "cpu" && i.status == Support::Unsupported && i.detail.contains("kernel does not know") && !id.is_some_and(|(f, m)| f == 6 && STOPS_STARTING.contains(&m)) {
+        if i.item == "cpu" && i.status == Support::Unsupported && i.detail.contains("kernel does not know") && !id.is_some_and(most_likely_stops) {
             i.status = Support::Unknown;
         }
     }
@@ -1310,4 +1319,22 @@ fn ticker(run: &Run, done: &AtomicBool) {
         let _ = sh.platform.set_speed(100);
     }
     sh.set(|s| s.install.cooling = crate::cooling::Cooling::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::most_likely_stops;
+
+    #[test]
+    fn low_power_and_12th_to_14th_generation_processors_get_the_warning() {
+        // Pentium N3710 (the reported one), Celeron N3350, N4020, N5105, an Atom Z3735F, the N100, i5-12400, i5-1340P
+        for m in [0x4c, 0x5c, 0x7a, 0x9c, 0x37, 0xbe, 0x97, 0xba] {
+            assert!(most_likely_stops((6, m)), "{m:#x}");
+        }
+        // the kernel's own list, and models nobody has told us about (11th generation, Broadwell-E)
+        for m in [0x3c, 0x8e, 0x9e, 0xa5, 0x8c, 0xa7, 0x4f] {
+            assert!(!most_likely_stops((6, m)), "{m:#x}");
+        }
+        assert!(!most_likely_stops((25, 0x4c)), "another family's model with the same number");
+    }
 }

@@ -539,8 +539,8 @@ impl App {
         hw.items.iter().find(|i| matches!(i.item.as_str(), "cpu" | "firmware") && i.status == Support::Unsupported).map(|i| match i.item.as_str() {
             // the shared table's verdict for an Intel model the macOS kernel has no entry for
             "cpu" if i.detail.contains("kernel does not know") => WontStart {
-                why: format!("macOS most likely stops while it starts on this processor ({}). The installation will probably finish all the same.", processor_name(&i.name)),
-                short: "macOS most likely stops while it starts on this PC’s processor.".into(),
+                why: format!("macOS most likely doesn’t start on this processor ({}). The installation will probably finish all the same.", processor_name(&i.name)),
+                short: "macOS most likely doesn’t start on this PC’s processor.".into(),
                 record: format!("{}: {}", i.name, i.detail),
             },
             "cpu" => WontStart {
@@ -703,7 +703,7 @@ impl App {
                     st.store(ui.ctx(), out.id);
                     ui.ctx().request_repaint();
                 }
-                w::text(ui, Type::Small, INK2, "Nothing is downloaded, and nothing on this PC is changed, until you choose a drive and confirm.");
+                w::text(ui, Type::Small, INK2, "macOS isn’t downloaded, and nothing on this PC’s drives is changed, until you choose a drive and confirm.");
             }
         }
     }
@@ -1535,10 +1535,10 @@ pub fn describe(i: &CheckItem) -> Row {
         _ => ("Other", "a device", plain.to_string()),
     };
     let detail: &str = match (i.item.as_str(), i.status, wifi) {
-        ("cpu", Supported, _) => "Expected to work. Tried in a virtual PC, not on every processor.",
+        ("cpu", Supported, _) => "Expected to work. People have reached the desktop on processors like this one.",
         ("cpu", Partial, _) if i.name.contains("AMD") => "Experimental. A few people have reached the desktop on AMD PCs.",
         ("cpu", Partial | Unknown, _) => "Nobody has told us yet whether macOS runs on this processor.",
-        ("cpu", Unsupported, _) if i.detail.contains("kernel does not know") => "macOS most likely stops while it starts on this processor.",
+        ("cpu", Unsupported, _) if i.detail.contains("kernel does not know") => "macOS most likely doesn’t start on this processor.",
         ("cpu", Unsupported, _) => "macOS can’t run on this processor.",
         ("ram", Supported, _) => "",
         ("ram", _, _) => "Less than 8 GB. macOS will feel slow.",

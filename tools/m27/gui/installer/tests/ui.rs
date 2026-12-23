@@ -560,7 +560,7 @@ fn a_processor_the_kernel_does_not_know_gets_a_warning_and_a_safe_main_button() 
     st.wait("the hardware check", |s| s.hw.done).unwrap();
     st.settle();
     let warn = st.app.wont_start().expect("a warning for this processor");
-    assert!(warn.why.starts_with("macOS most likely stops while it starts on this processor"), "{}", warn.why);
+    assert!(warn.why.starts_with("macOS most likely doesn’t start on this processor"), "{}", warn.why);
     assert!(warn.why.contains("i5-13400"), "the processor is named: {}", warn.why);
     // there is no plain "Next": the two buttons are the safe one and the deliberate one
     assert!(st.widget("Next").is_none());
@@ -595,7 +595,7 @@ fn try_anyway_goes_on_is_recorded_and_the_erase_question_says_it_again() {
     assert_eq!(st.app.screen, Screen::Disk);
     st.wait("the disks", |s| s.disks_loaded).unwrap();
     // the warning is still what the erase question will say
-    assert_eq!(st.app.wont_start().map(|w| w.short), Some("macOS most likely stops while it starts on this PC’s processor.".to_string()));
+    assert_eq!(st.app.wont_start().map(|w| w.short), Some("macOS most likely doesn’t start on this PC’s processor.".to_string()));
 }
 
 /// The sample PC (a Haswell Intel) sees no warning and the plain "Next".
