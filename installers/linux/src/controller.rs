@@ -52,7 +52,7 @@ impl Disk {
             // a drive that does not say it is fine is not fine
             ok: v.get("ok").and_then(Value::as_bool).unwrap_or(false),
             why: s("why"),
-            alike: s("reason") == "not-alone",
+            alike: matches!(s("reason").as_str(), "not-alone" | "sector-size"),
             serial: s("serial"),
             identity: s("identity"),
             confirm: s("confirm"),
