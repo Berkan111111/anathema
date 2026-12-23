@@ -1183,7 +1183,7 @@ fn an_unexplained_failure_without_a_network_asks_for_one() {
 /// says what the PC kept of it.
 #[test]
 fn another_system_is_named_and_the_person_chooses_which_one_starts() {
-    for (pick_mac, never) in [(false, "starts when you turn on this PC. For Windows"), (true, "so that Windows on Samsung SSD 870 starts")] {
+    for (pick_mac, never) in [(false, "starts when you turn on this PC. For Windows"), (true, "as before")] {
         let mut st = stage("speed=900,room,other");
         to_disk_screen(&mut st);
         assert!(st.click("500 GB Samsung drive"));
@@ -1204,8 +1204,13 @@ fn another_system_is_named_and_the_person_chooses_which_one_starts() {
         let i = st.app.backend.state(|s| s.install.clone());
         let o = i.outcome.expect("an outcome");
         assert_eq!(o.asked == anathema_installer::model::Start::MacOs, pick_mac);
-        let said = anathema_installer::model::start_text(&o, "HP");
-        assert!(said.contains("press Esc, then F9 as the PC starts") && !said.contains(never), "{said}");
+        let first = anathema_installer::model::installed_other_first(&o, "HP");
+        assert_eq!(first.is_some(), !pick_mac, "its own words only where the other system still starts first");
+        let said = first.unwrap_or_else(|| anathema_installer::model::start_text(&o, "HP"));
+        assert!(said.contains("press Esc, then F9") && !said.contains(never), "{said}");
+        if !pick_mac {
+            assert!(said.starts_with("When you restart, this PC starts Windows on Samsung SSD 870, as before. To start macOS: turn on the PC, press Esc, then F9, choose Anathema, and then choose macOS before the five seconds are over."), "{said}");
+        }
         assert_eq!(said.contains("If your PC starts Windows on Samsung SSD 870 anyway"), pick_mac, "only with macOS first: {said}");
     }
 }

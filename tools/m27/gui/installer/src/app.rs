@@ -1354,7 +1354,7 @@ impl App {
 /// The two choices, as they are on the page before installing and on the one that changes it later.
 fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
     let mut first = *start == Start::Other;
-    if w::tick(ui, &mut first, &format!("{other}. Pick macOS in the boot menu when you want it.")).clicked() {
+    if w::tick(ui, &mut first, &format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within five seconds.")).clicked() {
         *start = Start::Other;
     }
     let mut mac = *start == Start::MacOs;

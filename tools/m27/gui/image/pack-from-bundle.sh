@@ -95,7 +95,9 @@ export CC_x86_64_unknown_linux_musl=$out/host/bin/x86_64-linux-gcc AR_x86_64_unk
 export RUSTFLAGS="--remap-path-prefix=$src=/anathema --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup --remap-path-prefix=$work=/work"
 (cd "$src/tools/m27/gui" && CARGO_TARGET_DIR=$work/target-gui nice -n 15 cargo build -j"$jobs" --release --locked --target $t)
 (cd "$src/tools/m27/gui/stub" && CARGO_TARGET_DIR=$work/target-stub nice -n 15 cargo build -j"$jobs" --release --target x86_64-unknown-uefi)
-(cd "$src/tools/m27/gui/chooser" && CARGO_TARGET_DIR=$work/target-menu nice -n 15 cargo build -j"$jobs" --release --locked --target x86_64-unknown-uefi)
+# the start menu with the flags of chooser/README.md and build.sh, so that it is the very file that was tested
+(cd "$src/tools/m27/gui/chooser" && RUSTFLAGS="-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE --remap-path-prefix=$src=/anathema --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup" \
+	CARGO_TARGET_DIR=$work/target-menu nice -n 15 cargo build -j"$jobs" --release --locked --target x86_64-unknown-uefi)
 
 say "the engine: from the bundle, byte for byte"
 mkdir -p "$stage/ours/opt/anathema" "$stage/ours/usr/bin" "$stage/ours/etc/anathema"
