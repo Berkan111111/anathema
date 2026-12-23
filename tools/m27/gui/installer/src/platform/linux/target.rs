@@ -1069,8 +1069,8 @@ const KNOWN: &[(&str, &str, &str)] = &[
 /// drive, not ours, and not anything on a drive that is being erased whole.
 fn scan(target: &Disk, place: &Place) -> Scan {
     let mut unclear = None;
-    let mut found: Option<Box<Found>> = None;
-    let mut rank = usize::MAX;
+    // every loader there is, with its place in KNOWN
+    let mut found: Vec<(usize, Found)> = vec![];
     for d in disks::list().iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
         let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
         let Ok(table) = read_table(&dev, d.size / SECTOR) else { continue };
@@ -1081,32 +1081,34 @@ fn scan(target: &Disk, place: &Place) -> Scan {
                 continue;
             }
             let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
-            let mut known = false;
-            if let Some((i, (path, system, label))) = KNOWN.iter().enumerate().find(|(_, k)| there(k.0)) {
-                known = true;
-                if i < rank {
-                    rank = i;
-                    let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path: format!("\\{}", path.replace('/', "\\")) };
-                    found = Some(Box::new(Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
+            let before = found.len();
+            let mut add = |rank: usize, system: &str, label: &str, path: String| {
+                let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path };
+                found.push((rank, Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
+            };
+            // several systems can share one boot partition
+            for (i, (path, system, label)) in KNOWN.iter().enumerate().filter(|(_, k)| there(k.0)) {
+                add(i, system, label, format!("\\{}", path.replace('/', "\\")));
+            }
+            for (label, path) in with_efivars(|vars| efi::named_files(vars, e.unique)).unwrap_or_default() {
+                let file = path.trim_start_matches('\\').replace('\\', "/");
+                if there(&file) && !KNOWN.iter().any(|k| k.0.eq_ignore_ascii_case(&file)) {
+                    add(KNOWN.len(), &label, &label, path);
                 }
             }
-            if !known {
-                if let Some((label, path)) = with_efivars(|vars| efi::named_files(vars, e.unique)).unwrap_or_default().into_iter().find(|(_, p)| there(p.trim_start_matches('\\').replace('\\', "/").as_str())) {
-                    known = true;
-                    if found.is_none() {
-                        let loader = efi::Loader { label: label.clone(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path };
-                        found = Some(Box::new(Found { name: format!("{label} on {}", d.friendly()), on: d.friendly(), loader }));
-                    }
-                }
-            }
-            if !known && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
+            if found.len() == before && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
                 unclear.get_or_insert_with(|| d.friendly());
             }
             let _ = run("umount", &[&at.display().to_string()]);
         }
     }
-    match (found, unclear) {
-        (Some(f), _) => Scan::Named(f),
+    found.sort_by_key(|(rank, _)| *rank);
+    // the one this PC starts now stays the one it starts. Only when the boot order leads to none of them does it matter
+    // which one we know best
+    let loaders: Vec<efi::Loader> = found.iter().map(|(_, f)| f.loader.clone()).collect();
+    let first = with_efivars(|vars| efi::started_first(vars, &loaders)).flatten().unwrap_or(0);
+    match (found.into_iter().nth(first), unclear) {
+        (Some((_, f)), _) => Scan::Named(Box::new(f)),
         (None, Some(on)) => Scan::Unclear(on),
         (None, None) => Scan::None,
     }

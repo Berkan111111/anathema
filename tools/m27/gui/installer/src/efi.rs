@@ -67,6 +67,21 @@ fn new_number<S: AsRef<str>>(vars: &Path, names: &[S]) -> Option<u16> {
     (0..=u16::MAX).find(|n| !used.contains(n))
 }
 
+/// Which of these loaders the PC starts now: the one that the boot order comes to first, by an entry for exactly that
+/// file, or by one for its partition that names the removable path or no file (what a firmware makes by itself).
+/// Entries that are switched off do not count. None when the order leads to none of them.
+pub fn started_first(vars: &Path, loaders: &[Loader]) -> Option<usize> {
+    let order = fs::read(vars.join(order_file())).map(|f| parse_order(&f)).unwrap_or_default();
+    order.iter().filter_map(|n| read_value(vars, &entry_file(*n))).filter(|v| v.first().is_some_and(|a| a & 1 != 0)).find_map(|v| {
+        let by_partition = || {
+            let (_, nodes) = parse_option(&v)?;
+            let id = partition_of(&nodes)?;
+            file_path(&nodes).is_none_or(|p| p.eq_ignore_ascii_case(FALLBACK_PATH)).then(|| loaders.iter().position(|l| l.unique == id)).flatten()
+        };
+        loaders.iter().position(|l| l.is_started_by(&v)).or_else(by_partition)
+    })
+}
+
 /// An EFI_LOAD_OPTION for a file on a GPT partition: active, the label, then a hard drive device path (the partition
 /// by number, place, size and unique id) and the file's path.
 pub fn load_option(label: &str, partition: u32, first_lba: u64, sectors: u64, unique: [u8; 16], path: &str) -> Vec<u8> {
@@ -776,6 +791,32 @@ mod tests {
         assert_eq!(fs::read(d.join(entry_file(2))).unwrap(), variable(&own()));
         let a = arrange(&d, &own(), OURS, &windows_loader(), true).unwrap();
         assert_eq!((a.first, order_of(&d)), (Some(2), vec![2, 1, 0]));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Two systems beside us: "the other system" is the one this PC starts now, not the one we know best.
+    #[test]
+    fn of_two_systems_the_one_the_pc_starts_is_the_other_system() {
+        let d = folder("two");
+        let ubuntu = Loader { label: "Ubuntu".into(), path: "\\EFI\\ubuntu\\shimx64.efi".into(), ..windows_loader() };
+        let on_a_stick = Loader { label: "OpenCore".into(), unique: [0x5a; 16], path: "\\EFI\\OC\\OpenCore.efi".into(), ..windows_loader() };
+        let known_best_first = [on_a_stick, windows_loader(), ubuntu.clone()];
+        put(&d, &entry_file(0), &windows());
+        put(&d, &entry_file(1), &load_option("ubuntu", 1, 2048, 2048, ubuntu.unique, &ubuntu.path));
+        set_order(&d, &[1, 0]);
+        assert_eq!(started_first(&d, &known_best_first), Some(2));
+        set_order(&d, &[0, 1]);
+        assert_eq!(started_first(&d, &known_best_first), Some(1));
+        // switched off, gone, or not in the order: not what starts
+        let mut off = windows();
+        off[0] &= !1;
+        put(&d, &entry_file(0), &off);
+        set_order(&d, &[7, 0]);
+        assert_eq!(started_first(&d, &known_best_first), None);
+        // the entry a firmware made for the partition's removable path
+        put(&d, &entry_file(3), &load_option("UEFI OS", 1, 2048, 2048, [0x5a; 16], "\\EFI\\BOOT\\BOOTX64.EFI"));
+        set_order(&d, &[7, 0, 3]);
+        assert_eq!(started_first(&d, &known_best_first), Some(0));
         let _ = fs::remove_dir_all(&d);
     }
 
