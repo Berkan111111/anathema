@@ -2,7 +2,7 @@
 //! branch into each other's middles into lifting units, and resolve statically known
 //! indirect branches (jump tables, calls through GOT slots).
 
-use crate::decode::{decode, Addr, ExcKind, Insn, Mode, SP, ZR};
+use crate::decode::{decode, Addr, ExcKind, IOp, Insn, Mode, SP, ZR};
 use crate::macho::{Fixup, Macho};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -55,6 +55,9 @@ pub fn is_go(m: &Macho) -> bool {
     m.segs.iter().flat_map(|s| s.sects.iter()).any(|s| s.name == "__go_buildinfo")
 }
 
+/// `mrs xN, fpsr`, the floating-point status register, in Insn::Mrs
+const FPSR: u16 = 0x5a21;
+
 /// Does the program import a function that tells it the floating-point exception flags?
 fn reads_fpflags(m: &Macho) -> bool {
     m.imports.iter().any(|i| matches!(i.name.as_str(), "_fetestexcept" | "_fegetexceptflag" | "_fegetenv" | "_feholdexcept"))
@@ -96,6 +99,15 @@ impl Program {
                 let w = m.r32(a).unwrap_or(0);
                 insns.insert(a, (w, decode(w)));
                 a += 4;
+            }
+        }
+        // SQADD, UQADD, SQSUB and UQSUB are lowered without FPSR.QC, the "something saturated" flag. A program that reads
+        // FPSR gets them from the interpreter, which sets it as the other saturating instructions do.
+        if insns.values().any(|x: &(u32, Insn)| matches!(x.1, Insn::Mrs { id: FPSR, .. })) {
+            for x in insns.values_mut() {
+                if matches!(x.1, Insn::VInt { op: IOp::Sqadd | IOp::Uqadd | IOp::Sqsub | IOp::Uqsub, .. }) {
+                    x.1 = Insn::VInterp { word: x.0 };
+                }
             }
         }
         let mut p = Program {
@@ -1718,6 +1730,15 @@ pub(crate) mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn saturating_adds_set_the_flag_where_fpsr_is_read() {
+        const SQADD: u32 = 0x4ea1_0c00; // sqadd v0.4s, v0.4s, v1.4s
+        const MRS_FPSR: u32 = 0xd53b_4420; // mrs x0, fpsr
+        let first = |code: &[u32]| Program::build(&image(code)).insns[&CODE].1.clone();
+        assert!(matches!(first(&[SQADD, RET]), Insn::VInt { op: IOp::Sqadd, .. }));
+        assert_eq!(first(&[SQADD, MRS_FPSR, RET]), Insn::VInterp { word: SQADD });
     }
 
     #[test]

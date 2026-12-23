@@ -23,7 +23,7 @@ ARCH = '+v8.6a,+fp16fml,+dotprod,+rdm,+complxnum,+aes,+sha2,+sha3,+sm4,+bf16,+i8
 NAN = set('fabd fadd faddp fdiv fmadd fmax fmaxnm fmaxnmp fmaxp fmin fminnm fminnmp fminp fmla fmls fmsub fmul fnmadd fnmsub fnmul '
           'frecps frsqrts fsqrt fsub'.split())
 # FMAXNM and FMINNM take a signalling NaN for a quiet one (the other operand wins); SQADD and friends do not set FPSR.QC.
-KNOWN = {'sqadd': 'QC', 'uqadd': 'QC', 'sqsub': 'QC', 'uqsub': 'QC'}
+KNOWN = {}
 
 
 def run(*a, **k):
