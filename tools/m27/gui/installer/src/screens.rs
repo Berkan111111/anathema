@@ -1343,6 +1343,7 @@ fn refusal_text(r: &Refusal) -> String {
         Refusal::Sector(_) => "This drive uses a sector size the installer can’t write.".into(),
         Refusal::InUse => "This drive is in use.".into(),
         Refusal::NoSerial => "This drive can’t be identified reliably.".into(),
+        Refusal::Group => "This drive works together with another drive as one (RAID or similar). Erasing it could destroy what’s on the other one too. Use another drive.".into(),
         Refusal::SameSerial => "Another drive here has the same serial number. Unplug one of the two, then choose Look again.".into(),
     }
 }
