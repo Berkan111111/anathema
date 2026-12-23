@@ -1,7 +1,8 @@
 # Testing the wired network on your PC
 
-For anyone with a Realtek 2.5 or 5 gigabit port (RTL8125, RTL8126). Our driver, AnathemaRGE, has only run on an emulated
-card so far: **nobody has confirmed it on a real board yet**, and your result decides whether we may say it works.
+For anyone with a Realtek 2.5 or 5 gigabit port (RTL8125, RTL8126, Killer E3000). Our driver, AnathemaRGE, works on one
+user's board with an RTL8125B, by their word. **Every other chip has only run emulated or not at all**, and your result
+decides whether we may say it works.
 The same steps help for any other wired card.
 
 ## Trying a new driver on an installed system
@@ -35,11 +36,12 @@ You need a cable to a router, and about ten minutes. Open Terminal in macOS and 
 
    ```sh
    sudo dmesg | grep -E "AnathemaRGE|rl::" | head -40
-   ioreg -r -c AnathemaRGE -l -w0 | grep -E "IOModel|IOLinkSpeed|IOLinkStatus"
+   ioreg -r -c AnathemaRGE -l -w0 | grep -E "IOModel|IOLinkSpeed|IOLinkStatus|AnathemaRGE state|BSD Name"
    ```
 
    The second line works at any time. Good: `"IOModel" = "RTL8125B"` and `"IOLinkSpeed" = 2500000000` (your speed depends
-   on the router). No output from it means our driver isn't in your build or left the card alone. No lines from `dmesg`
+   on the router). `BSD Name` is the port's name: use it instead of `en0` below if it is another one, for example because a
+   USB network adapter was there first. No output from it means our driver isn't in your build or left the card alone. No lines from `dmesg`
    mean nothing by themselves.
 
 2. **Address and speed**

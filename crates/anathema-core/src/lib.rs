@@ -31,7 +31,7 @@ const USAGE: &str = "usage: anathema-core <command>
   check
   disks
   fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy]
-  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES]] [--gpu]
+  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES] [--store target]] [--gpu]
   write-stick --disk image:PATH --confirm image:PATH --out DIR
   collection --out DIR [--cache DIR] [--assets DIR]    only the kernel collection, as DIR/xkc-try.bin: an installed
                           system whose loader finds it in \\anathema starts with it once, then goes back to its own
@@ -160,11 +160,17 @@ pub fn run_cli(argv: &[String]) -> i32 {
         Err(e) => {
             match e.downcast_ref::<Fail>() {
                 Some(f) => ev::error(f.code, &f.text, &f.hint),
+                None if out_of_room(&e) => ev::error("space", &format!("the build folder is full: {e:#}"), "make room there and run the same command again: finished steps are kept"),
                 None => ev::error("failed", &format!("{e:#}"), ""),
             }
             1
         }
     }
+}
+
+/// Whether a write failed because the drive it went to is full, wherever in the chain that is.
+fn out_of_room(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|i| i.kind() == std::io::ErrorKind::StorageFull))
 }
 
 /// Sends the events of every later call to `f` instead of stdout (see the crate docs). Call once, before the work.
@@ -357,5 +363,18 @@ mod notices_tests {
         assert!(n.contains("Realtek Semiconductor Corporation") && n.contains("provided this copyright\nnotice is accompanying it"));
         assert!(n.contains("## The Rust standard library") && n.contains("The Rust Project Developers"));
         assert!(n.contains("## Rust crates compiled into") && n.contains("- sha2 ") && n.contains("Apache License"));
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use anyhow::Context;
+
+    #[test]
+    fn a_full_drive_is_told_from_other_failures() {
+        let full = Err::<(), _>(std::io::Error::from(std::io::ErrorKind::StorageFull)).context("writing inputs/pack").unwrap_err();
+        assert!(super::out_of_room(&full));
+        let other = Err::<(), _>(std::io::Error::from(std::io::ErrorKind::NotFound)).context("reading").unwrap_err();
+        assert!(!super::out_of_room(&other));
     }
 }
