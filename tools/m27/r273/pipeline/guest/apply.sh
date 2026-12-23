@@ -210,6 +210,12 @@ S="$MP/Library/User Template/Non_localized/Library/Application Support/com.apple
 /bin/mkdir -p "$S" && /bin/cp $W/Index.plist "$S/Index.plist" && /bin/chmod 644 "$S/Index.plist" && /usr/sbin/chown -R root:wheel "${S%/Store}"
 
 say "== fix273t: the home belongs to the user; container roots exist (containermanagerd EACCES otherwise)"
+# the folders macOS copies from its user template into a new home: the login makes Desktop, Documents and Downloads itself, but
+# not the others, and without Pictures Photos has no place for its library ("cannot find the System Photo Library")
+for d in Desktop Documents Downloads Movies Music Pictures Public; do
+	/bin/mkdir -p "$UH/$d"; : > "$UH/$d/.localized"; /bin/chmod 700 "$UH/$d"
+done
+/bin/chmod 755 "$UH/Public"
 /usr/sbin/chown -R 501:20 $UH
 for d in Containers "Group Containers" "Daemon Containers" "Application Support" Caches Preferences; do
 	/bin/mkdir -p "$UH/Library/$d"; /usr/sbin/chown 501:20 "$UH/Library/$d"
