@@ -203,6 +203,22 @@ fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), S
     Ok(())
 }
 
+#[cfg(test)]
+mod rt_tests {
+    /// Installers are made on Linux, where the runtime is built with the declarations in rt/sdkfree alone: a function
+    /// used in rt/ and not declared there, or a pointer type an SDK build only warns about, stops the image build.
+    #[test]
+    fn the_runtime_builds_without_an_sdk() {
+        if super::find_cc().is_err() {
+            return; // no clang here
+        }
+        let d = std::env::temp_dir().join(format!("m27aot-rt-{}", std::process::id()));
+        let r = super::build_rt(d.to_str().unwrap(), "-O1", 4, true);
+        let _ = std::fs::remove_dir_all(&d);
+        r.unwrap();
+    }
+}
+
 /// The output is a program for macOS: on a Unix build host it gets 0755 here; elsewhere (Windows) the host has no
 /// modes and the image writer takes the mode from the entry lists.
 fn set_executable(path: &str) -> Result<(), String> {
