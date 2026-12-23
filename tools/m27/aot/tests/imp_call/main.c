@@ -127,6 +127,8 @@ void aot_call_generic(cpu_t *c, u64 target) {
     aot_xcall(&f);
     c->x[0] = f.orax;
 }
+/* the real one is in aot_rt.c; aot_ffi_call (aot_abi.c) calls it, and nothing here goes that way */
+void aot_icall(cpu_t *c, u64 target) { if (!aot_call_imp(c, target)) aot_call_generic(c, target); }
 
 static cpu_t *arm(u64 x0, const void *x1, const void *x2, const void *x3) {
     cpu_t *c = aot_cpu();
@@ -263,6 +265,6 @@ int main(void) {
     check("the variadic part begins after the fixed arguments on the arm stack", c->x[0] == 345);
     c = message("same:", objf + 1, 0, 0, 0);
     send(c);
-    check("a plain method with a string argument is no variadic one", c->x[0] == (u64)(objf + 1) && get_plan(0x5e1f, (u64)"same:")->kind == P_GENERIC);
+    check("a plain method with a string argument is no variadic one", c->x[0] == (u64)(objf + 1) && get_plan(0, 0x5e1f, (u64)"same:")->kind == P_GENERIC);
     return failed;
 }
