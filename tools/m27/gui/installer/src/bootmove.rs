@@ -104,7 +104,8 @@ fn set_order(vars: &Path, wanted: &[u16]) -> Result<(), String> {
 
 /// Puts the start menu in the loader's place, if it is not there yet, and the two systems in the chosen order.
 /// Every step leaves something that starts: the loader's second copy, the menu's settings, the menu, the entry that
-/// starts it, and only then the menu over the loader at the removable path.
+/// starts it, and only then the menu over the loader at the removable path. That last step is what protects the other
+/// system, and it needs nothing from the firmware: a PC that refuses the entries (full or locked) gets it all the same.
 pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Loader, name: &str, macos_first: bool) -> Result<(efi::Arranged, Vec<String>), String> {
     if is_our_loader(menu) || !is_menu(menu) {
         return Err("the start menu program is not usable. Nothing was changed".into());
@@ -127,14 +128,17 @@ pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Load
     put(root, SETTINGS, settings(other, name, macos_first).as_bytes())?;
     put(root, &format!("EFI/Anathema/{HIDE_FROM_OPENCORE}"), b"Disabled")?;
     put(root, MENU, menu)?;
-    let done = efi::arrange(vars, &esp.option(efi::OWN_PATH), esp.unique, other, macos_first)?;
-    said.push(format!("boot entries: Anathema Boot{:04X}, {} Boot{:04X}; {}", done.ours, other.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
+    let done = efi::arrange(vars, &esp.option(efi::OWN_PATH), esp.unique, other, macos_first);
+    if let Ok(done) = &done {
+        said.push(format!("boot entries: Anathema Boot{:04X}, {} Boot{:04X}; {}", done.ours, other.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
+    }
     let theirs = root.join(FALLBACK).exists() && !at_fallback && !fs::read(root.join(FALLBACK)).is_ok_and(|b| is_menu(&b));
     if !theirs {
         put(root, &format!("EFI/BOOT/{HIDE_FROM_OPENCORE}"), b"Disabled")?;
         put(root, FALLBACK, menu)?;
         said.push(format!("the start menu is at {FALLBACK}: whatever picks this drive gets the chosen system"));
     }
+    let done = done.map_err(|e| if theirs { e } else { format!("{e}. The start menu is in place all the same: this drive starts the system you chose") })?;
     Ok((done, said))
 }
 
@@ -277,15 +281,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pc_that_refuses_the_entry_keeps_the_loader_where_it_was() {
+    fn a_pc_that_refuses_the_entry_gets_the_start_menu_all_the_same() {
         use std::os::unix::fs::PermissionsExt;
         let (root, vars) = beta1("refuses");
         for f in [efi::entry_file(1), efi::order_file()] {
             fs::set_permissions(vars.join(f), fs::Permissions::from_mode(0o444)).unwrap();
         }
         if unsafe { libc::geteuid() } != 0 {
-            assert!(pick(&root, &vars, false).is_err());
-            assert!(places(&root).0, "still where a firmware finds it");
+            assert!(pick(&root, &vars, false).unwrap_err().contains("in place all the same"));
+            assert!(is_menu_at(&root, FALLBACK), "beta1's entry and a firmware that picks the drive both get the menu");
+            assert!(is_menu_at(&root, MENU) && places(&root).1, "and the menu has a loader to start");
         }
     }
 
