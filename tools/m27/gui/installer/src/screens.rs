@@ -919,7 +919,7 @@ impl App {
         let u = &self.user;
         let user_ok = u.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && u.len() <= 31 && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         let user = if !user_ok {
-            Some("Start with a letter. Use up to 31 letters, numbers or underscores.")
+            Some("Start with a letter. Only a–z, 0–9 and _, up to 31.")
         } else if ["root", "daemon", "nobody", "shared", "admin", "guest", "wheel", "staff"].contains(&u.to_ascii_lowercase().as_str()) {
             Some("macOS keeps that name for itself. Choose another.")
         } else {
