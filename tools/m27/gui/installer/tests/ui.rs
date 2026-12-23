@@ -613,6 +613,38 @@ fn a_known_processor_sees_no_warning() {
     assert!(st.app.backend.state(|s| s.hw.continued_despite.is_empty()));
 }
 
+#[test]
+fn a_full_name_the_core_would_refuse_is_refused_on_the_account_screen() {
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase and install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("Full name"));
+    // a control character, as a paste could bring one in
+    st.type_text("Ada\u{7}");
+    assert!(st.click("Password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Repeat password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    // counted as the core counts, in characters and not bytes: 81 are one too many, 80 are taken
+    assert!(st.click("Full name"));
+    st.key(Key::End, 0.05);
+    st.key(Key::Backspace, 0.05);
+    st.type_text(&"é".repeat(78));
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("Full name"));
+    st.key(Key::End, 0.05);
+    st.key(Key::Backspace, 0.05);
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Install);
+}
+
 // ---- installing beside other systems, starting over, the log on the stick, a blank USB drive -------------------------
 
 /// A taller window, for the scenarios that list more drives than fit in 800 pixels.
@@ -841,6 +873,48 @@ fn a_pc_without_a_stick_finishes_all_the_same() {
     assert_eq!(i.phase, Phase::Done);
     assert!(matches!(i.log_copy, Some(Err(_))));
     assert!(log_text(&st).contains("the log could not be copied to the installer's USB drive"));
+}
+
+/// Somebody who presses the button slowly, or a PC that takes a second to draw a picture: it is a press all the same.
+#[test]
+fn a_button_held_down_for_a_while_is_still_pressed() {
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    let w = st.widget("Erase and install").unwrap();
+    let p = egui::pos2((w.x + w.w / 2.0) / st.ppp, (w.y + w.h / 2.0) / st.ppp);
+    st.click_at(p, 1.5);
+    assert_eq!(st.app.screen, Screen::Account);
+}
+
+/// The line about the download changes its words while somebody fills in the fields under it. A field that moves away from
+/// under the mouse sends the password into another one.
+#[test]
+fn the_login_fields_stay_where_they_are_while_the_download_goes_on() {
+    for (scenario, w, h) in [("speed=300", 1280, 800), ("speed=300", 1024, 768), ("media,speed=300", 1280, 800), ("media,speed=300", 1024, 768)] {
+        let mut st = Stage::new(scenario, w, h).expect("scenario");
+        st.app.backend.send(Cmd::NetAuto);
+        st.settle();
+        to_disk_screen(&mut st);
+        assert!(st.click("500 GB Samsung drive"));
+        assert!(st.click("Install…"));
+        st.step_dt(vec![], 2.5);
+        assert!(st.click("Erase and install"));
+        let at = |st: &Stage| st.widget("Password").map(|w| (w.x, w.y)).expect("the password field");
+        let (first, mut looks) = (at(&st), 0);
+        let done = |s: &State| s.install.stages.iter().any(|s| s.id == "download" && s.state == StageState::Done);
+        while !st.app.backend.state(done) {
+            assert_ne!(st.app.backend.state(|s| s.install.phase), Phase::Failed);
+            st.step_dt(vec![], 0.05);
+            assert_eq!(at(&st), first, "{scenario} {w}x{h}: moved after {looks} pictures");
+            looks += 1;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        st.settle();
+        assert_eq!(at(&st), first, "{scenario} {w}x{h}: moved at the end");
+    }
 }
 
 /// The USB drive has a copy of macOS: a PC with no network at all installs from it.
