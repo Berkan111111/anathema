@@ -368,6 +368,19 @@ fn unrecognised(f: std::io::Result<File>, size: u64, table: &str, parts: &[Part]
     parts.is_empty() && !f.is_ok_and(|f| if no_table { blank_file(&f, size) } else { blank_between(&f, size) })
 }
 
+/// The id a drive's table gives it: the GPT's, or the MBR's signature. Empty when there is none, or it is all zeros.
+fn table_guid(f: &File, table: &str) -> String {
+    let mut b = [0u8; 1024];
+    if f.read_exact_at(&mut b, 0).is_err() {
+        return String::new();
+    }
+    match table {
+        "GPT" if b[568..584] != [0; 16] => guid(&b[568..584]),
+        "MBR" if b[440..444] != [0; 4] => format!("mbr-{:08X}", u32::from_le_bytes([b[440], b[441], b[442], b[443]])),
+        _ => String::new(),
+    }
+}
+
 fn partitions(name: &str, size: u64) -> (String, Vec<Part>, Vec<String>) {
     let Ok(f) = File::open(format!("/dev/{name}")) else { return (String::new(), vec![], vec![]) };
     let mut head = vec![0u8; 34 * 512];
@@ -557,8 +570,9 @@ pub fn list() -> Vec<Disk> {
         } else {
             None
         };
+        let guid = File::open(format!("/dev/{name}")).map(|f| table_guid(&f, &table)).unwrap_or_default();
         let unrecognised = unrecognised(File::open(format!("/dev/{name}")), size, &table, &parts);
-        out.push(Disk { id: name.clone(), model, serial, size, bus, rotational: rd(format!("{base}/queue/rotational")) == "1", table: if table == "none" { String::new() } else { table }, parts, systems, refusal, generation: rd(format!("{base}/diskseq")), loader: boot_names.iter().any(|b| b == "EFI/BOOT/BOOTX64.EFI"), unrecognised });
+        out.push(Disk { id: name.clone(), model, serial, size, bus, rotational: rd(format!("{base}/queue/rotational")) == "1", table: if table == "none" { String::new() } else { table }, parts, systems, refusal, generation: rd(format!("{base}/diskseq")), loader: boot_names.iter().any(|b| b == "EFI/BOOT/BOOTX64.EFI"), unrecognised, guid });
     }
     if halves {
         refuse_other_halves(&mut out);
@@ -639,7 +653,7 @@ mod tests {
 
     #[test]
     fn usb_drives_with_the_same_number_are_all_refused() {
-        let disk = |id: &str, bus: Bus, serial: &str, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: serial.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised: false };
+        let disk = |id: &str, bus: Bus, serial: &str, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: serial.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() };
         let mut d = vec![
             disk("sda", Bus::Usb, "0123456789AB", None),
             disk("sdb", Bus::Usb, "0123456789AB", None),
@@ -814,10 +828,20 @@ mod tests {
 
     #[test]
     fn the_other_half_of_a_raid_is_refused_even_when_nothing_says_what_it_is() {
-        let disk = |id: &str, bus: Bus, unrecognised: bool, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: id.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised };
+        let disk = |id: &str, bus: Bus, unrecognised: bool, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: id.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised, guid: String::new() };
         let mut d = vec![disk("nvme0n1", Bus::Nvme, false, Some(Refusal::Group)), disk("nvme1n1", Bus::Nvme, true, None), disk("sda", Bus::Sata, false, None), disk("sdb", Bus::Usb, true, None)];
         refuse_other_halves(&mut d);
         assert_eq!(d.iter().map(|d| d.refusal == Some(Refusal::Group)).collect::<Vec<_>>(), [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_copy_has_the_id_of_its_original_and_no_id_is_none() {
+        let (f, p) = image(|b| b[568..584].copy_from_slice(&[7; 16]));
+        assert!(!table_guid(&f, "GPT").is_empty() && table_guid(&f, "MBR").is_empty() && table_guid(&f, "").is_empty());
+        fs::remove_file(p).unwrap();
+        let (f, p) = image(|b| b[440..444].copy_from_slice(&[1, 2, 3, 4]));
+        assert_eq!((table_guid(&f, "GPT"), table_guid(&f, "MBR")), (String::new(), "mbr-04030201".into()));
+        fs::remove_file(p).unwrap();
     }
 
     #[test]
@@ -903,7 +927,7 @@ mod tests {
             let part = |number: u32, name: &str, kind: &str, fs: &str, pending: bool| Part { number, start: 0, size: GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: false, blank: false, pending };
             let parts = vec![part(1, crate::gpt::NAME_ESP, "EFI system", &fs, loader_waits(&names)), part(2, crate::gpt::NAME_MACOS, "APFS", "APFS", false)];
             let loader = names.iter().any(|n| n == "EFI/BOOT/BOOTX64.EFI");
-            Disk { id: "x".into(), model: "T".into(), serial: "S".into(), size: 200 * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), systems: systems(&parts, &names), parts, refusal: None, generation: "1".into(), loader, unrecognised: false }
+            Disk { id: "x".into(), model: "T".into(), serial: "S".into(), size: 200 * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), systems: systems(&parts, &names), parts, refusal: None, generation: "1".into(), loader, unrecognised: false, guid: String::new() }
         }
         fn assert_kept(&self, damaged: bool) {
             let d = self.drive();

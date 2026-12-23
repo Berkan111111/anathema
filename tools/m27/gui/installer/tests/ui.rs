@@ -1064,3 +1064,16 @@ fn an_unexplained_failure_without_a_network_asks_for_one() {
     assert!(offline_retry(Some(&f("space"))).is_none());
     assert!(offline_retry(Some(&f("media"))).is_none(), "that one says it already");
 }
+
+#[test]
+fn a_copy_of_the_chosen_drive_is_pointed_out() {
+    use anathema_installer::screens::copy_note;
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    let all = st.app.snap.disks.clone();
+    assert!(all.iter().all(|d| copy_note(&all, d).is_none()), "drives without an id are not copies of each other");
+    st.app.backend.sh.set(|s| s.disks.iter_mut().take(2).for_each(|d| d.guid = "A".into()));
+    st.settle();
+    let all = st.app.snap.disks.clone();
+    assert!(copy_note(&all, &all[0]).unwrap().contains("D1A7C4") && copy_note(&all, &all[1]).unwrap().contains("512345") && copy_note(&all, &all[2]).is_none());
+}
