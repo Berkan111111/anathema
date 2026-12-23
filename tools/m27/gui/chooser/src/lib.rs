@@ -10,6 +10,11 @@ pub const MARKER: &str = "anathema-start-menu 1";
 pub const SECONDS: u32 = 5;
 /// Two returns within this many seconds: the firmware does not do what BootNext asks.
 pub const WINDOW: u64 = 90;
+/// Sooner than this, nothing else has run; longer than the second, something has.
+pub const SURELY_BACK: u64 = 30;
+pub const SURELY_LATER: u64 = 600;
+/// Restarts in a row without a clock after which the menu waits once, whatever a counter says.
+pub const BLIND_LIMIT: u8 = 10;
 
 /// Whether a program is Anathema's kernel loader, told the way the updater tells it. The menu itself must never match:
 /// an updater would take it for the loader and write over it.
@@ -98,6 +103,8 @@ pub struct Attempt {
     pub unsure: u8,
     /// the entry asked for
     pub entry: u16,
+    /// restarts in a row made without a usable clock
+    pub blind: u8,
     /// the boot counter (high 32 bits of GetNextMonotonicCount) and the clock at that moment, where there are any
     pub boot: Option<u32>,
     pub at: Option<u64>,
@@ -125,6 +132,15 @@ pub enum Came {
 pub fn came(a: &Attempt, s: &Seen) -> Came {
     if s.boot_next == Some(a.entry) {
         return Came::Back;
+    }
+    // a clock that works settles the clear cases whatever the counter says: firmware counts differently from the book
+    if let (Some(then), Some(now)) = (a.at, s.now) {
+        if now > then && now - then < SURELY_BACK {
+            return Came::Back;
+        }
+        if now > then && now - then > SURELY_LATER {
+            return Came::Later;
+        }
     }
     if let (Some(then), Some(now)) = (a.boot, s.boot) {
         match now.checked_sub(then) {
@@ -160,30 +176,40 @@ pub fn counted(last: Option<Attempt>, s: &Seen) -> (u8, u8) {
 
 /// Whether to stop restarting by itself: twice known to have come straight back, or three times in a row where it
 /// could not be told.
-pub fn looping((returns, unsure): (u8, u8)) -> bool {
-    returns >= 2 || returns.saturating_add(unsure) >= 3
+pub fn looping((returns, unsure): (u8, u8), blind: u8) -> bool {
+    returns >= 2 || returns.saturating_add(unsure) >= 3 || blind >= BLIND_LIMIT
+}
+
+/// How many restarts in a row will have been made without a clock, once this one is made.
+pub fn blind_after(last: Option<Attempt>, now: Option<u64>) -> u8 {
+    match now {
+        Some(_) => 0,
+        None => last.map_or(0, |a| a.blind).saturating_add(1),
+    }
 }
 
 impl Attempt {
-    pub fn bytes(&self) -> [u8; 19] {
-        let mut b = [0u8; 19];
+    pub fn bytes(&self) -> [u8; 20] {
+        let mut b = [0u8; 20];
         b[0] = self.returns;
         b[1] = self.unsure;
         b[2..4].copy_from_slice(&self.entry.to_le_bytes());
         b[4] = u8::from(self.boot.is_some()) | (u8::from(self.at.is_some()) << 1);
         b[5..9].copy_from_slice(&self.boot.unwrap_or(0).to_le_bytes());
         b[9..17].copy_from_slice(&self.at.unwrap_or(0).to_le_bytes());
-        b[17..19].copy_from_slice(b"a2");
+        b[17..19].copy_from_slice(b"a3");
+        b[19] = self.blind;
         b
     }
     pub fn read(b: &[u8]) -> Option<Attempt> {
-        if b.len() != 19 || &b[17..19] != b"a2" {
+        if b.len() != 20 || &b[17..19] != b"a3" {
             return None;
         }
         Some(Attempt {
             returns: b[0],
             unsure: b[1],
             entry: u16::from_le_bytes([b[2], b[3]]),
+            blind: b[19],
             boot: (b[4] & 1 != 0).then(|| u32::from_le_bytes([b[5], b[6], b[7], b[8]])),
             at: (b[4] & 2 != 0).then(|| u64::from_le_bytes(b[9..17].try_into().unwrap_or_default())),
         })
@@ -210,7 +236,7 @@ mod tests {
     }
 
     fn attempt(returns: u8, unsure: u8, boot: Option<u32>, at: Option<u64>) -> Attempt {
-        Attempt { returns, unsure, entry: 7, boot, at }
+        Attempt { returns, unsure, entry: 7, blind: 0, boot, at }
     }
     fn seen(boot_next: Option<u16>, boot: Option<u32>, now: Option<u64>) -> Seen {
         Seen { boot_next, boot, now }
@@ -233,7 +259,9 @@ mod tests {
         }
         // it goes before the clock
         let a = attempt(0, 0, Some(10), Some(1000));
-        assert_eq!(came(&a, &seen(None, Some(13), Some(1010))), Came::Later);
+        assert_eq!(came(&a, &seen(None, Some(13), Some(1100))), Came::Later, "between 30 s and 10 min the counter decides");
+        assert_eq!(came(&a, &seen(None, Some(13), Some(1010))), Came::Back, "under 30 s the clock does");
+        assert_eq!(came(&a, &seen(None, Some(11), Some(5000))), Came::Later);
     }
 
     #[test]
@@ -246,6 +274,14 @@ mod tests {
         }
     }
 
+    const GOOD: u8 = 0;
+    const STUCK: u8 = 1;
+    const NONE: u8 = 2;
+    /// a counter that a warm restart does not raise: after the other system ran, only one up
+    const LAZY: u8 = 3;
+    /// a counter that goes up by two at each reset
+    const DOUBLE: u8 = 4;
+
     /// Plays starts against a firmware: what it does with the counter and the clock, and whether the other system ran.
     /// Returns at which start (1 based) the menu stopped restarting.
     fn play(starts: u32, ran: bool, counter: u8, clock: u8, keeps_next: bool) -> Option<u32> {
@@ -253,43 +289,52 @@ mod tests {
         for n in 1..=starts {
             let s = Seen {
                 boot_next: (keeps_next && last.is_some()).then_some(7),
-                boot: match counter { 0 => Some(boot), 1 => Some(100), _ => None },
-                now: match clock { 0 => Some(now), 1 => Some(10_000), _ => None },
+                boot: match counter { STUCK => Some(100), NONE => None, _ => Some(boot) },
+                now: match clock { GOOD => Some(now), STUCK => Some(10_000), _ => None },
             };
             let counts = counted(last, &s);
-            if looping(counts) {
+            let before = blind_after(last, s.now);
+            if looping(counts, before.saturating_sub(1)) {
                 return Some(n);
             }
-            last = Some(Attempt { returns: counts.0, unsure: counts.1, entry: 7, boot: s.boot, at: s.now });
+            last = Some(Attempt { returns: counts.0, unsure: counts.1, entry: 7, blind: before, boot: s.boot, at: s.now });
             // the other system ran: another reset and much later; or straight back
-            boot += if ran { 2 } else { 1 };
+            boot += match counter {
+                LAZY => 1,
+                DOUBLE => if ran { 4 } else { 2 },
+                _ => if ran { 2 } else { 1 },
+            };
             now += if ran { 40_000 } else { 20 };
         }
         None
     }
 
     #[test]
+    fn with_a_clock_that_works_every_kind_of_counter_behaves() {
+        for counter in [GOOD, STUCK, NONE, LAZY, DOUBLE] {
+            assert_eq!(play(50, true, counter, GOOD, false), None, "counter {counter}");
+            assert_eq!(play(50, false, counter, GOOD, false), Some(3), "counter {counter}");
+        }
+    }
+
+    #[test]
     fn three_normal_starts_in_a_row_never_stop_the_menu() {
-        for counter in 0..3 {
-            for clock in 0..3 {
-                assert_eq!(play(3, true, counter, clock, false), None, "counter {counter} clock {clock}");
-                if counter == 0 || clock == 0 {
-                    assert_eq!(play(50, true, counter, clock, false), None, "counter {counter} clock {clock}");
-                } else {
-                    assert_eq!(play(50, true, counter, clock, false), Some(4), "nothing knows: asks at the fourth");
-                }
+        for counter in [GOOD, STUCK, NONE, LAZY, DOUBLE] {
+            for clock in [GOOD, STUCK, NONE] {
+                // a counter that reads a warm restart as none, with no clock: may ask, at the third start
+                let may_ask = counter == LAZY && clock != GOOD;
+                assert_eq!(play(if may_ask { 2 } else { 3 }, true, counter, clock, false), None, "counter {counter} clock {clock}");
             }
         }
     }
 
     #[test]
     fn a_firmware_that_ignores_the_request_never_restarts_for_ever() {
-        for counter in 0..3 {
-            for clock in 0..3 {
+        for counter in [GOOD, STUCK, NONE, LAZY, DOUBLE] {
+            for clock in [GOOD, STUCK, NONE] {
                 for keeps_next in [false, true] {
                     let stopped = play(50, false, counter, clock, keeps_next).expect("an endless loop");
-                    let knows = keeps_next || counter == 0 || clock == 0;
-                    assert_eq!(stopped, if knows { 3 } else { 4 }, "counter {counter} clock {clock} keeps {keeps_next}");
+                    assert!(stopped <= u32::from(BLIND_LIMIT) + 1, "counter {counter} clock {clock} keeps {keeps_next}: {stopped}");
                 }
             }
         }
@@ -299,8 +344,8 @@ mod tests {
     fn the_sources_can_change_between_starts_and_a_normal_start_clears_the_count() {
         let back = counted(Some(attempt(0, 1, Some(10), None)), &seen(None, Some(11), None));
         assert_eq!(back, (1, 1));
-        assert!(!looping(back));
-        assert!(looping(counted(Some(attempt(back.0, back.1, None, Some(1000))), &seen(None, None, Some(1020)))));
+        assert!(!looping(back, 0));
+        assert!(looping(counted(Some(attempt(back.0, back.1, None, Some(1000))), &seen(None, None, Some(1020))), 0));
         assert_eq!(counted(Some(attempt(1, 1, Some(10), None)), &seen(None, Some(20), None)), (0, 0));
         let a = attempt(1, 2, Some(9), None);
         assert_eq!(Attempt::read(&a.bytes()), Some(a));

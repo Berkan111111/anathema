@@ -311,10 +311,11 @@ pub fn run() -> Status {
         // the firmware passed over it: it must not stay for some later start
         let _ = runtime::delete_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE);
     }
-    if previous.is_some() && counts == (0, 0) {
+    // (kept without a clock: it counts the restarts made blind)
+    if previous.is_some() && counts == (0, 0) && sight.now.is_some() {
         remember(None);
     }
-    let stop = other.is_some() && entry.is_some() && !macos_first && looping(counts);
+    let stop = other.is_some() && entry.is_some() && !macos_first && looping(counts, previous.map_or(0, |a| a.blind));
     if stop {
         if direct_ok {
             items.insert(1, Item::Direct);
@@ -400,7 +401,9 @@ pub fn run() -> Status {
                 if stop {
                     counts = (0, 0);
                 }
-                let asked = entry.map(|n| Attempt { returns: counts.0, unsure: counts.1, entry: n, boot: boot_count(), at: now() });
+                let at = now();
+                let blind = blind_after(if stop { None } else { previous }, at);
+                let asked = entry.map(|n| Attempt { returns: counts.0, unsure: counts.1, entry: n, blind, boot: boot_count(), at });
                 if asked.is_some_and(|a| remember(Some(a)) && runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, KEPT, &a.entry.to_le_bytes()).is_ok()) {
                     screen.show(&[(format!("Starting {name}"), false)]);
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
