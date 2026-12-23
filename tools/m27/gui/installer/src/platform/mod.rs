@@ -210,6 +210,10 @@ pub trait Platform: Send + Sync {
     fn outcome(&self) -> Option<Outcome> {
         None
     }
+    /// Asks the firmware for one start of the installation on this drive.
+    fn start_macos_once(&self, _disk: &Disk, _note: Note) -> Result<(), String> {
+        Err("this platform starts nothing".into())
+    }
     fn boot_move_plan(&self, _disk: &Disk) -> Result<BootMovePlan, String> {
         Err("this platform has no boot settings".into())
     }

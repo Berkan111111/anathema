@@ -984,7 +984,8 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
             note(&format!("before the boot entry: {line}"));
         }
         match &other {
-            Scan::None => Some(efi::add_entry(vars, &ours.option(efi::LOADER_PATH), target.unique[0])),
+            // an entry for a partition that has just been erased names nothing any more
+            Scan::None => Some(efi::add_entry_among(vars, &ours.option(efi::LOADER_PATH), target.unique[0], Some(&present_partitions()))),
             Scan::Named(o) => {
                 let asked = *CHOSEN.lock().unwrap();
                 match efi::arrange(vars, &ours.option(efi::OWN_PATH), target.unique[0], &o.loader, asked == Start::MacOs) {
@@ -1047,8 +1048,9 @@ enum Scan {
 
 /// Loader files that say which system they are, most telling first.
 const KNOWN: &[(&str, &str, &str)] = &[
-    ("EFI/Microsoft/Boot/bootmgfw.efi", "Windows", "Windows Boot Manager"),
+    // first: where OpenCore is, it is usually what the PC starts, and it starts the others
     ("EFI/OC/OpenCore.efi", "OpenCore", "OpenCore"),
+    ("EFI/Microsoft/Boot/bootmgfw.efi", "Windows", "Windows Boot Manager"),
     ("EFI/ubuntu/shimx64.efi", "Ubuntu", "Ubuntu"),
     ("EFI/fedora/shimx64.efi", "Fedora", "Fedora"),
     ("EFI/debian/shimx64.efi", "Debian", "Debian"),
@@ -1083,6 +1085,15 @@ fn scan(target: &Disk, place: &Place) -> Scan {
                     found = Some(Box::new(Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
                 }
             }
+            if !known {
+                if let Some((label, path)) = with_efivars(|vars| efi::named_files(vars, e.unique)).unwrap_or_default().into_iter().find(|(_, p)| there(p.trim_start_matches('\\').replace('\\', "/").as_str())) {
+                    known = true;
+                    if found.is_none() {
+                        let loader = efi::Loader { label: label.clone(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path };
+                        found = Some(Box::new(Found { name: format!("{label} on {}", d.friendly()), on: d.friendly(), loader }));
+                    }
+                }
+            }
             if !known && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
                 unclear.get_or_insert_with(|| d.friendly());
             }
@@ -1106,6 +1117,11 @@ pub fn other_system(disk: &Disk, place: &Place) -> OtherSystem {
 
 fn dev_of_disk(id: &str) -> PathBuf {
     Path::new("/dev").join(id)
+}
+
+/// The unique ids of every partition of every drive as it is now.
+fn present_partitions() -> Vec<[u8; 16]> {
+    disks::list().iter().filter_map(|d| File::open(dev_of_disk(&d.id)).ok().map(|f| partitions_in(&f, d.size / SECTOR))).flatten().collect()
 }
 
 const BY_HAND: &str = "Nothing was changed. By hand: open the BIOS boot settings and put your other system’s drive, or “Windows Boot Manager”, first. In Windows, an administrator terminal can also do it: bcdedit /set \"{fwbootmgr}\" displayorder \"{bootmgr}\" /addfirst";
@@ -1156,6 +1172,28 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
         Scan::None if !at_fallback => Ok(BootMovePlan { list, can_go_back: true, other: None, found: vec![mine, "No other system was found on this PC.".into()] }),
         Scan::None => Err("No other system was found on this PC, so there is nothing to put first. Nothing was changed.".into()),
     }
+}
+
+/// One start of macOS, asked for on the screen. Our entry is used as it is; one is made, outside the boot order, when
+/// there is none.
+pub fn start_macos_once(disk: &Disk, note: Note) -> Result<(), String> {
+    let (at_fallback, _) = with_esp(disk, false, |root, _| Ok(crate::bootmove::places(root)))?;
+    let (esp, _) = our_esp(&ThisPc, disk)?;
+    with_efivars(|vars| {
+        let number = match efi::ours_numbers(vars, esp.unique).first().copied() {
+            Some(n) => n,
+            None => {
+                let names: Vec<String> = fs::read_dir(vars).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+                let n = efi::free_number(&names).ok_or("no free entry number")?;
+                efi::write_var(vars, &efi::entry_file(n), &efi::variable(&esp.option(if at_fallback { efi::LOADER_PATH } else { efi::OWN_PATH }))).map_err(err("writing the boot entry"))?;
+                n
+            }
+        };
+        efi::start_once(vars, number).map_err(err("asking for one start of macOS"))?;
+        note(&format!("BootNext set to Boot{number:04X}, as asked: macOS starts once"));
+        Ok(())
+    })
+    .ok_or("this PC did not start in UEFI mode")?
 }
 
 /// `start`: which system to put first; None is the way back to a drive that starts by itself. Returns what to say.

@@ -213,6 +213,12 @@ pub fn remove_ours(vars: &Path, partitions: &[[u8; 16]]) -> Vec<u16> {
 /// the boot order when that keeps the PC's own choice what it was. An entry of ours that is there already for the same
 /// partition is reused: it keeps its number and its place in the order. `vars` is the efivarfs folder.
 pub fn add_entry(vars: &Path, option: &[u8], partition: [u8; 16]) -> BootEntry {
+    add_entry_among(vars, option, partition, None)
+}
+
+/// `add_entry`, told which partitions there are: an entry that names a loader on one that is gone (a system erased with
+/// its drive) does not count as another system.
+pub fn add_entry_among(vars: &Path, option: &[u8], partition: [u8; 16], present: Option<&[[u8; 16]]>) -> BootEntry {
     let existing = entry_numbers(vars).into_iter().find(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| is_ours(&v, &[partition])));
     let made = existing.is_none();
     let number = match existing {
@@ -242,7 +248,9 @@ pub fn add_entry(vars: &Path, option: &[u8], partition: [u8; 16]) -> BootEntry {
     if order.contains(&number) {
         return BootEntry::Listed { number };
     }
-    if !order.iter().any(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| names_a_loader(&v) && !is_ours(&v, &[partition]))) {
+    if !order.iter().any(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| {
+        names_a_loader(&v) && !is_ours(&v, &[partition]) && present.is_none_or(|there| parse_option(&v).and_then(|(_, n)| partition_of(&n)).is_some_and(|p| there.contains(&p)))
+    })) {
         return once("nothing in this PC's boot order names another system's loader, so an entry of ours there could become the default".into());
     }
     let mut longer = order.clone();
@@ -399,6 +407,20 @@ fn file_path(nodes: &[(u8, u8, Vec<u8>)]) -> Option<String> {
     Some(String::from_utf16_lossy(&n.2.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).trim_end_matches('\0').to_string())
 }
 
+/// The label and file path of every entry that names a file on this partition, ours left out.
+pub fn named_files(vars: &Path, partition: [u8; 16]) -> Vec<(String, String)> {
+    entry_numbers(vars)
+        .into_iter()
+        .filter_map(|n| read_value(vars, &entry_file(n)))
+        .filter(|v| !is_ours(v, &[partition]))
+        .filter_map(|v| {
+            let (label, nodes) = parse_option(&v)?;
+            (partition_of(&nodes) == Some(partition)).then(|| file_path(&nodes)).flatten().map(|p| (label, p))
+        })
+        .filter(|(_, p)| !p.eq_ignore_ascii_case(FALLBACK_PATH))
+        .collect()
+}
+
 /// The boot list in plain words, in the order the PC goes through it.
 pub fn boot_list(vars: &Path) -> Vec<String> {
     let order = fs::read(vars.join(order_file())).map(|f| parse_order(&f)).unwrap_or_default();
@@ -442,6 +464,11 @@ pub fn remove_firmware_fallback(vars: &Path, partition: [u8; 16]) -> Vec<String>
 /// The numbers of our entries for this partition.
 pub fn ours_numbers(vars: &Path, partition: [u8; 16]) -> Vec<u16> {
     entry_numbers(vars).into_iter().filter(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| is_ours(&v, &[partition]))).collect()
+}
+
+/// Asks for one start of our entry, because a person asked for it.
+pub fn start_once(vars: &Path, number: u16) -> std::io::Result<()> {
+    write_var(vars, &next_file(), &variable(&number.to_le_bytes()))
 }
 
 /// Deletes BootNext if it names an entry of ours, and reads it back. Ok(true): there was one and it is gone.
@@ -605,6 +632,19 @@ mod tests {
         assert_eq!(add_entry(&d, &ours(), OURS), BootEntry::Listed { number: 2 });
         assert_eq!(order_of(&d), vec![0, 1, 2]);
         assert_eq!(fs::read(d.join(entry_file(0))).unwrap(), variable(&linux()));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_entry_for_a_system_that_was_erased_is_not_another_system() {
+        let d = folder("dead");
+        put(&d, &entry_file(0), &linux());
+        set_order(&d, &[0]);
+        // its partition is gone with the drive it was on
+        let r = add_entry_among(&d, &ours(), OURS, Some(&[OURS]));
+        assert!(matches!(r, BootEntry::OnceOnly { .. }), "{r:?}");
+        assert_eq!(order_of(&d), vec![0]);
+        assert_eq!(add_entry_among(&d, &ours(), OURS, Some(&[OURS, [1; 16]])), BootEntry::Listed { number: 1 });
         let _ = fs::remove_dir_all(&d);
     }
 

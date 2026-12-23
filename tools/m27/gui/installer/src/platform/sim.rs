@@ -538,6 +538,10 @@ impl Platform for Sim {
     fn outcome(&self) -> Option<crate::model::Outcome> {
         self.sc.other.then(|| crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked: *self.chosen.lock().unwrap(), kept: self.sc.boot_entry != "none" })
     }
+    fn start_macos_once(&self, _disk: &Disk, note: Note) -> Result<(), String> {
+        note("macOS starts once");
+        Ok(())
+    }
     fn boot_move_plan(&self, disk: &Disk) -> Result<crate::model::BootMovePlan, String> {
         Ok(crate::model::BootMovePlan { list: vec!["1. UEFI OS (added by your PC)".into(), "2. Windows Boot Manager".into()], can_go_back: false, other: Some("Windows on Samsung SSD 870".into()), found: vec![format!("Anathema on {}.", disk.friendly()), "Also found: Windows on Samsung SSD 870.".into()] })
     }

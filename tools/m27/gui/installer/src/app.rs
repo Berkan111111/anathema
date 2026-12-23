@@ -1125,6 +1125,9 @@ impl App {
                                 return;
                             };
                             start_choice(ui, name, &mut self.start_choice);
+                            if name.starts_with("OpenCore") {
+                                w::para(ui, Type::Small, INK2, "OpenCore has its own menu and picks its own default, whatever is chosen here. To change it, highlight a system in that menu and press Ctrl+Enter, if its settings allow it.");
+                            }
                             buttons(ui, &mut |ui| {
                                 let r = w::button(ui, Btn::Primary, "Continue", true);
                                 if self.take_focus("Continue") {
@@ -1151,6 +1154,7 @@ impl App {
             Dialog::PutFirst(disk) => {
                 let mut close = escape;
                 let mut go: Option<Option<Start>> = None;
+                let mut once = false;
                 let state = self.snap.boot_move.clone();
                 w::modal(ctx, "putfirst", "Change which system starts first", 640.0, |ui| {
                     let done = |app: &mut App, ui: &mut Ui, close: &mut bool| {
@@ -1193,6 +1197,10 @@ impl App {
                                 start_choice(ui, name, &mut self.start_choice);
                                 w::para(ui, Type::Small, INK2, "Only Anathema’s own start-up file and the boot settings are changed. Nothing of any other system is written or renamed.");
                             }
+                            if w::link(ui, "Start macOS once, now").clicked() {
+                                once = true;
+                            }
+                            w::para(ui, Type::Small, INK2, "Restarts into macOS this one time. Take out this USB drive when the screen goes dark.");
                             if plan.can_go_back {
                                 if w::link(ui, "Let this drive start by itself again").clicked() {
                                     go = Some(None);
@@ -1214,7 +1222,10 @@ impl App {
                         }
                     }
                 });
-                if let Some(start) = go {
+                if once {
+                    self.backend.sh.set(|s| s.boot_move = BootMove::Working);
+                    self.backend.send(Cmd::StartMacos((*disk).clone()));
+                } else if let Some(start) = go {
                     self.backend.sh.set(|s| s.boot_move = BootMove::Working);
                     self.backend.send(Cmd::BootMove(*disk, start));
                 } else if close && !matches!(state, BootMove::Working) {

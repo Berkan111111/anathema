@@ -34,6 +34,8 @@ pub enum Cmd {
     OtherLook(Disk, Place),
     /// which system should start when the PC is turned on
     StartChoice(Start),
+    /// restart, with macOS asked for this once
+    StartMacos(Disk),
     InstallAccount(Account),
     /// after a failure: carry on from the stage that failed
     InstallRetry,
@@ -286,6 +288,19 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
             sh.log("info", format!("other systems: {found:?}"));
             sh.set(|s| s.other = found);
         }
+        Cmd::StartMacos(disk) => guarded(&sh.busy_install, || {
+            let note = |t: &str| sh.log("info", t.to_string());
+            match sh.platform.start_macos_once(&disk, &note) {
+                Ok(()) => {
+                    save_log(sh, "start-macos");
+                    sh.platform.power(false);
+                }
+                Err(e) => {
+                    sh.log("error", format!("starting macOS once: {e}"));
+                    sh.set(|s| s.boot_move = BootMove::Failed(format!("macOS could not be asked for: {e}")));
+                }
+            }
+        }),
         Cmd::StartChoice(start) => {
             sh.platform.choose_start(start);
             sh.log("info", format!("which system should start was chosen: {start:?}"));

@@ -292,6 +292,9 @@ impl Platform for Linux {
     fn outcome(&self) -> Option<Outcome> {
         target::last_outcome()
     }
+    fn start_macos_once(&self, disk: &Disk, note: Note) -> Result<(), String> {
+        target::start_macos_once(disk, note)
+    }
     fn boot_move_plan(&self, disk: &Disk) -> Result<BootMovePlan, String> {
         target::boot_move_plan(disk)
     }
