@@ -51,6 +51,7 @@ python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Ex
 
 # ---- 3. AnathemaAccel (built in a copy so the repo stays clean)
 log "AnathemaAccel"
+rm -rf "$S/shared"; cp -R "$M27T/kext/shared" "$S/shared"   # the kext copies next to it include ../shared/*.h
 rm -rf "$S/accel_src" "$S/ext_ana"
 cp -R "$M27T/kext/AnathemaAccel" "$S/accel_src"
 (cd "$S/accel_src" && bash ./build.sh) >"$S/accel_build.log" 2>&1 || { tail -20 "$S/accel_build.log" >&2; die "AnathemaAccel build failed (log: $S/accel_build.log)"; }

@@ -166,6 +166,7 @@ python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Ex
 
 # ---- 3. AnathemaAccel: the prebuilt kext goes into $S/ext_ana (checked: Info.plist, a Mach-O kext binary, our bundle id)
 log "AnathemaAccel ($ACCEL_SRC)"
+rm -rf "$S/shared"; cp -R "$M27T/kext/shared" "$S/shared"   # the kext copies next to it include ../shared/*.h
 rm -rf "$S/accel_src" "$S/ext_ana"; mkdir -p "$S/ext_ana"
 if [ "$ACCEL_SRC" = BUILD ]; then
   kext_build AnathemaAccel
