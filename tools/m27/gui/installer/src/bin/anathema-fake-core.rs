@@ -46,8 +46,14 @@ fn replay(rec: &str, speed: f64, fail_at: Option<&str>) {
     let mut running: Option<String> = None;
     let mut late: Option<(String, u32)> = None;
     let step_end = |id: &str| emit(&serde_json::json!({"event": "step_end", "id": id, "secs": 1.0, "skipped": false}).to_string());
+    let mut downloading = false;
     for row in rec.lines() {
         let Some((t, line)) = row.split_once('\t') else { continue };
+        // while this file exists nothing on the internet answers
+        downloading = if line.contains("\"event\":\"step\"") { line.contains("\"id\":\"download\"") } else { downloading };
+        if downloading && std::env::var_os("FAKE_CORE_NO_INTERNET").is_some_and(|f| std::path::Path::new(&f).exists()) {
+            fail("fetch", "range 10485760-20971519 of https://swcdn.apple.com/x: error sending request", "check the network connection and try again; what was downloaded is kept");
+        }
         let due = Duration::from_secs_f64(t.parse::<f64>().unwrap_or(0.0) / speed);
         if let Some(wait) = due.checked_sub(start.elapsed()) {
             std::thread::sleep(wait);

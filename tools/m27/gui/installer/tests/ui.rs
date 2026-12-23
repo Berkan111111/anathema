@@ -475,6 +475,78 @@ fn a_connection_that_was_lost_comes_back_by_itself() {
     }
 }
 
+/// The router is away for a while in the middle of the download: the installation waits, goes on by itself and finishes,
+/// by cable and by Wi-Fi.
+#[test]
+fn a_download_outlasts_a_lost_connection_without_a_click() {
+    for net in ["wired", "wifi"] {
+        let mut st = stage(&format!("net={net},speed=100"));
+        if net == "wifi" {
+            st.wait("the scan", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.nets.is_empty()).unwrap();
+            assert!(st.click("Begin"));
+            assert!(st.click("FRITZ!Box 7590 KL"));
+            assert!(st.click("Password"));
+            st.type_text("correct horse");
+            assert!(st.click("Join"));
+            st.wait("the network", |s| s.net.ready()).unwrap();
+            st.app.go(Screen::Welcome);
+        }
+        to_disk_screen(&mut st);
+        confirm_and_fill_account(&mut st);
+        st.wait("the download", |s| s.install.stages.iter().any(|x| x.id == "download" && x.done > 0)).unwrap();
+        st.sim.set_internet(false);
+        st.sim.no_link.store(true, Ordering::SeqCst);
+        let waiting = |s: &State| s.install.stages.iter().any(|x| x.id == "download" && x.note == anathema_installer::backend::NO_NET);
+        st.wait("the wait", waiting).unwrap();
+        // far longer than it asks a server that does not answer: 10 minutes are 6 seconds here
+        st.wait("the loss to be seen", |s| s.net.phase == NetPhase::Offline).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        st.settle();
+        assert!(st.app.backend.state(waiting) && st.app.backend.state(|s| s.install.phase == Phase::Running));
+        assert!(st.widget("Network settings").is_some());
+        st.sim.set_internet(true);
+        st.sim.no_link.store(false, Ordering::SeqCst);
+        st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+        assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done, "{:?}", st.app.backend.state(|s| s.install.failure.clone()));
+        assert_eq!(st.sim.erased.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// The link is there, but nothing beyond the router answers: it asks for ten minutes and then says so, and the way to the
+/// network page leads back.
+#[test]
+fn a_connection_without_an_answer_is_given_up_after_a_while() {
+    let mut st = stage("speed=100");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    st.wait("the download", |s| s.install.stages.iter().any(|x| x.id == "download" && x.done > 0)).unwrap();
+    st.sim.set_internet(false);
+    st.wait("the failure", |s| s.install.phase == Phase::Failed).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.install.failure.clone()).unwrap().code, "fetch");
+    assert!(st.click("Network settings"));
+    assert_eq!(st.app.screen, Screen::Network);
+    assert!(st.click("Next"));
+    assert_eq!(st.app.screen, Screen::Install);
+    st.sim.set_internet(true);
+    assert!(st.click("Try again"));
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);
+}
+
+/// Stopping works while it waits.
+#[test]
+fn an_installation_that_waits_for_the_network_can_be_stopped() {
+    let mut st = stage("speed=100");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    st.wait("the download", |s| s.install.stages.iter().any(|x| x.id == "download" && x.done > 0)).unwrap();
+    st.sim.set_internet(false);
+    st.sim.no_link.store(true, Ordering::SeqCst);
+    st.wait("the loss", |s| s.net.phase == NetPhase::Offline).unwrap();
+    st.app.backend.send(Cmd::InstallStop);
+    st.wait("the stop", |s| s.install.phase == Phase::Stopped).unwrap();
+}
+
 /// Settings made by hand are used again when the cable is back, not thrown away for automatic ones.
 #[test]
 fn settings_by_hand_survive_a_lost_link() {

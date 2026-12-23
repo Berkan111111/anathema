@@ -1071,6 +1071,13 @@ impl App {
             };
             w::notice(ui, Tone::Note, title, text, |_| {});
         }
+        let no_net = i.phase == Phase::Running && i.active().is_some_and(|s| s.note == crate::backend::NO_NET);
+        if no_net {
+            w::notice(ui, Tone::Note, "Waiting for the internet connection.", "It goes on by itself as soon as the connection is back. Everything done so far is kept.", |_| {});
+        }
+        if (no_net || (failed && i.failure.as_ref().is_some_and(|f| matches!(f.code.as_str(), "fetch" | "network")))) && w::link(ui, "Network settings").clicked() {
+            self.go(Screen::Network);
+        }
         // every step, those behind and those ahead
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
