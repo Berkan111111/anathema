@@ -818,12 +818,12 @@ impl App {
             };
             ui.painter().text(pos2(row.min.x + 24.0, row.center().y - 1.0), Align2::LEFT_CENTER, *name, font(t), color);
         }
-        // the footer of the sidebar, small and grey: which Anathema this is (for a bug report; About has the rest)
+        // the footer of the sidebar, small and grey: which Anathema this is (About has the rest, for a bug report)
         // and what it installs
         let y = rect.max.y - 4.0;
         let v = &self.snap.versions;
         ui.painter().text(pos2(rect.min.x, y), Align2::LEFT_BOTTOM, format!("{} ({})", v.macos, v.macos_build), font(Type::SysSmall), MUTED);
-        ui.painter().text(pos2(rect.min.x, y - 20.0), Align2::LEFT_BOTTOM, format!("{}  /  build {}", v.release_words(), v.engine_short()), font(Type::SysSmall), MUTED);
+        ui.painter().text(pos2(rect.min.x, y - 20.0), Align2::LEFT_BOTTOM, v.version_words(), font(Type::SysSmall), MUTED);
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, armed: bool, escape: bool) {
@@ -882,7 +882,7 @@ impl App {
                         });
                     };
                     ui.spacing_mut().item_spacing.y = S4;
-                    row(ui, "Anathema", &v.release, "");
+                    row(ui, "Anathema", &v.version_words(), "");
                     row(ui, "macOS", &v.macos.replace("macOS ", ""), &v.macos_build);
                     row(ui, "Parts", &format!("Kexts, loader, companion app: bundle {}", v.bundle), "");
                     row(ui, "Engine", "Built from a branch", &v.engine_commit);

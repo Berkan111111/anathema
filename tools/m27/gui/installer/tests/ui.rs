@@ -1259,3 +1259,14 @@ fn a_copy_of_the_chosen_drive_is_pointed_out() {
     let all = st.app.snap.disks.clone();
     assert!(copy_note(&all, &all[0]).unwrap().contains("D1A7C4") && copy_note(&all, &all[1]).unwrap().contains("512345") && copy_note(&all, &all[2]).is_none());
 }
+
+/// "beta 1" alone does not say which build somebody has: the version is shown with it, in the corner and on the
+/// last page (both are made from these words).
+#[test]
+fn the_version_is_shown_with_the_name_of_the_release() {
+    let st = stage("speed=900");
+    let v = st.app.backend.state(|s| s.versions.clone());
+    let wanted = format!("beta 1, version {}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(v.version_words(), wanted);
+    assert!(v.plain_line().starts_with(&format!("Anathema {wanted}, macOS ")), "{}", v.plain_line());
+}

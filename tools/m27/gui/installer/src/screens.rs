@@ -1168,7 +1168,7 @@ impl App {
         w::text(ui, Type::State, INK, format!("{MACOS} is installed."));
         let on = i.disk.as_ref().map(|d| format!(" It is on your {}.", d.friendly())).unwrap_or_default();
         w::para(ui, Type::Title, INK2, format!("It took {}.{on} Your login on the new system is “{user}”.", spoken_duration(i.elapsed)));
-        w::text_nowrap(ui, Type::SysLabel, MUTED, self.snap.versions.plain_line());
+        w::text(ui, Type::SysLabel, MUTED, self.snap.versions.plain_line());
         w::rule(ui);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;

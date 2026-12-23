@@ -754,7 +754,14 @@ impl Versions {
     }
     /// For the screens: no commit ids outside the About window.
     pub fn plain_line(&self) -> String {
-        format!("Anathema {}, {} ({})", self.release_words(), self.macos, self.macos_build)
+        format!("Anathema {}, {} ({})", self.version_words(), self.macos, self.macos_build)
+    }
+    /// "beta 1, version 0.1.2": the release's name stays the same over several versions, so both are shown.
+    pub fn version_words(&self) -> String {
+        match self.release_words() {
+            r if r.is_empty() => format!("version {}", self.installer),
+            r => format!("{r}, version {}", self.installer),
+        }
     }
     /// "beta1" as people write it: "beta 1".
     pub fn release_words(&self) -> String {
