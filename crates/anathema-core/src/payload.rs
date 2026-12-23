@@ -278,45 +278,43 @@ fn base64(d: &[u8]) -> String {
 }
 
 /// A still picture through the wallpaper image extension: no GPU for aerials (gen_wallpaper_index.py).
+/// And Apple's "Hello" as the screen saver: an image is none, so without a choice of its own the idle screen falls back
+/// to Apple's video, which decodes on the processor for as long as nobody is there. This is what a new account starts
+/// with, in the shape System Settings writes; the person's next choice there replaces it.
 fn wallpaper_index() -> Result<Vec<u8>> {
     const PICTURE: &str = "file:///System/Library/Wallpapers/.default/DefaultAerial.jpg";
+    const SAVER: &str = "file:///System/Library/ExtensionKit/Extensions/Hello.appex";
     let s = |v: &str| Value::String(v.into());
     let color = Value::Array([0.2549019607843137, 0.4117647058823529, 0.6666666666666666, 1.0].map(Value::Real).to_vec());
-    let config = bplist(&dict([
+    let image = bplist(&dict([
         ("placement", Value::Integer(4u64.into())),
         ("backgroundColor", dict([("components", color), ("colorSpace", Value::Data(bplist(&s("kCGColorSpaceGenericRGB"))?))])),
     ]))?;
+    let saver = bplist(&dict([("module", dict([("relative", s(SAVER))]))]))?;
     let options = bplist(&dict([("values", dict([("placement", dict([("picker", dict([("_0", dict([("id", s("FillScreen"))]))]))]))]))]))?;
     // 2026-12-06 22:00 UTC
     let when = Value::Date((std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_594_400)).into());
-    let content = || {
+    let choice = |provider: &str, config: Vec<u8>, files: Vec<Value>| {
+        let choice = dict([("Configuration", Value::Data(config)), ("Files", Value::Array(files)), ("Provider", s(provider))]);
         dict([
             (
-                "Linked",
+                "Content",
                 dict([
-                    (
-                        "Content",
-                        dict([
-                            (
-                                "Choices",
-                                Value::Array(vec![dict([
-                                    ("Configuration", Value::Data(config.clone())),
-                                    ("Files", Value::Array(vec![dict([("relative", s(PICTURE))])])),
-                                    ("Provider", s("com.apple.wallpaper.extension.image")),
-                                ])]),
-                            ),
-                            ("EncodedOptionValues", Value::Data(options.clone())),
-                            ("Shuffle", s("$null")),
-                        ]),
-                    ),
-                    ("LastSet", when.clone()),
-                    ("LastUse", when.clone()),
+                    ("Choices", Value::Array(vec![choice])),
+                    ("EncodedOptionValues", Value::Data(options.clone())),
+                    ("Shuffle", s("$null")),
                 ]),
             ),
-            ("Type", s("linked")),
+            ("LastSet", when.clone()),
+            ("LastUse", when.clone()),
         ])
     };
-    bplist(&dict([("AllSpacesAndDisplays", content()), ("Displays", dict([])), ("Spaces", dict([])), ("SystemDefault", content())]))
+    let content = dict([
+        ("Desktop", choice("com.apple.wallpaper.extension.image", image, vec![dict([("relative", s(PICTURE))])])),
+        ("Idle", choice("com.apple.wallpaper.choice.screen-saver", saver, vec![])),
+        ("Type", s("individual")),
+    ]);
+    bplist(&dict([("AllSpacesAndDisplays", content.clone()), ("Displays", dict([])), ("Spaces", dict([])), ("SystemDefault", content)]))
 }
 
 /// The engine's boot marker (tools m27_apply BOOTMARK): one console line once launchd runs jobs, saying whether the
@@ -655,6 +653,24 @@ mod tests {
         assert_eq!(&pbkdf2_sha512(b"password", b"salt", 2, 64)[..8], &[0xe1, 0xd9, 0xc1, 0x6a, 0xa6, 0x81, 0x70, 0x8a]);
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");
-        assert!(wallpaper_index().unwrap().starts_with(b"bplist00"));
+    }
+
+    /// The idle screen needs a choice of its own: an image is no screen saver, and macOS then plays its video
+    #[test]
+    fn a_new_account_starts_with_a_still_desktop_and_a_light_screen_saver() {
+        let v = Value::from_reader(std::io::Cursor::new(wallpaper_index().unwrap())).unwrap();
+        for k in ["AllSpacesAndDisplays", "SystemDefault"] {
+            let part = |w: &str| {
+                let c = v.as_dictionary()?.get(k)?.as_dictionary()?.get(w)?.as_dictionary()?.get("Content")?.as_dictionary()?;
+                let c = c.get("Choices")?.as_array()?[0].as_dictionary()?;
+                Some((c.get("Provider")?.as_string()?.to_string(), c.get("Configuration")?.as_data()?.to_vec()))
+            };
+            assert_eq!(part("Desktop").expect(k).0, "com.apple.wallpaper.extension.image");
+            let (provider, config) = part("Idle").expect(k);
+            assert_eq!(provider, "com.apple.wallpaper.choice.screen-saver");
+            let c = Value::from_reader(std::io::Cursor::new(config)).unwrap();
+            let url = c.as_dictionary().unwrap()["module"].as_dictionary().unwrap()["relative"].as_string().unwrap();
+            assert_eq!(url, "file:///System/Library/ExtensionKit/Extensions/Hello.appex");
+        }
     }
 }
