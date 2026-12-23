@@ -403,7 +403,8 @@ fn boundary_report(m: &macho::Macho, p: &cfg::Program) -> std::collections::BTre
 
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
 /// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
-/// `--dump-stack-args` / `--dump-packed-calls` FILE list arguments past the registers at the arm/x86 boundary (argdump.rs).
+/// `--dump-stack-args` / `--dump-packed-calls` FILE list arguments past the registers at the arm/x86 boundary, `--dump-fp-calls`
+/// calls that may pass or return a struct of floating-point members (argdump.rs).
 /// Signature inspection accepts thin x86_64 build outputs as well as the ARM input slice.
 /// The translator and CFG inspection still only accept ARM input.
 fn dump_info(what: &str, path: &str) -> Result<(), String> {
@@ -466,6 +467,21 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
             println!("{inv:#x}{} {enc}", if objc::block_needs_typed(enc) { " *" } else { "" });
         }
         println!("blocks {}", b.len());
+        return Ok(());
+    }
+    if what == "--dump-fp-calls" {
+        // untyped C imports whose calls pass or take back what may be a struct of floating-point members;
+        // M27AOT_FP_CALLS=NAME,NAME: every call of these, typed or not
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let names = std::env::var("M27AOT_FP_CALLS").unwrap_or_default();
+        let names: Vec<&str> = names.split(',').filter(|n| !n.is_empty()).collect();
+        let wanted = |i: usize| if names.is_empty() { bridge::is_generic(&m.imports[i].name) } else { names.contains(&m.imports[i].name.trim_start_matches('_')) };
+        for (name, shapes) in argdump::fp_calls(&m, &p, &wanted, !names.is_empty()) {
+            for (c, (n, a)) in shapes {
+                println!("{name}\t{}\t{}\t{}\t{n}\t{a:#x}", c.gp, c.args, c.ret);
+            }
+        }
         return Ok(());
     }
     if what == "--dump-packed-calls" {
@@ -681,7 +697,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" | "--dump-boundary-calls" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" | "--dump-boundary-calls" | "--dump-fp-calls" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }

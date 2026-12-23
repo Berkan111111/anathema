@@ -256,7 +256,166 @@ const CSIGS: &[(&str, &str)] = &[
     ("NodeCreateNewNodeQuery", "^v^v^vi^v^v{NodeClientContext=^v^v^v}"),
     // same context by value, after five pointers (Finder's semantic search)
     ("NodeCreateSemanticNodeQuery", "^v^v^v^v^v^v{NodeClientContext=^v^v^v}"),
+    // Private functions the 27.3 programs import from native frameworks that pass or return a struct in another way than the
+    // generic bridge: four doubles (CGRect, and UIEdgeInsets, which R stands for too) are d0..d3 on arm64, a copy on the
+    // stack or a hidden result pointer on x86_64. Books and Clock crashed at start in UIEdgeInsetsAdd and
+    // UIEdgeInsetsReplace: the x86_64 bodies took the caller's edge mask for the address of the result. Found with
+    // `--dump-fp-calls`. Each prototype here was tried on a Mac against the arm64 and the x86_64 build of the function in
+    // macOS 26: the results agree for six sets of numbers, or (a struct by reference on arm64) a bad address in its register
+    // crashes only the arm64 one. 27.3's own functions were not compared. In structs only {?=...}: expand() reads letters.
+    // UIKit
+    ("UIEdgeInsetsAdd", "RRRQ"), ("UIEdgeInsetsSubtract", "RRRQ"), ("UIEdgeInsetsReplace", "RRRQ"),
+    ("UIEdgeInsetsMakeWithEdges", "RQd"), ("UIRectCenteredAboutPointScale", "RRPd"),
+    ("UIRectCenteredIntegralRect", "RRR"), ("UIRectCenteredYInRect", "RRR"), ("UIRectGetCenter", "PR"),
+    ("UIRectInset", "RRdddd"), ("UIRectIntegralWithScale", "RRd"), ("UIRectCenteredXInRectScale", "RRRd"),
+    ("UIRectCenteredYInRectScale", "RRRd"),
+    // others
+    ("CGPointClipToRect", "PPR"), ("CGRectCenterRectInRect", "RRR"), ("CGRectFitRectInRect", "RRR"),
+    ("CGRectFitRectInRectAbsoluteNoRounding", "RRR"), ("CGRectFitRectInRectClip", "RRR"), ("CGRectGetCenter", "PR"),
+    ("CGRectGetCenterNoRounding", "PR"), ("CGRectMakeWithCenterAndSize", "RPS"), ("CGRectMakeWithOriginSize", "RPS"),
+    ("CGRectMakeWithSize", "RS"), ("CGRectMultiply", "RRd"), ("CGRectRoundedForScale", "RRd"), ("CGRectScale", "RRdd"),
+    ("BSRectWithSize", "RS"), ("CALPixelAlignedRect", "RR"), ("TISMakeRectWithAspectRatioInsideRect", "RSR"),
+    ("IMRectCenteredXInRectScale", "RRRd"), ("IMRectCenteredYInRectScale", "RRRd"), ("RCTimeRangeFromCMTimeRange", "PY"),
+    // Photos
+    ("MORectWithAspectRatioCenteredInsideRect", "RdR"), ("IPAOrientationTransformImageRect", "RqSR"),
+    ("NUOrientationTransformRect", "RqqqR"), ("NUPixelRectFromCGRect", "{?=qqqq}Rq"),
+    ("NUPixelRectToCGRect", "R{?=qqqq}"), ("PAAbsolutePointInRect", "PPR"), ("PARelativePointInRect", "PPR"),
+    ("PARectResizeByMovingRelativePoint", "RRPPdd"), ("PARectResizeToFitInRect", "RRPR"), ("PFPointMapToRect", "PPRR"),
+    ("PFRectAlignWithRect", "RqqRR"), ("PFRectCenteredScaleToFill", "RRR"),
+    ("PFRectCenteredScaleToFillByCropping", "RRR"), ("PFRectCenteredScaleToFit", "RRR"), ("PFRectContainPoint", "PPR"),
+    ("PFRectFromPoints", "RPP"), ("PFRectMapRect", "RRRR"), ("PFRectPoint", "PRq"), ("PFRectScale", "RRdd"),
+    ("PFRectUniformScale", "RRd"), ("PXEdgeInsetsAdd", "RRRq"), ("PXEdgeInsetsByFlippingVertically", "RR"),
+    ("PXEdgeInsetsInsetRect", "RRR"), ("PXEdgeInsetsMake", "Rdddd"), ("PXRectDenormalize", "RRR"),
+    ("PXRectFlippedVertically", "RRR"), ("PXRectGetCenter", "PR"), ("PXRectNormalize", "RRR"),
+    ("PXRectSafeInset", "RRdd"), ("PXRectWithAspectRatioFillingRect", "RdR"), ("PXRectWithAspectRatioFittingRect", "RdR"),
+    ("PXRectWithCenterAndSize", "RPS"), ("PXRectWithOriginAndSize", "RPS"),
+    ("DGIntersectionRect", "{?=qqqq}{?=qqqq}{?=qqqq}"), ("DGUnionRect", "{?=qqqq}{?=qqqq}{?=qqqq}"),
+    ("PARectRescaleRelativeXY", "RRPP"), ("PXRectClampPoint", "PRP"), ("PFCMTimeRangeDescription", "@Y"),
+    ("PXIndexPathFromSimpleIndexPath", "@{?=QQQQ}"), ("PXCMTimeDescription", "@X"),
+    ("PANSAffineTransformWithCGAffineTransform", "@A"), ("PXSimpleIndexPathCompare", "q{?=QQQQ}{?=QQQQ}"),
+    // accessibility
+    ("AXFGeometryCenterOfRect", "PR"), ("AXFGeometryDenormalizePointRelativeToRect", "PPR"),
+    ("AXFGeometryDistanceBetweenRects", "dRR"), ("AXFGeometryIsRectVerticallyAlignedWithRectWithThreshold", "BRRd"),
+    ("AXFGeometryNormalizePointRelativeToRect", "PPR"), ("AXFGeometryRectWithCenterAndSize", "RPS"),
+    ("AXFGeometryShiftPointFullyWithinContainerRect", "PPR"), ("AXFGeometryShiftRectFullyWithinContainerRect", "RRR"),
+    ("AXFGeometryShiftRectToContainPoint", "RRPd"), ("AXFGeometrySnapRectToGridWithSpacing", "RRd"),
+    // Maps
+    ("GEOCoordinateRegionMakeWithDistance", "RPdd"), ("GEOMapRectContainsPoint", "BRP"),
+    ("GEOMapRectForCoordinateRegion", "RR"), ("MKCoordinateRegionMakeWithZoomLevel", "RPdS"),
+    ("MKDefaultCoordinateRegion", "R"), ("MKMapRectForCoordinateRegion", "RR"),
+    ("MKMapRectMakeWithRadialDistance", "RPd"), ("MKMapRectMakeWithZoomLevel", "RPdS"), ("_MKMapRectThatFits", "RRSR"),
+    ("VKLocationCoordinate3DMake", "{?=ddd}ddd"), ("GEOLocationCoordinate2DFromOrientedPosition", "P{?=[5q]}"),
+    ("GEOMapPoint3DForCoordinate", "{?=ddd}{?=ddd}"),
+    // iWork in Books (TSReading) and Freeform (TSUtility)
+    ("TSDCenterOfRect", "PR"), ("TSDCenterRectOverRect", "RRR"), ("TSDFitOrFillSizeInRect", "RBSR"),
+    ("TSDMultiplyRectBySize", "RRS"), ("TSDMultiplyRectScalar", "RRd"), ("TSDNormalizedPointInRect", "PPR"),
+    ("TSDPointFromNormalizedRect", "PPR"), ("TSDRectWithCenterAndSize", "RPS"), ("TSDRectWithOriginAndSize", "RPS"),
+    ("TSDRectWithPoints", "RPP"), ("TSDRectWithSize", "RS"), ("TSDRoundedRect", "RR"),
+    ("TSDRoundedRectForMainScreen", "RR"), ("TSDRoundedRectForScale", "RRd"), ("TSUCenterOfRect", "PR"),
+    ("TSUImageOrientationTransform", "AqqR"), ("TSUMixRects", "RRRd"), ("TSUPointFromNormalizedRect", "PPR"),
+    ("TSURectWithCenterAndSize", "RPS"), ("TSURectWithOriginAndSize", "RPS"), ("TSURectWithSize", "RS"),
+    ("TSURoundedRect", "RR"), ("TSURoundedRectForScale", "RRd"), ("TSDDistanceToRectFromRect", "dRR"),
+    ("TSDRectGetMaxPoint", "PR"), ("TSDRectWithSizeAlignedToRect", "RSRqq"), ("TSDScaleRectAroundPoint", "RRPd"),
+    ("TSUMultiplyRectScalar", "RRd"), ("TSDGPUUpdateDataMetalPoint2DAtIndex", "{?=ff}{?=[11Q]}Q"),
+    // windows and graphics
+    ("_NSCenteredRectForImage", "R@PR"), ("CGSSpaceSetTransform", "^viQAq"), ("SLSSpaceSetTransform", "^viQAq"),
+    ("CGSSetWindowTransformAtPlacement", "iiIqqA"), ("SLSSetWindowTransformAtPlacement", "iiIqqA"),
+    // CoreMedia times and transforms (Music, TV, QuickTime Player)
+    ("AVCFAssetImageGeneratorCopyCGImageAtTime", "^v^vX^v^v"),
+    ("AVCFAssetImageGeneratorSetRequestedTimeToleranceAfter", "^v^vX"), ("AVCFAssetReaderSetTimeRange", "^v^vY"),
+    ("AVCFAudioMixInputParametersCreateMutableForCrossFadeWithTrack", "^v^v^vXXX^v^v"),
+    ("AVCFPlayerItemSeekToTime", "^v^vX"), ("AVCFPlayerItemSeekToTimeWithTolerance", "^v^vXXX"),
+    ("AVCFPlayerItemSetAdvanceTimeForOverlappedPlayback", "^v^vX"), ("AVCFPlayerItemSetForwardPlaybackEndTime", "^v^vX"),
+    ("AVAssetSlowMotionTimeRangeFromNormalizedSlowMotionTimeRange", "YYX"),
+    ("AVNormalizedSlowMotionTimeRangeFromAssetSlowMotionTimeRange", "YYX"),
+    ("FigGetRotationAngleAndFlipsFromCGAffineTransform", "^vA^v^v^v"), ("AVCFAssetExportSessionSetTimeRange", "^v^vY"),
+    ("AVCFPlayerItemIntegratedTimeline_SeekToTime", "^v^vXXX^v^v"),
+    // mds
+    ("MDPlistContainerCopyObject", "^v^v{mdpo=QQQ}"), ("SFSupportsNetworkConnection", "BK"),
+    // The same, proven on macOS 27.3: the functions of a genuine arm64 27.3 and of its x86_64 libraries give the same results
+    // when called with these prototypes (8 sets of inputs, chosen so that the answers differ).
+    ("JUMeasurementsEqual", "BRR"), ("AXFGeometryIsValidRect", "BR"), ("GEOMapRectIsNull", "BR"),
+    ("NUPixelRectIsNull", "B{?=qqqq}"), ("PXVKImageOrientationFromPreferredTransform", "qA"),
+    ("TSDPointInRectInclusive", "BPR"), ("TSDNearlyEqualRects", "BRR"), ("TSDTransformAngle", "dA"),
+    ("TSUAffineTransformForFlips", "ABBR"), ("TSUCenterRectOverRect", "RRR"), ("TSUClampPointInRect", "PPR"),
+    ("TSUDeltaApplyAffineTransform", "PPA"), ("TSUDistanceToRect", "dPR"), ("TSUFitOrFillSizeInRect", "RBSR"),
+    ("TSUGetLowerLeft", "PR"), ("TSUGetLowerRight", "PR"), ("TSUGetUpperLeft", "PR"), ("TSUGetUpperRight", "PR"),
+    ("TSUGrowRectToPoint", "RRP"), ("TSUIntegralRectForScale", "RRd"), ("TSUIntersectsRect", "BRR"),
+    ("TSUNearlyContainsRect", "BRR"), ("TSUNearlyEqualRects", "BRR"), ("TSUNearlyEqualTransforms", "BAA"),
+    ("TSUNormalizedPointInRect", "PPR"), ("TSUNormalizedSubrectInRect", "RRR"), ("TSUPercentRectInsideRect", "dRR"),
+    ("TSUPointInRectInclusive", "BPR"), ("TSURectFromNormalizedSubrect", "RRR"), ("TSURectGetMaxPoint", "PR"),
+    ("TSURectGetMinPoint", "PR"), ("TSURectHasNaNComponents", "BR"), ("TSURectIsFinite", "BR"),
+    ("TSURectWithPoints", "RPP"), ("TSUScaleRectAroundPoint", "RRPd"), ("TSUTransformAngleInRadians", "dA"),
+    ("TSUTransformConvertingRectToRect", "ARR"), ("TSUTransformHasNaNComponents", "BA"),
+    ("TSUTranslatedRectMaximizingOverlapWithRect", "RRR"), ("TSUUnionRect", "RRR"),
+    ("TSUAffineTransformIsRectilinear", "BA"), ("TSUEqualRectsWithThreshold", "BRRd"),
+    ("TSUIsTransformAxisAligned", "BA"), ("TSUIsTransformAxisAlignedUnflipped", "BA"),
+    ("TSUIsTransformAxisAlignedWithObjectSize", "BAS"), ("TSUIsTransformAxisAlignedWithThreshold", "BAd"),
+    ("TSUIsTransformFlipped", "BA"), ("TSUTransform3DNearlyEqualToTransformWithTolerance", "BTTd"),
+    ("TSUTransformAngleInDegrees", "dA"), ("TSUTransformConvertForNewOrigin", "AAP"),
+    ("TSUTransformMixAffineTransforms", "AAAd"), ("TSUTransformScale", "dA"), ("TSUTransformXYScale", "PA"),
+    ("TSUTransformsDifferOnlyByTranslation", "BAA"), ("TSUCreateAADefeatedRect", "RRP^v"),
+    ("PARectAspectConstrain", "RRddddqq"), ("PARectEnforceMinimumSizeAndAspectRatio", "RRddddqq"),
 ];
+
+/// More of the same, not proven: named and shaped like it at every call in the 27.3 programs (`--dump-fp-calls`: the v
+/// registers set, the results read, the struct's size), but not tried against the function, which macOS 26 lacks or which
+/// needs objects. A wrong entry can be worse than none, so M27AOT_NO_UNPROVEN=1 at translation leaves all of these out.
+const CSIGS_UNPROVEN: &[(&str, &str)] = &[
+    // UIKit
+    ("UIRectRoundToViewScale", "RR@"), ("UIRectFillUsingOperation", "^vRQ"),
+    ("UIEdgeInsetsFromApplicationSupportDisplayEdgeInsetsWrapper", "R@"),
+    // others
+    ("BSStringFromCGRect", "@R"), ("BSValueWithRect", "@R"), ("RPTGetBoundsForView", "R@"),
+    ("MUICGRectFromNSDictionary", "R@"), ("WKRectCreate", "^vR"), ("WKRectGetValue", "R^v"),
+    // accessibility
+    ("AXFGeometryClosestRectToPointInRects", "RP@"), ("AXFGeometryClosestRectToRectInRects", "RR@"),
+    ("ACSHBoundingRectForAllRectsFromSetContainingXCoordinate", "R@d"),
+    ("ACSHSendZoomFocusChangedNotificationForRect", "^vR"),
+    // Maps
+    ("GEOMapRectForGEOTileKey", "R^v^v"), ("GEOMapRectForMapRegion", "R@"), ("MKMapRectBoundingMapPoints", "R^vQ"),
+    ("PDBoundingBoxForRegion", "R@"), ("MKArrowAppendExitRoadLeftToPathInRect", "^v^v^v^v^vR"),
+    ("MKArrowAppendExitRoadRightToPathInRect", "^v^v^v^v^vR"), ("MKArrowAppendLeftTurnToPathInRect", "^v^v^v^v^vR"),
+    ("MKArrowAppendMergeLeftToPathInRect", "^v^v^v^v^vR"), ("MKArrowAppendMergeRightToPathInRect", "^v^v^v^v^vR"),
+    ("MKArrowAppendRightTurnToPathInRect", "^v^v^v^v^vR"), ("MKArrowAppendStraightArrowToPathInRect", "^v^v^v^v^vR"),
+    ("MKArrowAppendUTurnToPathInRect", "^v^v^v^v^vR"),
+    // Photos
+    ("PXGAXElementResolvedFrameInContentCoordinateSpace", "R@@"),
+    // iWork in Books (TSReading) and Freeform (TSUtility)
+    ("TSDCreateRoundRectPathForRectWithRadius", "^vRd"), ("TSDRoundedRectForView", "RR@"),
+    ("TSTLayoutGetCanvasFrameForRange", "R@qqq"), ("TSUCreateTransformedPath", "^v^vA"),
+    ("TSUPathBoundsIncludingStrokeWithParameters", "R^vqqdd"),
+    ("TSDGPUUpdateDataMetalPoint3DAtIndex", "{?=fff}{?=[11Q]}Q"),
+    ("TSDGPUUpdateDataSetMetalFloatAtIndex", "^v{?=[11Q]}Qf"),
+    ("TSDGPUUpdateDataSetMetalPoint2DAtIndex", "^v{?=[11Q]}Q{?=ff}"),
+    ("TSDGPUUpdateDataSetMetalPoint3DAtIndex", "^v{?=[11Q]}Q{?=fff}"),
+    // (Dock, UniversalControl: the menu bar's rect and a fifth number; the zoomed focus; a drag image's rect)
+    ("CGSSetMenuBarBounds", "iiqRd"), ("_UAZoomFocusChange", "^v^vR"), ("CoreDragItemSetImageComponents", "i^vqq^vR"),
+    // (mds)
+    ("SIDeserialize", "i^vQ{?=QQQ}"), ("CGRegionCreateWithRect", "^vR"), ("CGContextDrawPDFPageInRect2", "^v^v^vqRqq"),
+    ("CGDisplayListCreateWithRect", "^vR^v"), ("CGDisplayListSetBoundingBox", "^v^vR"),
+    ("CGPDFLayoutGetCharacterBounds", "R^vq"), ("CGPathCreateWithContinuousRoundedRect", "^vRdd^v"),
+    ("CGSCaptureWindowsContentsToRectWithOptions", "ii^vBRI^v"), ("CGSSpaceGetRect", "RiQ"),
+    ("SLSTransactionSetWindowLockedBounds", "^v^viRR"), ("SLSWindowIteratorGetFrameBounds", "R^v"),
+    ("SLSWindowIteratorGetLastNonEmptyFrameBounds", "R^v"), ("SLSWindowIteratorGetScreenRect", "R^v"),
+    ("CUIDraw", "^v^vR^v^v^v"), ("CoreDragItemGetScreenFrame", "R^v^v^v"), ("_NSDrawCarbonThemeListBox", "^vRqqq"),
+    ("QLDrawGrayLinearGradient", "^v^vRdddd"), ("QLPreviewBubbleShow", "^v^v^v^v^vR"), ("QLPushRoundedRect", "^v^v^vRd"),
+    ("CGRegionCreateUnionWithRect", "^v^vR"), ("CGPDFNodeGetBounds", "R^v"), ("CGPDFSelectionCreateInRect", "^v^vR"),
+    ("SLSHWCaptureWindowListInRect", "^vqqqqqR"),
+    // CoreMedia times and transforms (Music, TV, QuickTime Player)
+    ("AVCFAssetImageGeneratorSetRequestedTimeToleranceBefore", "^v^vX"),
+    ("AVCFPlayerItemSeekToTimeWithCompletionCallback", "^v^vX^v^v"),
+    ("AVCFPlayerItemSeekToTimeWithToleranceAndCompletionCallback", "^v^vXXX^v^v"), ("AVCFPlayerLayerSetFrame", "^v^vR"),
+];
+
+fn unproven() -> &'static [(&'static str, &'static str)] {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("M27AOT_NO_UNPROVEN").is_some()) {
+        &[]
+    } else {
+        CSIGS_UNPROVEN
+    }
+}
 
 /// Private variadic Objective-C methods, missing from the SDK-generated variadic_db::OBJC_VARIADIC, in its
 /// layout (selector, fixed args after self/_cmd, 1-based format arg or 0, format kind: 1 C string, 2 NSString).
@@ -289,6 +448,7 @@ fn expand(s: &str) -> String {
             'A' => "{CGAffineTransform=dddddd}".to_string(),
             'M' => "{CAColorMatrix=ffffffffffffffffffff}".to_string(),
             'X' => "{CMTime=qiIq}".to_string(),
+            // (a struct's name must not contain any of these letters: write {?=...})
             'Y' => "{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}".to_string(),
             c => c.to_string(),
         })
@@ -296,7 +456,7 @@ fn expand(s: &str) -> String {
 }
 
 fn csig(name: &str) -> Option<String> {
-    let Some(&(_, s)) = CSIGS.iter().find(|(n, _)| *n == name) else {
+    let Some(&(_, s)) = CSIGS.iter().chain(unproven()).find(|(n, _)| *n == name) else {
         let db = crate::csig_db::CSIG_DB;
         return db.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| db[i].1.to_string());
     };
@@ -1099,7 +1259,7 @@ fn icsig_table() -> String {
 /// (name, encoding) for that table, in strcmp byte order (also the Cranelift glue's source).
 pub(crate) fn icsig_entries() -> Vec<(&'static str, String)> {
     let mut m: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
-    for &(n, _) in CSIGS.iter().chain(crate::csig_db::CSIG_DB.iter()) {
+    for &(n, _) in CSIGS.iter().chain(unproven()).chain(crate::csig_db::CSIG_DB.iter()) {
         if let Some(e) = csig(n) {
             m.entry(n).or_insert(e); // csig() already prefers CSIGS; the first insert is that one
         }
@@ -1745,6 +1905,72 @@ mod token_marshal_tests {
             .arg("-I")
             .arg(root.join("rt"))
             .args([root.join("tests/byvalue_token/main.c"), root.join("rt/aot_x86.s")])
+            .args(["-lm", "-o"])
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let o = Command::new(&bin).args(&encs).output().unwrap();
+        let _ = std::fs::remove_file(&bin);
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && !out.contains("FAIL"), "{out}{}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+#[cfg(test)]
+mod aggregate_tests {
+    use super::*;
+    use std::path::Path;
+    use std::process::Command;
+
+    const NAMES: [&str; 9] = [
+        "UIEdgeInsetsAdd", "NSStringFromUIEdgeInsets", "PFRectMapRect", "NUPixelRectToCGRect", "VKLocationCoordinate3DMake",
+        "TSDGPUUpdateDataMetalPoint2DAtIndex", "TSDGPUUpdateDataMetalPoint3DAtIndex", "__invert_f4", "__invert_f3",
+    ];
+
+    /// The entries themselves: calls by name, and through a pointer or dlsym (the runtime's table).
+    #[test]
+    fn typed_by_name_and_through_pointers() {
+        let ic = icsig_entries();
+        for n in NAMES.iter().chain(&["UIEdgeInsetsReplace", "CGRegionCreateWithRect", "CGWindowListCreateImage", "AVCFPlayerItemSeekToTime"]) {
+            let Kind::Csig(e) = classify(&format!("_{n}")) else { panic!("{n}: the generic bridge passes it wrong") };
+            assert!(ic.iter().any(|(m, c)| m == n && *c == e), "{n} not in the indirect-call table");
+        }
+        // a letter of expand() in a struct's own name would have been expanded too
+        for (n, e) in &ic {
+            let depth = e.chars().fold(0i32, |d, c| d + (c == '{') as i32 - (c == '}') as i32);
+            assert!(depth == 0 && !e.contains("{{"), "{n}: {e}");
+        }
+    }
+
+    /// A name listed twice (two branches added it) has the same signature both times: the first would win silently.
+    #[test]
+    fn one_signature_each() {
+        let mut seen = std::collections::BTreeMap::new();
+        for (n, s) in CSIGS.iter().chain(CSIGS_UNPROVEN) {
+            assert_eq!(*seen.entry(n).or_insert(s), s, "{n}");
+        }
+    }
+
+    /// The real rt/aot_abi.c between a made-up arm caller and native x86_64 functions (tests/aggregates/main.c), with the
+    /// signatures the tables have. Needs clang and an x86_64 Linux host.
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn aggregates_reach_the_x86_callee_and_come_back() {
+        let encs: Vec<String> = NAMES.iter().map(|n| csig(n).unwrap_or_else(|| panic!("{n}: no signature"))).collect();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cc = std::env::var("M27AOT_CC").unwrap_or_else(|_| "clang".into());
+        if Command::new(&cc).arg("--version").output().is_err() {
+            eprintln!("no {cc}: skipped");
+            return;
+        }
+        let bin = std::env::temp_dir().join(format!("m27aot-aggregates-{}", std::process::id()));
+        let o = Command::new(&cc)
+            .args(["--target=x86_64-linux-gnu", "-D_GNU_SOURCE", "-O1", "-w", "-rdynamic", "-no-pie", "-I"])
+            .arg(root.join("tests/linux_rt"))
+            .arg("-I")
+            .arg(root.join("rt"))
+            .args([root.join("tests/aggregates/main.c"), root.join("rt/aot_x86.s")])
             .args(["-lm", "-o"])
             .arg(&bin)
             .output()

@@ -40,6 +40,10 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-23
+
+- m27aot: signatures for the C functions of native frameworks that pass or return a rect, transform or time by value, or (one, for the share sheet) an audit token (UIKit on the Mac, MapKit, Photos, iWork, AVFoundation, SkyLight). More than 170 private ones compared on 27.3 itself: a genuine arm64 27.3 and its x86_64 libraries give the same results. QEMU, 26C62, copies of a running system: Photos open in 2 of 2 starts (2 of 2 crashed before), Clock 2 of 2 (0 before), Voice Memos without its crash; Books gets past its layout and crashes later (m27aot known issue A12). One full boot with login of an earlier version of this change: Dock, Window Manager, Control Center, Notification Center and Finder kept running through Mission Control, Spaces, Stage Manager and Quick Look; Photos, Music and Voice Memos opened. The share sheet asks `SFSupportsNetworkConnection` whether the app that opened it may use the network, and does not hand a shared link to LinkPresentation, which loads its preview, if the answer is no. That answer is stricter now, nothing is looser: a translated test program got "yes" for every process before, now "no" for 26 of 223, all sandboxed, as a native x86_64 build does; the share sheet itself was not tried. 65 private signatures that could not be tried are in a group that `M27AOT_NO_UNPROVEN=1` leaves out. Not tested: Freeform (does not start here for another reason), a real PC.
+
 ### 2026-12-22
 
 - [#473](https://github.com/summythq/anathema/pull/473) VMs only: Apple's AppleVirtIO no longer takes QEMU's virtio random number device, on which it kept one processor busy and used up memory for ever. 26C62 in QEMU, collection built from main with this change: kernel_task 4 to 11 % with the device attached (104 % before, on an older image), wired memory flat; a boot without the device is fine too. Still open: the same driver spins on virtio-net, virtio-serial and virtio-balloon, as before, so leave those out of a VM.
