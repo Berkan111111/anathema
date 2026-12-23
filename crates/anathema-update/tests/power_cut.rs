@@ -4,7 +4,7 @@
 mod common;
 use anathema_update::esp::EspOpener;
 use anathema_update::updater::{Outcome, Updater};
-use anathema_xboot::update::{Esp, Outcome as Loader, MAX_TRIES, PENDING, ROLLED_BACK};
+use anathema_xboot::update::{mend, Esp, Outcome as Loader, MAX_TRIES, PENDING, ROLLED_BACK};
 use common::*;
 use common::image::{start, Firmware, Image};
 use fatfs::FatType::{self, Fat16, Fat32};
@@ -220,6 +220,49 @@ fn no_cut_loses_the_message(env: &Env, mut op: Opener, says: &str) {
         updater(&e, &Opener::new(m.clone()), "three").confirm();
         assert_eq!((e.status()["message"].as_str(), e.install()), (Some(says), last.clone()), "{at}");
     });
+}
+
+/// Removing a file is several writes, its space first and its name last. After a cut the name must not stay behind for a
+/// place that the next file gets; and another system's files are not ours to put right.
+#[test]
+fn a_removal_that_was_cut_is_finished_before_anything_is_written() {
+    const GONE: [&str; 3] = ["anathema/update-pending", "anathema/a longer name than eight.log", "EFI/BOOT/BOOTX64.EFI.prev"];
+    const OTHERS: &str = "EFI/BOOT/another system.efi";
+    for kind in [Fat16, Fat32] {
+        let mut files = vec![("anathema/xkc.bin", vec![1u8; 3000]), ("EFI/BOOT/BOOTX64.EFI", vec![2; 2000]), (OTHERS, vec![9; 1500])];
+        files.extend(GONE.map(|p| (p, vec![5; 200_000])));
+        let op = Opener::new(make_fat(kind, if kind == Fat16 { 16 } else { 36 }, &files.iter().map(|(p, d)| (*p, &d[..])).collect::<Vec<_>>()));
+        let before = op.mem.deep_clone();
+        for p in GONE.iter().chain([&OTHERS]) {
+            assert!(Firmware(&op).remove(p));
+        }
+        let (mut taken, mut left) = (0, 0);
+        cuts(&before, &op, &mut |at, m, _| {
+            let at = &format!("{kind:?}, {at}");
+            let mut esp = Image(m.clone());
+            let there = |esp: &mut Image| [&GONE[..], &[OTHERS]].concat().iter().map(|p| esp.exists(p).unwrap()).collect::<Vec<_>>();
+            let (was, mut log) = (there(&mut esp), String::new());
+            let mended = mend(&mut esp, &mut log);
+            let is = there(&mut esp);
+            assert_eq!((was != is, was[3]), (mended, is[3]), "{at}: {log}");
+            assert!(!mend(&mut esp, &mut String::new()), "{at}: a reset at every start");
+            taken += usize::from(mended);
+            left += usize::from(mended && is[..3].contains(&true));
+            for p in GONE.iter().zip(&is).filter(|(_, is)| **is).map(|(p, _)| p) {
+                assert_eq!(esp.read(p).unwrap(), vec![5; 200_000], "{at}: {p}");
+            }
+            // new files, and what is left of the old ones removed: no file loses its contents
+            assert!(esp.write("anathema/new 1", &[7; 100_000]) && esp.write("anathema/new 2", &[8; 100_000]), "{at}");
+            for p in GONE.iter().zip(&is).filter(|(_, is)| **is).map(|(p, _)| p) {
+                assert!(esp.remove(p), "{at}");
+            }
+            assert!(esp.write("anathema/new 3", &[6; 100_000]), "{at}");
+            for (p, d) in [("anathema/new 1", vec![7; 100_000]), ("anathema/new 2", vec![8; 100_000]), ("anathema/xkc.bin", vec![1; 3000]), ("EFI/BOOT/BOOTX64.EFI", vec![2; 2000])] {
+                assert!(esp.read(p) == Some(d), "{at}: {p} is damaged");
+            }
+        });
+        assert!(taken > 3 && left > 0, "{kind:?}: {taken} {left}");
+    }
 }
 
 /// For an installer: the last file gets its name by one write, and only a file that has no long name.

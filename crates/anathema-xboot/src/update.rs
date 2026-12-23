@@ -10,6 +10,8 @@
 //! without a name is a PC that starts nothing. So the files trade places by one sector each (crates/anathema-fat), and
 //! what is to be traded is written down before (`swap=` lines of [`ROLLED_BACK`]): the next start does the rest. The
 //! pending file is gone by then, because the loader that comes back may be one that would still rename and remove.
+//! The other files are written and removed the firmware's way, and a cut in that can leave a name that points to free
+//! space. [`mend`] comes before every other write, or the marker would share that space with a log.
 //! When anything is in doubt the boot goes on unchanged.
 
 use alloc::boxed::Box;
@@ -162,6 +164,23 @@ fn parse(text: &str) -> Option<Pending<'_>> {
     Some(Pending { version: version?, previous: previous?, tries: tries?, targets, loaders, damaged })
 }
 
+/// The very first at a start: finishes the removal of files that a power cut left half removed (anathema-fat). True: there
+/// were some, so reset the machine, the firmware may still hold what was there before.
+pub fn mend(esp: &mut impl Esp, log: &mut String) -> bool {
+    let Some(mut fat) = esp.disk().and_then(|d| Fat::open(d).ok()) else { return false };
+    match fat.mend() {
+        Ok(names) if names.is_empty() => false,
+        Ok(names) => {
+            let _ = writeln!(log, "half removed before a power cut, gone now: {}", names.join(", "));
+            true
+        }
+        Err(e) => {
+            let _ = writeln!(log, "{e}");
+            false
+        }
+    }
+}
+
 /// Run once per boot, before anything else is read from the ESP. `log` gets a line for the boot log.
 pub fn check(esp: &mut impl Esp, log: &mut String) -> Outcome {
     let Some(raw) = esp.read(PENDING) else { return half_back(esp, log) };
@@ -179,7 +198,7 @@ pub fn check(esp: &mut impl Esp, log: &mut String) -> Outcome {
         let _ = writeln!(log, "update {}: unconfirmed boot {n} of {MAX_TRIES}", p.version);
         return Outcome::Counted(n);
     }
-    roll_back(esp, &p, log)
+    roll_back(esp, &p, text, log)
 }
 
 fn with_tries(text: &str, n: u32) -> String {
@@ -198,31 +217,33 @@ pub fn recount(raw: &[u8], n: u32) -> Option<String> {
 /// the loader and the collection belong together. `Nothing`: there is no such set, and nothing was changed.
 pub fn undo_damaged(esp: &mut impl Esp, usable: impl Fn(&[u8]) -> bool, log: &mut String) -> Outcome {
     // an update that is still unconfirmed, else the last good one
-    let raw = [PENDING, UNDO].iter().find_map(|f| esp.read(f).filter(|r| core::str::from_utf8(r).is_ok_and(|t| parse(t).is_some())));
-    let Some(raw) = raw else { return Outcome::Nothing };
+    let raw = [PENDING, UNDO].iter().find_map(|f| esp.read(f).filter(|r| core::str::from_utf8(r).is_ok_and(|t| parse(t).is_some())).map(|r| (*f, r)));
+    let Some((file, raw)) = raw else { return Outcome::Nothing };
     let Some(body) = core::str::from_utf8(&raw).ok().and_then(|t| t.strip_suffix("end\n")) else { return Outcome::Nothing };
     let prev = format!("{KEXT_COLLECTION}.prev");
     if !body.lines().any(|l| l.strip_prefix("target=") == Some(KEXT_COLLECTION)) || !esp.read(&prev).is_some_and(|kc| usable(&kc)) {
         let _ = writeln!(log, "no usable earlier kext collection to go back to");
         return Outcome::Nothing;
     }
-    // as a pending file that is out of tries, so `check` finishes the job after a power cut
+    // as a pending file that is out of tries, so `check` finishes the job after a power cut. One that is there already is
+    // not written again: cut short, that would lose it, and as it is the next start ends up here once more.
     let mut text = with_tries(body, MAX_TRIES);
     if !text.contains(DAMAGED) {
         text.push_str(DAMAGED);
     }
     text.push_str("end\n");
-    if !esp.write(PENDING, text.as_bytes()) {
+    if file == UNDO && !esp.write(PENDING, text.as_bytes()) {
         let _ = writeln!(log, "cannot write {PENDING}: nothing put back");
         return Outcome::Failed;
     }
     match parse(&text) {
-        Some(p) => roll_back(esp, &p, log),
+        Some(p) => roll_back(esp, &p, &text, log),
         None => Outcome::Failed,
     }
 }
 
-fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {
+/// `text`: the pending file `p` is from, as the next start has to find it if this one renames.
+fn roll_back(esp: &mut impl Esp, p: &Pending, text: &str, log: &mut String) -> Outcome {
     let _ = if p.damaged {
         writeln!(log, "the kext collection of {} is damaged: going back to {}", p.version, p.previous)
     } else {
@@ -282,6 +303,9 @@ fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {
         Ok(s) => s,
         Err(e) => {
             let _ = writeln!(log, "{e}: the files are renamed, keep the power on");
+            if esp.read(PENDING).as_deref() != Some(text.as_bytes()) && !esp.write(PENDING, text.as_bytes()) {
+                return Outcome::Failed;
+            }
             Vec::new()
         }
     };

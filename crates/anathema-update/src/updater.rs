@@ -298,6 +298,7 @@ impl<'a> Updater<'a> {
     // ---------------------------------------------------------------- apply
 
     pub fn apply(&self, staged: &str) -> Outcome {
+        self.mend();
         let mut version = String::new();
         self.log(&format!("apply requested, staged at {staged}"));
         self.set("working", "apply", "", "verify", 0.0, "Checking the update.");
@@ -654,9 +655,19 @@ impl<'a> Updater<'a> {
         self.drop_undo(targets)
     }
 
+    /// Before the first write: files that a power cut left half removed would share their space with new ones.
+    fn mend(&self) {
+        match self.esp.open().and_then(anathema_fat::Fat::open).and_then(|mut f| f.mend()) {
+            Ok(names) if names.is_empty() => {}
+            Ok(names) => self.log(&format!("half removed before a power cut, gone now: {}", names.join(", "))),
+            Err(e) => self.log(&format!("boot partition not looked through: {e}")),
+        }
+    }
+
     // ------------------------------------------------------------- rollback
 
     pub fn rollback(&self) -> Outcome {
+        self.mend();
         self.log("rollback requested");
         self.set("working", "rollback", "", "verify", 0.0, "Checking what can be undone.");
         let mut version = String::new();
@@ -736,6 +747,7 @@ impl<'a> Updater<'a> {
     /// At boot: the system reached userspace, so the pending update works. Or the loader gave up on it and put the
     /// old files back, which is recorded here.
     pub fn confirm(&self) -> Outcome {
+        self.mend();
         match self.finish_cut() {
             Ok(Some(o)) => return o,
             Ok(None) => {}
