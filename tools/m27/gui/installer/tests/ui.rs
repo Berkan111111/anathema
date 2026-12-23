@@ -1389,3 +1389,12 @@ fn resize_bar_is_said_before_the_installation_and_again_on_the_last_page() {
         }
     }
 }
+
+/// One PC only started with one screen: said as a tip, before and after.
+#[test]
+fn more_than_one_screen_is_a_tip_before_and_after() {
+    let (before, after) = said_before_and_after("speed=900");
+    for page in [before, after] {
+        assert!(page.contains("Tip: if more than one screen is connected"), "{page}");
+    }
+}
