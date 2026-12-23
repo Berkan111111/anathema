@@ -1096,7 +1096,7 @@ mod tests {
         assert_eq!(parse_line(r#"{"event":"progress","done":5,"total":10,"unit":"bytes","extra":1}"#), Some(Ev::Progress { done: 5, total: 10 }));
         assert_eq!(parse_line(r#"{"event":"fetched","path":"/a/b.img","sha256":"ab","version":"0.0.1"}"#), Some(Ev::Fetched { path: "/a/b.img".into(), sha256: "ab".into(), version: "0.0.1".into() }));
         assert_eq!(parse_line(r#"{"event":"next","steps":["one","two"]}"#), Some(Ev::Next(vec!["one".into(), "two".into()])));
-        assert_eq!(parse_line(r#"{"event":"error","code":"x","text":"t","hint":"h"}"#), Some(Ev::Error { code: "x".into(), text: "t".into(), hint: "h".into() }));
+        assert_eq!(parse_line(r#"{"event":"error","code":"x","text":"t","hint":"h"}"#), Some(Ev::Error { code: "x".into(), text: "t".into(), hint: "h".into(), details: String::new() }));
         assert_eq!(parse_line(r#"{"event":"done"}"#), Some(Ev::Done));
         assert_eq!(parse_line(r#"{"event":"somethingnew"}"#), None);
         assert_eq!(parse_line("not json at all"), None);
