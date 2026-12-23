@@ -307,7 +307,7 @@ jobs:
       # windows_device.rs writes virtual disks, linux_device.rs loop devices (which takes root): a skip is a failure
       - name: The writer on virtual disks
         if: runner.os == 'Windows'
-        run: cargo test --locked -p anathema-flash --test windows_device
+        run: cargo test --locked -p anathema-flash --test windows_probe -- --nocapture
         env:
           ANATHEMA_DEVICE_TESTS: required
       - name: The writer on loop devices
