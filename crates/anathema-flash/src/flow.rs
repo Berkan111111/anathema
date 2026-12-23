@@ -229,13 +229,24 @@ pub fn refuse(r: Refusal) -> Failure {
 pub fn fetch(version: Option<&str>, base: Option<&str>, cache: &Path, out: &mut dyn Sink) -> Result<download::Fetched, Failure> {
     let version = match version {
         Some(v) => v.to_string(),
-        None => download::latest_version().map_err(|e| Failure::new("release", e, "Check your internet connection."))?,
+        None => {
+            let c = download::latest_version().map_err(|e| Failure::new("release", e, "Check your internet connection."))?;
+            if let Some(own) = &c.instead_of {
+                out.emit(Event::Warn(format!("Installer {own}, which belongs to this app, isn't published. Using {} instead.", c.version)));
+            }
+            c.version
+        }
     };
     let mut src = Source::release(&version);
     if let Some(b) = base {
         src.base = if b.ends_with('/') || !b.starts_with("http") { b.to_string() } else { format!("{b}/") };
     }
-    let f = download::fetch(&src, cache, out).map_err(|e| Failure::new("fetch", e, "Check your internet connection and try again."))?;
+    let needs = download::needs(&src).map_err(|e| Failure::new("fetch", e, "Check your internet connection and try again."))?;
+    if !needs.allows(download::OWN_VERSION) {
+        return Err(Failure::new("app-old", "This app is too old for the newest installer.", "Nothing was written. Get the new app from anathema.summyt.net/download and start it again."));
+    }
+    let mut f = download::fetch(&src, cache, out).map_err(|e| Failure::new("fetch", e, "Check your internet connection and try again."))?;
+    f.needs = needs;
     out.emit(Event::Fetched { path: f.path.display().to_string(), sha256: f.sha256.clone(), version: f.version.clone() });
     Ok(f)
 }

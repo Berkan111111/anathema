@@ -98,6 +98,8 @@ table that names it.
 
 | `code` | when | the drive |
 |---|---|---|
+| `app-old` | the release asks for a newer app (`min_app`) | untouched |
+| `macos-other` | the installer looks for another copy of macOS than this app makes | untouched |
 | `macos-unavailable` | this build offers no copy | untouched |
 | `macos-fetch`, `macos-space` | `fetch --macos` could not download it, or there is no room for it (`macos-space` can come before any `macos` step) | untouched |
 | `macos-pack` | `write` found the downloaded copy unusable | untouched. The app forgets the path, so choosing the drive again fetches the copy again |
