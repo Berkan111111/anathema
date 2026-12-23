@@ -27,6 +27,9 @@ const KEXT_COLLECTION: &str = "anathema/xkc.bin";
 const ROLLED_BACK: &str = "anathema/update-rolled-back";
 /// "undoing" in the record: not the user's undo, but an update that was not installed whole
 const CUT: &str = "cut";
+/// The pending file of the last good update, kept beside its `.prev` files: the loader goes back to them when it finds
+/// the kext collection damaged later on (anathema-xboot update.rs).
+const UNDO: &str = "anathema/update-undo";
 pub(crate) const SPOOL_MAX: u64 = 64 * 1024;
 
 pub struct Updater<'a> {
@@ -526,6 +529,7 @@ impl<'a> Updater<'a> {
         }
         // swap. Old undo files go first, for every target, so a restore only ever sees this update's.
         self.set("working", "apply", &m.version, "swap", 0.7, "Switching to the new version.");
+        remove_if(&root, UNDO)?;
         for t in targets {
             remove_if(&root, &t.prev())?;
             remove_if(&root, &t.absent())?;
@@ -611,19 +615,22 @@ impl<'a> Updater<'a> {
 
     /// The record that there is something to undo goes first, then the undo files.
     fn drop_undo(&self, targets: &[Target]) -> Result<(), String> {
-        self.drop_files(targets, |t| vec![t.prev(), t.absent(), t.prev_new(), t.new_()])
+        self.drop_files(targets, true, |t| vec![t.prev(), t.absent(), t.prev_new(), t.new_()])
     }
 
     /// What an update that changed no file yet has written. The undo files are still the last update's, which can go
     /// on being undone.
     fn drop_new(&self, targets: &[Target]) -> Result<(), String> {
-        self.drop_files(targets, |t| vec![t.prev_new(), t.new_()])
+        self.drop_files(targets, false, |t| vec![t.prev_new(), t.new_()])
     }
 
-    fn drop_files(&self, targets: &[Target], which: fn(&Target) -> Vec<String>) -> Result<(), String> {
+    fn drop_files(&self, targets: &[Target], undo: bool, which: fn(&Target) -> Vec<String>) -> Result<(), String> {
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
         remove_if(&root, PENDING)?;
+        if undo {
+            remove_if(&root, UNDO)?;
+        }
         for t in targets {
             for f in which(t) {
                 remove_if(&root, &f)?;
@@ -738,7 +745,7 @@ impl<'a> Updater<'a> {
                 return Outcome::Failed;
             }
         }
-        let r = (|| -> Result<Option<(String, bool)>, String> {
+        let r = (|| -> Result<Option<(String, bool, bool)>, String> {
             let fs = open_fs(self.esp)?;
             let root = fs.root_dir();
             let (name, rolled_back) = if exists(&root, PENDING)? {
@@ -752,6 +759,7 @@ impl<'a> Updater<'a> {
             root.open_file(name).map_err(fe)?.read_to_string(&mut text).map_err(fe)?;
             let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
             let v = field("version=");
+            let damaged = field("reason=") == "damaged";
             if rolled_back {
                 // the record first: if this is cut short, the marker is still there next boot
                 let install = read_install(&self.paths)?;
@@ -766,23 +774,33 @@ impl<'a> Updater<'a> {
             }
             if !rolled_back {
                 remove_if(&root, ROLLED_BACK)?;
-                remove_if(&root, name)?;
+                remove_if(&root, UNDO)?;
+                // the update works, so its counter must go whatever happens to the record
+                if root.rename(PENDING, &root, UNDO).is_err() {
+                    remove_if(&root, PENDING)?;
+                }
             }
             drop(root);
             fs.unmount().map_err(fe)?;
             if rolled_back {
                 self.end_of_the_way_back(&anathema_fat::swaps(&text))?;
             }
-            Ok(Some((v, rolled_back)))
+            Ok(Some((v, rolled_back, damaged)))
         })();
         match r {
-            Ok(Some((v, true))) => {
-                self.log(&format!("update {v} did not start, the loader undid it"));
+            Ok(Some((v, true, damaged))) => {
+                self.log(&format!("update {v} {}, the loader undid it", if damaged { "has a damaged kext collection" } else { "did not start" }));
                 let old = read_install(&self.paths).ok().and_then(|i| i["system"].as_str().map(String::from)).unwrap_or_default();
-                self.set("rolled-back", "rollback", &v, "check", 1.0, &format!("Update {v} did not start, so Anathema went back to {old}."));
+                let msg = match damaged {
+                    // the installer's spare copy (anathema-core kc.rs), not an earlier version
+                    true if v == old => "A startup file was damaged, so Anathema put its spare copy back.".to_string(),
+                    true => format!("The startup files of {v} were damaged, so Anathema went back to {old}."),
+                    false => format!("Update {v} did not start, so Anathema went back to {old}."),
+                };
+                self.set("rolled-back", "rollback", &v, "check", 1.0, &msg);
                 self.forget_the_way_back()
             }
-            Ok(Some((v, false))) => {
+            Ok(Some((v, false, _))) => {
                 self.log(&format!("confirmed update {v}"));
                 self.set("confirmed", "confirm", &v, "check", 1.0, &format!("Update {v} started fine."));
                 Outcome::Done
