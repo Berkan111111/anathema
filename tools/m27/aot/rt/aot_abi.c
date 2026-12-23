@@ -1365,7 +1365,7 @@ void aot_enter_typed_c(eframe *f) {
     c->x[22] = f->r14;
     c->sp = sp;
     c->x[30] = 0;
-    erec er = {c->erec, (u64)f->rsp - 8, save, save_v, save_sp};
+    erec er = {c->erec, (u64)f->rsp - 8, save, save_v, save_sp, c->depth};
     c->erec = &er;
     te->fn(c, (u32)te->entry);
     if (aot_is_go()) aot_go_leave(c);

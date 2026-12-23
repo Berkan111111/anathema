@@ -94,6 +94,7 @@ typedef struct erec {
     const u64 *x;  /* x19..x30 */
     const u64 *d;  /* d8..d15 */
     u64 sp;
+    u64 depth;     /* c->depth outside it */
 } erec;
 
 #define FSAVE (c->nzcv = (N << 3) | (Z << 2) | (C << 1) | V)
