@@ -100,6 +100,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "anathema-fat"
+version = "0.1.0"
+
+[[package]]
 name = "anathema-flash"
 version = "0.1.0"
 dependencies = [
@@ -191,6 +195,7 @@ dependencies = [
 name = "anathema-update"
 version = "0.1.0"
 dependencies = [
+ "anathema-fat",
  "anathema-xboot",
  "base64 0.22.1",
  "core-foundation",

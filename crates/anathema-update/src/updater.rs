@@ -138,6 +138,30 @@ pub(crate) fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String>
     Ok(hex(&h.finalize()))
 }
 
+/// A file of the boot partition, if it is all there. Cut off while it was removed, it can keep its name and size.
+pub(crate) fn whole(root: &Root, p: &str) -> Option<Vec<u8>> {
+    // seeking to the end would say how much is left of it, the folder says how much there was
+    let (dir, name) = p.rsplit_once('/')?;
+    let entry = root.open_dir(dir).ok()?.iter().flatten().find(|e| e.is_file() && e.file_name().eq_ignore_ascii_case(name))?;
+    let mut b = Vec::new();
+    entry.to_file().read_to_end(&mut b).ok()?;
+    (b.len() as u64 == entry.len()).then_some(b)
+}
+
+/// `to` must be a file nothing depends on: it is gone until the copy is whole.
+pub(crate) fn copy_checked(root: &Root, from: &str, to: &str) -> Result<(), String> {
+    let data = whole(root, from).ok_or_else(|| format!("{from} cannot be read"))?;
+    remove_if(root, to)?;
+    let mut f = root.create_file(to).map_err(|e| format!("create {to}: {e}"))?;
+    f.write_all(&data).map_err(|e| format!("write {to}: {e}"))?;
+    f.flush().map_err(fe)?; // only now it has its size
+    drop(f);
+    if whole(root, to).as_ref() != Some(&data) {
+        return Err(format!("{to} did not read back correctly"));
+    }
+    Ok(())
+}
+
 fn holds_ours(root: &Root, path: &str) -> Result<bool, String> {
     if !exists(root, path)? {
         return Ok(false);
@@ -243,6 +267,10 @@ impl Target {
     }
     fn absent(&self) -> String {
         format!("{}.prev-absent", self.path)
+    }
+    /// the copy of the installed file, until this update is recorded: under its last name it would pass for the last one's
+    fn prev_new(&self) -> String {
+        format!("{}.prev.new", self.path)
     }
 }
 
@@ -406,9 +434,9 @@ impl<'a> Updater<'a> {
         }
 
         let old_applied = fs::read(self.paths.applied()).ok();
-        let mut begun: Vec<usize> = Vec::new();
+        let record = install_after_apply(install, &m.version, &m.files.iter().map(|f| (f.component.clone(), m.version.clone())).collect::<Vec<_>>());
         let mut swap_started = false;
-        let r = self.write_and_swap(&fs, m, &want, wd, &targets, &from, &loaders, installed, &mut begun, &mut swap_started);
+        let r = self.write_new(&fs, m, &want, wd, &targets, &from, &loaders, installed, &record, &mut swap_started);
         let r = match r {
             Ok(()) => fs.unmount().map_err(fe),
             Err(e) => {
@@ -416,6 +444,7 @@ impl<'a> Updater<'a> {
                 Err(e)
             }
         };
+        let r = r.and_then(|_| targets.iter().try_for_each(|t| self.put_in_place(t)));
         // read everything back from the device through a fresh mount
         let r = r.and_then(|_| {
             self.set("working", "apply", &m.version, "check", 0.9, "Checking the installed files.");
@@ -431,7 +460,7 @@ impl<'a> Updater<'a> {
         });
         if let Err(e) = r {
             self.log(&format!("apply error: {e}"));
-            let restored = self.restore(&targets, &begun);
+            let restored = self.restore(&targets, swap_started);
             match old_applied {
                 Some(b) => {
                     let _ = write_atomic(&self.paths.applied(), &b, 0o644);
@@ -450,13 +479,12 @@ impl<'a> Updater<'a> {
             });
         }
 
-        let comps: Vec<(String, String)> = m.files.iter().map(|f| (f.component.clone(), m.version.clone())).collect();
-        write_install(&self.paths, &install_after_apply(install, &m.version, &comps))?;
+        write_install(&self.paths, &record)?;
         Ok(format!("Update {} is installed. Restart to use it.", m.version))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn write_and_swap(
+    fn write_new(
         &self,
         fs: &Fs,
         m: &Manifest,
@@ -466,7 +494,7 @@ impl<'a> Updater<'a> {
         from: &[usize],
         loaders: &[&str],
         installed: &str,
-        begun: &mut Vec<usize>,
+        record: &Value,
         swap_started: &mut bool,
     ) -> Result<(), String> {
         let root = fs.root_dir();
@@ -499,8 +527,14 @@ impl<'a> Updater<'a> {
         for t in targets {
             remove_if(&root, &t.prev())?;
             remove_if(&root, &t.absent())?;
+            remove_if(&root, &t.prev_new())?;
         }
         remove_if(&root, ROLLED_BACK)?;
+        for t in targets {
+            if exists(&root, &t.path)? {
+                copy_checked(&root, &t.path, &t.prev_new())?;
+            }
+        }
         // what the loader counts boots against (anathema-xboot update.rs). Written before the first move, so a swap
         // cut short is undone too; `end` marks a complete file.
         let mut text = format!("version={}\nprevious={}\ntries=0\nsession={}\n", m.version, installed, self.session);
@@ -517,60 +551,86 @@ impl<'a> Updater<'a> {
         pending.write_all(text.as_bytes()).map_err(fe)?;
         pending.flush().map_err(fe)?;
         drop(pending);
-        let applied = json!({"version": m.version, "previous": installed, "targets": targets.iter().map(|t| &t.path).collect::<Vec<_>>()});
+        let applied = json!({"version": m.version, "previous": installed, "targets": targets.iter().map(|t| &t.path).collect::<Vec<_>>(), "install": record});
         write_atomic(&self.paths.applied(), &serde_json::to_vec_pretty(&applied).unwrap(), 0o644).map_err(fe)?;
         *swap_started = true;
-        for (i, t) in targets.iter().enumerate() {
-            begun.push(i);
+        // every undo file before the first change: the loader leaves a file without one as it is
+        for t in targets {
             if exists(&root, &t.path)? {
-                root.rename(&t.path, &root, &t.prev()).map_err(|e| format!("rename {}: {e}", t.path))?;
+                root.rename(&t.prev_new(), &root, &t.prev()).map_err(|e| format!("rename {}: {e}", t.prev_new()))?;
             } else {
                 root.create_file(&t.absent()).map_err(fe)?.flush().map_err(fe)?;
             }
-            root.rename(&t.new_(), &root, &t.path).map_err(|e| format!("rename {}: {e}", t.new_()))?;
         }
         Ok(())
     }
 
-    /// Put the ESP back the way it was, from what is on it. Targets in `begun` had their swap
-    /// started; for those the .prev (or the prev-absent marker) says what to do.
-    fn restore(&self, targets: &[Target], begun: &[usize]) -> Result<(), String> {
+    /// The `.new` file takes the place of its target, by one sector: see anathema-fat. The boot partition is not open.
+    fn put_in_place(&self, t: &Target) -> Result<(), String> {
+        let there = {
+            let fs = open_fs(self.esp)?;
+            let there = exists(&fs.root_dir(), &t.path)?;
+            fs.unmount().map_err(fe)?;
+            there
+        };
+        if there {
+            anathema_fat::Fat::open(self.esp.open()?)?.take_over(&t.path, &t.new_(), &mut || self.esp.settle())?;
+        }
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
-        let mut errs: Vec<String> = Vec::new();
-        let mut note = |r: Result<(), String>| {
-            if let Err(e) = r {
-                errs.push(e);
-            }
-        };
-        for t in targets {
-            note(remove_if(&root, &t.new_()));
-        }
-        for &i in begun {
-            let t = &targets[i];
-            let r = (|| -> Result<(), String> {
-                if exists(&root, &t.prev())? {
-                    remove_if(&root, &t.path)?;
-                    root.rename(&t.prev(), &root, &t.path).map_err(|e| format!("restore {}: {e}", t.path))
-                } else if exists(&root, &t.absent())? {
-                    remove_if(&root, &t.path)?;
-                    remove_if(&root, &t.absent())
-                } else {
-                    Ok(())
-                }
-            })();
-            note(r);
-        }
-        note(remove_if(&root, PENDING));
-        drop(root);
-        if let Err(e) = fs.unmount() {
-            errs.push(e.to_string());
-        }
-        if errs.is_empty() {
-            Ok(())
+        if there {
+            remove_if(&root, &t.new_())?;
         } else {
-            Err(errs.join("; "))
+            root.rename(&t.new_(), &root, &t.path).map_err(|e| format!("rename {}: {e}", t.new_()))?;
         }
+        drop(root);
+        fs.unmount().map_err(fe)
+    }
+
+    /// The target as it was before the update, from the undo file, which stays: cut short, this can be done again.
+    fn put_back(&self, t: &Target) -> Result<(), String> {
+        let fs = open_fs(self.esp)?;
+        let root = fs.root_dir();
+        remove_if(&root, &t.new_())?;
+        let mut copied = false;
+        if exists(&root, &t.prev())? {
+            let old = whole(&root, &t.prev()).ok_or_else(|| format!("{} cannot be read", t.prev()))?;
+            if whole(&root, &t.path).as_ref() != Some(&old) {
+                copy_checked(&root, &t.prev(), &t.new_())?;
+                copied = true;
+            }
+        } else if exists(&root, &t.absent())? {
+            remove_if(&root, &t.path)?;
+        }
+        drop(root);
+        fs.unmount().map_err(fe)?;
+        if copied { self.put_in_place(t) } else { Ok(()) }
+    }
+
+    /// The record that there is something to undo goes first, then the undo files.
+    fn drop_undo(&self, targets: &[Target]) -> Result<(), String> {
+        let fs = open_fs(self.esp)?;
+        let root = fs.root_dir();
+        remove_if(&root, PENDING)?;
+        for t in targets {
+            for f in [t.prev(), t.absent(), t.prev_new(), t.new_()] {
+                remove_if(&root, &f)?;
+            }
+        }
+        drop(root);
+        fs.unmount().map_err(fe)
+    }
+
+    /// Put the ESP back the way it was, from what is on it. `swapped`: the undo files are this update's.
+    fn restore(&self, targets: &[Target], swapped: bool) -> Result<(), String> {
+        if swapped {
+            let errs: Vec<String> = targets.iter().filter_map(|t| self.put_back(t).err()).collect();
+            if !errs.is_empty() {
+                // the undo files stay for the loader
+                return Err(errs.join("; "));
+            }
+        }
+        self.drop_undo(targets)
     }
 
     // ------------------------------------------------------------- rollback
@@ -616,32 +676,35 @@ impl<'a> Updater<'a> {
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
         // Set before the first change: an undo cut short has already used up the backups of what it restored.
-        let resumed = applied["undoing"] == true;
-        for t in &targets {
+        let resumed = !applied["undoing"].is_null();
+        let mut ours = Vec::new();
+        for t in targets {
             if !resumed && !exists(&root, &t.prev())? && !exists(&root, &t.absent())? {
                 return Err("The earlier version is no longer on the boot partition, so there is nothing to undo.".into());
             }
-        }
-        self.set("working", "rollback", version, "swap", 0.5, "Going back to the earlier version.");
-        applied["undoing"] = json!(true);
-        write_atomic(&self.paths.applied(), &serde_json::to_vec_pretty(&applied).map_err(fe)?, 0o644).map_err(fe)?;
-        for t in &targets {
             // another system may have put its loader there since: that file and the old copy beside it stay
             if t.path == LOADER && exists(&root, LOADER)? && !holds_ours(&root, LOADER)? {
                 self.log(&format!("{LOADER} is not Anathema's loader, left alone"));
                 continue;
             }
-            if exists(&root, &t.prev())? {
-                remove_if(&root, &t.path)?;
-                root.rename(&t.prev(), &root, &t.path).map_err(|e| format!("restore {}: {e}", t.path))?;
-            } else if exists(&root, &t.absent())? {
-                remove_if(&root, &t.path)?;
-                remove_if(&root, &t.absent())?;
-            }
+            ours.push(t);
         }
-        remove_if(&root, PENDING)?;
+        self.set("working", "rollback", version, "swap", 0.5, "Going back to the earlier version.");
+        if !resumed {
+            applied["undoing"] = json!(true);
+        }
+        write_atomic(&self.paths.applied(), &serde_json::to_vec_pretty(&applied).map_err(fe)?, 0o644).map_err(fe)?;
         drop(root);
         fs.unmount().map_err(fe)?;
+        // cut short while the undo files were removed, what is left of them is good for nothing
+        if applied["undoing"] != "tidy" {
+            for t in &ours {
+                self.put_back(t)?;
+            }
+            applied["undoing"] = json!("tidy");
+            write_atomic(&self.paths.applied(), &serde_json::to_vec_pretty(&applied).map_err(fe)?, 0o644).map_err(fe)?;
+        }
+        self.drop_undo(&ours)?;
         write_install(&self.paths, &new_install)?;
         let _ = fs::remove_file(self.paths.applied());
         Ok(format!("Went back to version {version}. Restart to use it."))

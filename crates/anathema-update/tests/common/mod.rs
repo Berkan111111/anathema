@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+pub mod image;
+
 use anathema_update::blockdev::{Aligned, Dev};
 use anathema_update::esp::EspOpener;
 use ed25519_dalek::{Signer, SigningKey};
@@ -85,6 +87,8 @@ pub struct Strict {
     pub writes: Arc<AtomicUsize>,
     pub fail_at: Option<usize>,
     pub fail_from: Option<usize>,
+    pub log: Log,
+    pub watch: Vec<PathBuf>,
 }
 
 impl Read for Strict {
@@ -99,6 +103,7 @@ impl Write for Strict {
         let pos = self.inner.pos;
         assert!(pos % 512 == 0 && buf.len() % 512 == 0, "unaligned write {pos} {}", buf.len());
         let n = self.writes.fetch_add(1, Ordering::SeqCst);
+        self.log.lock().unwrap().push(Some(Write1 { at: pos, data: buf.to_vec(), files: self.watch.iter().map(|p| std::fs::read(p).ok()).collect() }));
         if Some(n) == self.fail_at || self.fail_from.is_some_and(|f| n >= f) {
             return Err(io::Error::new(io::ErrorKind::Other, "injected write failure"));
         }
@@ -114,7 +119,19 @@ impl Seek for Strict {
     }
 }
 
+pub struct Write1 {
+    pub at: u64,
+    pub data: Vec<u8>,
+    /// what was in the watched files on the volume at that moment
+    pub files: Vec<Option<Vec<u8>>>,
+}
+
+/// Every write that arrived, None where all before it had to be on the drive.
+pub type Log = Arc<Mutex<Vec<Option<Write1>>>>;
+
 pub struct Opener {
+    pub log: Log,
+    pub watch: Vec<PathBuf>,
     pub mem: Mem,
     pub writes: Arc<AtomicUsize>,
     pub fail_at: Option<usize>,
@@ -123,14 +140,18 @@ pub struct Opener {
 
 impl Opener {
     pub fn new(mem: Mem) -> Self {
-        Opener { mem, writes: Arc::new(AtomicUsize::new(0)), fail_at: None, fail_from: None }
+        Opener { log: Log::default(), watch: vec![], mem, writes: Arc::new(AtomicUsize::new(0)), fail_at: None, fail_from: None }
     }
 }
 
 impl EspOpener for Opener {
+    fn settle(&self) -> Result<(), String> {
+        self.log.lock().unwrap().push(None);
+        Ok(())
+    }
     fn open(&self) -> Result<Box<dyn Dev>, String> {
         let len = self.mem.len();
-        let s = Strict { inner: self.mem.clone(), writes: self.writes.clone(), fail_at: self.fail_at, fail_from: self.fail_from };
+        let s = Strict { inner: self.mem.clone(), writes: self.writes.clone(), fail_at: self.fail_at, fail_from: self.fail_from, log: self.log.clone(), watch: self.watch.clone() };
         Ok(Box::new(Aligned::new(s, Some(len)).map_err(|e| e.to_string())?))
     }
 }
