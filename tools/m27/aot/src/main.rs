@@ -382,6 +382,25 @@ fn xlate_stamp(backend: &str, input: &[u8], rt: &str) -> Vec<u8> {
     format!("m27aot {} backend={backend} rt={rt} input-sha256={h}\n\0", env!("CARGO_PKG_VERSION")).into_bytes()
 }
 
+/// callsites::boundary_calls for the imports that get the generic bridge: import name -> (calls, first call, what it shows).
+/// A block in a register is no candidate for Swift and Objective-C, which pass what does not fit in registers by address
+/// on both sides.
+fn boundary_report(m: &macho::Macho, p: &cfg::Program) -> std::collections::BTreeMap<String, (usize, u64, callsites::Boundary)> {
+    // M27AOT_BOUNDARY_ALL=1: the typed ones too (to see that an entry covers what the call shows)
+    let all = std::env::var_os("M27AOT_BOUNDARY_ALL").is_some();
+    let gen: Vec<bool> = m.imports.iter().map(|im| all || matches!(bridge::classify(&im.name), bridge::Kind::Generic)).collect();
+    let mut out: std::collections::BTreeMap<String, (usize, u64, callsites::Boundary)> = Default::default();
+    for (a, i, b) in callsites::boundary_calls(p, &|i| gen[i]) {
+        let n = m.imports[i].name.trim_start_matches('_');
+        if matches!(b, callsites::Boundary::Block { .. }) && (n.starts_with("$s") || n.starts_with("objc_")) {
+            continue;
+        }
+        let e = out.entry(n.to_string()).or_insert((0, a, b));
+        e.0 += 1;
+    }
+    out
+}
+
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
 /// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
 /// `--dump-stack-args` / `--dump-packed-calls` FILE list arguments past the registers at the arm/x86 boundary (argdump.rs).
@@ -455,6 +474,18 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
         let l = argdump::packed_calls(&m, &p);
         l.iter().for_each(|(name, (n, first))| println!("{name}\t{n}\t{first}"));
         println!("imports called with packed stack arguments: {}", l.len());
+        return Ok(());
+    }
+    if what == "--dump-boundary-calls" {
+        // calls of imports without a typed bridge whose arguments look like more than the register mapping carries
+        // (callsites::Boundary): one line per import, the calls, the first one's address and what it shows
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let r = boundary_report(&m, &p);
+        for (n, (k, a, _)) in &r {
+            println!("{k}\t{n}\t{a:#x} {:?}", callsites::boundary_at(&p, *a));
+        }
+        println!("untyped imports called with by-value-looking blocks or packed stack arguments: {}", r.len());
         return Ok(());
     }
     if what == "--dump-resolved" {
@@ -650,7 +681,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" | "--dump-boundary-calls" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }
