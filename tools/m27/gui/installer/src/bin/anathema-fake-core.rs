@@ -108,7 +108,7 @@ fn check(weak: bool, new_cpu: bool) {
         emit(&serde_json::json!({"event": "check", "item": id, "name": name, "status": status, "detail": detail, "class": class}).to_string());
     };
     if weak {
-        item("cpu", "Intel(R) Celeron(R) N4020 CPU @ 1.10GHz", "unknown", "only Haswell to Cascade Lake have been tried", 0);
+        item("cpu", "Intel(R) Core(TM) i3-2120 CPU @ 3.30GHz", "unknown", "only Haswell to Cascade Lake have been tried", 0);
         item("ram", "3.7 GB", "partial", "less than 8 GB: macOS 27 will be slow", 0);
         item("firmware", "UEFI", "supported", "", 0);
         item("secure-boot", "Secure Boot on", "partial", "turn Secure Boot off in the firmware setup", 0);
