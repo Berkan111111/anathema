@@ -2431,6 +2431,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_table_that_is_not_followed_is_reported() {
+        // As above, but the base comes back from memory: nobody knows the cases.   12: ldr x27, [sp]
+        let code = [
+            0x9000_003b, 0x9104_037b, 0x9240_0108, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, 0xaa1b_03f5, 0xf940_03fb, 0x9400_0003, cbnz_x0(-8), RET,
+            0xf940_03fb, RET,
+        ];
+        let p = with_table(&code, &[CODE, CODE + 48], &[0, 4, 1]);
+        assert_eq!(p.unresolved_tables(), vec![CODE + 24]);
+    }
+
+    #[test]
     fn a_tail_call_through_a_register_leaves_the_function() {
         // A tail call to a callback (`ldp x29, x30, [sp], #16; br x6`) that the start reaches without passing a load
         // made before a loop: taken for a jump that may go anywhere in the function, it made the loaded register
