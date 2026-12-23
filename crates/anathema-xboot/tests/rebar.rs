@@ -76,6 +76,13 @@ impl Card {
         ];
         Card::new(0x73bf_1002, 0x030000, &chain, &e)
     }
+    /// Radeon 550 (Lexa, Polaris 12) on a B550M board (linuxhw/LsPCI): one entry, BAR0 up to 4 GiB; BAR2 is fixed
+    fn lexa(bar0: u64, size: u64) -> Card {
+        let chain = [(0x100, 0x0b), (0x150, 0x01), (0x200, 0x15), (0x270, 0x19), (0x2a0, 0x0d)];
+        let mut c = Card::new(0x699f_1002, 0x030000, &chain, &[(Bar { n: 0, sizes: sizes(256 * MIB, 4 * GIB), size }, bar0)]);
+        c.cfg[6] = 0xe000_000c;
+        c
+    }
     /// Arc A380 (bugzilla.redhat.com 2192989): one entry, BAR2, 256 MiB to 8 GiB, capability at 0x420
     fn arc(bar2: u64, size: u64) -> Card {
         let e = [(Bar { n: 2, sizes: sizes(256 * MIB, 8 * GIB), size }, bar2)];
@@ -174,6 +181,19 @@ fn shrinks_navi_bar0_and_leaves_its_doorbells() {
     assert_eq!((c.size(2), c.addr(2)), (256 * MIB, 0xfc_0000_0000));
     assert_eq!(c.cfg[1] & 0xffff, 7);
     assert!(!c.resized_with_decode_on);
+}
+
+#[test]
+fn shrinks_a_polaris_card_with_one_entry() {
+    for size in [2 * GIB, 4 * GIB] {
+        let mut c = Card::lexa(0x8_0000_0000, size);
+        let o = c.run(Some((0x8_0000_0000, FB)));
+        assert!(matches!(o[..], [(0, Outcome::Shrunk { base: 0x8_0000_0000, from, to: TARGET, .. })] if from == size), "{o:x?}");
+        assert_eq!((c.addr(0), c.cfg[6]), (0x8_0000_0000, 0xe000_000c));
+    }
+    let mut c = Card::lexa(0xd000_0000, 256 * MIB);
+    assert_eq!(c.run(None), [(0, Outcome::SmallEnough(256 * MIB))]);
+    assert!(c.writes.is_empty());
 }
 
 #[test]
