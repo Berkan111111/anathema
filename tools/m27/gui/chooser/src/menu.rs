@@ -119,7 +119,7 @@ fn entry_for(s: &Settings) -> Option<u16> {
                 }
                 if list[0] == 4 && list[1] == 4 {
                     let path: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
-                    same_file = String::from_utf16_lossy(&path).eq_ignore_ascii_case(&s.path);
+                    same_file = String::from_utf16_lossy(&path).trim_start_matches('\\').eq_ignore_ascii_case(s.path.trim_start_matches('\\'));
                 }
                 list = &list[n..];
             }

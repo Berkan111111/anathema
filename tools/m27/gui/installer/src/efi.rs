@@ -349,7 +349,7 @@ impl Loader {
     fn is_started_by(&self, value: &[u8]) -> bool {
         parse_option(value).is_some_and(|(_, nodes)| {
             partition_of(&nodes) == Some(self.unique)
-                && nodes.iter().any(|n| n.0 == 4 && n.1 == 4 && String::from_utf16_lossy(&n.2.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).trim_end_matches('\0').eq_ignore_ascii_case(&self.path))
+                && nodes.iter().any(|n| n.0 == 4 && n.1 == 4 && String::from_utf16_lossy(&n.2.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).trim_end_matches('\0').trim_start_matches('\\').eq_ignore_ascii_case(self.path.trim_start_matches('\\')))
         })
     }
 }

@@ -42,7 +42,8 @@ pub fn settings(other: &efi::Loader, name: &str, macos_first: bool) -> String {
     let name: String = name.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect();
     // the menu draws ASCII only, and refuses settings with no name in them
     let name = if name.trim().is_empty() { "the other system".to_string() } else { name };
-    format!("default={}\nname={name}\npart={part}\npath={}\n", if macos_first { "macos" } else { "other" }, other.path)
+    // an entry can name its file without the first backslash; the menu takes that for a damaged file
+    format!("default={}\nname={name}\npart={part}\npath=\\{}\n", if macos_first { "macos" } else { "other" }, other.path.trim_start_matches('\\'))
 }
 
 /// The start menu says who it is.
@@ -265,6 +266,12 @@ mod tests {
         pick(&root, &vars, false).unwrap();
         assert_eq!(fs::read(root.join(OWN)).unwrap(), newer);
         assert!(is_menu_at(&root, FALLBACK));
+    }
+
+    #[test]
+    fn a_path_without_its_first_backslash_is_written_as_the_menu_reads_it() {
+        let o = efi::Loader { path: "EFI\\Linux\\linux.efi".into(), ..win() };
+        assert!(settings(&o, "Linux", false).contains("\npath=\\EFI\\Linux\\linux.efi\n"));
     }
 
     #[test]
