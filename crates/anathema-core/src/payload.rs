@@ -221,6 +221,8 @@ fn dict<const N: usize>(kv: [(&str, Value); N]) -> Value {
 pub fn credentials(dir: &Path, user: &str, full_name: &str, password: &str, autologin: bool) -> Result<String> {
     let ok = user.starts_with(|c: char| c.is_ascii_alphabetic()) && user.len() <= 31 && user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     ensure!(ok, "the user name must be ascii letters, digits or _, starting with a letter");
+    // Apple's own accounts and /Users/Shared: the volume ignores case, so writing it would fail at the very end
+    ensure!(!["root", "daemon", "nobody", "shared"].contains(&user.to_ascii_lowercase().as_str()), "macOS keeps the user name {user} for itself");
     ensure!(password.chars().count() >= 4 && !password.chars().any(char::is_control), "the password must be at least 4 characters");
     ensure!(full_name.chars().count() <= 80 && !full_name.chars().any(char::is_control), "the full name must be one line of at most 80 characters");
     fs::create_dir_all(dir)?;
@@ -429,6 +431,10 @@ mod tests {
         super::credentials(&d, "alice", "", "correct horse", false).unwrap();
         assert!(!d.join("kcpassword").exists());
         assert!(super::credentials(&d, "alice", "", "abc", false).is_err());
+        for name in ["root", "Root", "DAEMON", "nobody", "shared", "Shared"] {
+            assert!(super::credentials(&d, name, "", "correct horse", false).is_err(), "{name}");
+        }
+        assert!(super::credentials(&d, "shared1", "", "correct horse", false).is_ok());
         // a full name is kept beside the account name and changes the stamp; taking it away removes it again
         let named = super::credentials(&d, "alice", "Alice Liddell", "correct horse", false).unwrap();
         assert_ne!(named, a);

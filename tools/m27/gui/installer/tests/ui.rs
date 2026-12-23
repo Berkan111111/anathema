@@ -615,7 +615,7 @@ fn a_processor_the_kernel_does_not_know_gets_a_warning_and_a_safe_main_button() 
     st.wait("the hardware check", |s| s.hw.done).unwrap();
     st.settle();
     let warn = st.app.wont_start().expect("a warning for this processor");
-    assert!(warn.why.contains("doesn’t know this PC’s processor") && warn.why.contains("12th generation") && warn.why.contains("macOS won’t start"), "{}", warn.why);
+    assert!(warn.why.starts_with("macOS most likely doesn’t start on this processor"), "{}", warn.why);
     assert!(warn.why.contains("i5-13400"), "the processor is named: {}", warn.why);
     // there is no plain "Next": the two buttons are the safe one and the deliberate one
     assert!(st.widget("Next").is_none());
@@ -650,7 +650,7 @@ fn try_anyway_goes_on_is_recorded_and_the_erase_question_says_it_again() {
     assert_eq!(st.app.screen, Screen::Disk);
     st.wait("the disks", |s| s.disks_loaded).unwrap();
     // the warning is still what the erase question will say
-    assert_eq!(st.app.wont_start().map(|w| w.short), Some("macOS probably won’t start on this PC’s processor.".to_string()));
+    assert_eq!(st.app.wont_start().map(|w| w.short), Some("macOS most likely doesn’t start on this PC’s processor.".to_string()));
 }
 
 /// The sample PC (a Haswell Intel) sees no warning and the plain "Next".
@@ -698,6 +698,37 @@ fn a_full_name_the_core_would_refuse_is_refused_on_the_account_screen() {
     st.key(Key::Backspace, 0.05);
     assert!(st.click("Install"));
     assert_eq!(st.app.screen, Screen::Install);
+}
+
+/// Apple's own names are taken in any spelling: the drive does not tell Shared from shared, and the core would stop at the
+/// very end.
+#[test]
+fn a_user_name_macos_has_already_is_refused_on_the_account_screen() {
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account_as(&mut st, "Shared");
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("User name"));
+    st.key(Key::End, 0.05);
+    st.type_text("1");
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Install);
+}
+
+fn confirm_and_fill_account_as(st: &mut Stage, user: &str) {
+    assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase and install"));
+    assert!(st.click("User name"));
+    st.type_text(user);
+    assert!(st.click("Full name"));
+    st.type_text("Ada Lovelace");
+    assert!(st.click("Password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Repeat password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Install"));
 }
 
 // ---- installing beside other systems, starting over, the log on the stick, a blank USB drive -------------------------
