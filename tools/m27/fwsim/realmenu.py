@@ -43,8 +43,11 @@ CASES = {
     "entry-deleted": dict(quirks="by-drive", plan="aa", want="OO", spoil="entry"),
     "entry-outside-the-order": dict(quirks="by-drive", plan="aa", want="OO", spoil="unlist"),
     "entry-larger-than-1-kib": dict(quirks="by-drive", system="linux", plan="aa", want="OO", spoil="large"),
+    "entries-deleted-at-every-start": dict(quirks="by-drive+drop-all+keep-asked", plan="a" * 8, want="O" * 8),
+    "entries-deleted-even-the-one-asked-for": dict(quirks="by-drive+drop-all", plan="aa", want="WW"),
+    "entry-outside-the-order-ignored": dict(quirks="by-drive+next-listed-only", plan="aa", want="OO", spoil="entry"),
     "everything-forgotten": dict(quirks="cmos+by-drive", plan="ara", want="OOO"),
-    "opencore-entry-deleted": dict(quirks="by-drive", system="opencore-named", plan="aa", want="WW", spoil="entry"),
+    "opencore-entry-deleted": dict(quirks="by-drive", system="opencore-named", plan="aa", want="OO", spoil="entry"),
     # files and drives
     "other-drive-taken-out": dict(quirks="by-drive", plan="aa", want="WW", spoil="drive"),
     "other-drive-taken-out-macos-first": dict(quirks="by-drive", first="macos", plan="aa", want="AA", spoil="drive"),
@@ -229,7 +232,12 @@ def play(name):
     # with by-drive the PC has seen both drives, ours last: that one goes first
     if c.get("spoil") in ("entry", "unlist", "large"):
         spoil(c["spoil"], v)
-    return Pc(name, c, v, drives(name, c, settings)).play()
+    out = Pc(name, c, v, drives(name, c, settings)).play()
+    # entries for the other system's partition must not pile up
+    found = run.read_vars(v)
+    left = [n for (n, g), x in found.items() if g == run.GLOBAL.bytes_le and re.fullmatch("Boot[0-9A-F]{4}", n) and run.GUID["other"] in x[4]]
+    out[-1] = (*out[-1][:2], [*out[-1][2], f"entries for the other system: {len(left)}"])
+    return out
 
 
 def main():
@@ -252,7 +260,7 @@ def main():
             bad += 1
             continue
         want = [{"W": "W"}.get(w, w) for w in c["want"]]
-        ok = [x[0] for x in out] == want
+        ok = [x[0] for x in out] == want and not re.search(r"system: ([2-9]|\d\d)", str(out[-1][2]))
         bad += not ok
         print(f"{'ok   ' if ok else 'WRONG'} {name}: plan {c['plan']}, wanted {' '.join(want)}, got {' '.join(w + (f'+{n}' if n else '') for w, n, _ in out)}", flush=True)
         for i, (_, _, said) in enumerate(out):

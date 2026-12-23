@@ -276,6 +276,15 @@ impl Pc {
                 }
             }
         }
+        // every entry it did not make goes at every start. "keep-asked": all but the one BootNext asks for
+        if self.has("drop-all") {
+            let next = get("BootNext", &GLOBAL).map(|v| words(&v)[0]).filter(|_| self.has("keep-asked"));
+            for n in entries() {
+                if !self.own(n) && next != Some(n) {
+                    self.remove(n);
+                }
+            }
+        }
         if self.has("clean-dead") {
             let there = |g: Option<[u8; 16]>| self.d.partitions.iter().any(|p| Some(p.guid) == g);
             let there = |n: u16| entry(n).is_some_and(|e| there(e.partition) || e.label.starts_with(NETWORK));
