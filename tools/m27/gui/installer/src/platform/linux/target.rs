@@ -794,6 +794,17 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
     unsafe { libc::sync() };
     let bytes = data + copy_tree(&tree.join("EFI"), &Path::new(mnt).join("anathema").join(LOADER_PENDING))?;
     unsafe { libc::sync() };
+    // with another system in this PC the loader goes to its own path: a firmware makes an entry of its own for a drive
+    // that has a file at the removable path, and many put that entry first
+    let other = scan(&target.disk, &target.place);
+    if !matches!(other, Scan::None) {
+        let pending = Path::new(mnt).join("anathema").join(LOADER_PENDING);
+        fs::create_dir_all(pending.join("Anathema")).map_err(err("the loader's folder"))?;
+        fs::rename(pending.join("BOOT/BOOTX64.EFI"), pending.join("Anathema/BOOTX64.EFI")).map_err(err("placing the loader"))?;
+        let _ = fs::remove_dir(pending.join("BOOT"));
+        unsafe { libc::sync() };
+        note(&format!("another system is in this PC: the loader goes to {}", efi::OWN_PATH));
+    }
     note(&format!("boot files written: {} (the loader is not named yet)", human_size(bytes)));
     Ok(())
 }
@@ -812,7 +823,7 @@ fn name_loader(drives: &dyn Drives, target: &Target, note: Note) -> Result<(), S
         if pending.exists() {
             fs::rename(&pending, &efi).map_err(err("naming the loader"))?;
         }
-        if fs::metadata(efi.join("BOOT/BOOTX64.EFI")).map(|m| m.len()).unwrap_or(0) == 0 {
+        if !["BOOT/BOOTX64.EFI", "Anathema/BOOTX64.EFI"].iter().any(|f| fs::metadata(efi.join(f)).is_ok_and(|m| m.len() > 0)) {
             return Err("the loader is not on the boot partition".to_string());
         }
         // the two folders whose entries changed, then everything. A file system that cannot flush one folder alone is
@@ -834,6 +845,7 @@ fn name_loader(drives: &dyn Drives, target: &Target, note: Note) -> Result<(), S
 /// makes the drive bootable: until here nothing on it claimed to be.
 pub fn finish(target: &Target, ok: bool, note: Note) -> Result<(), String> {
     *BOOT_ENTRY.lock().unwrap() = None;
+    *OUTCOME.lock().unwrap() = None;
     unsafe { libc::sync() };
     let mut first_error = None;
     let mut keep = |r: Result<(), String>| {
@@ -961,18 +973,217 @@ fn forget_entries(partitions: &[[u8; 16]], note: Note) {
     }
 }
 
-/// Adds a boot entry for the new boot partition, makes it the next boot, and puts it at the end of the boot order (see
-/// efi.rs for when the order is left alone). Everyone else's entries are left as they are. Best effort, like the text
-/// installer's: the removable path on the boot partition is the fallback.
+/// Tells the firmware about the new system. Alone in the PC: the entry is the next start, and the drive also starts by
+/// itself through the removable path. With another system: the order the person chose, and nothing for one start.
 fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
-    let option = efi::load_option(efi::LABEL, esp.number, esp.first, esp.last + 1 - esp.first, target.unique[0], efi::LOADER_PATH);
-    let result = with_efivars(|vars| efi::add_entry(vars, &option, target.unique[0])).unwrap_or(BootEntry::None { why: "this PC did not start in UEFI mode".into() });
-    match &result {
-        BootEntry::Listed { number } => note(&format!("UEFI boot entry Boot{number:04X} set for the next start and listed at the end of the boot order; nothing else in the order was changed (a firmware that puts this drive first may still start macOS by default)")),
-        BootEntry::OnceOnly { number, why } => note(&format!("UEFI boot entry Boot{number:04X} set for the next start only; the boot order was not changed ({why})")),
-        BootEntry::None { why } => note(&format!("no UEFI boot entry was added ({why}); choose the new drive in the PC's boot menu")),
-    }
+    let ours = crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: target.unique[0] };
+    let other = scan(&target.disk, &target.place);
+    let result = with_efivars(|vars| {
+        // what was there before, for anyone who has to put it back by hand: the log is copied to the USB drive
+        for line in efi::snapshot(vars) {
+            note(&format!("before the boot entry: {line}"));
+        }
+        match &other {
+            Scan::None => Some(efi::add_entry(vars, &ours.option(efi::LOADER_PATH), target.unique[0])),
+            Scan::Named(o) => {
+                let asked = *CHOSEN.lock().unwrap();
+                match efi::arrange(vars, &ours.option(efi::OWN_PATH), target.unique[0], &o.loader, asked == Start::MacOs) {
+                    Ok(done) => {
+                        note(&format!("boot entries: macOS Boot{:04X}, {} Boot{:04X}; {}", done.ours, o.loader.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
+                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: done.kept });
+                        Some(BootEntry::Listed { number: done.ours })
+                    }
+                    Err(why) => {
+                        note(&format!("the boot order could not be set: {why}"));
+                        *OUTCOME.lock().unwrap() = Some(Outcome { other: o.name.clone(), asked, kept: false });
+                        Some(BootEntry::None { why })
+                    }
+                }
+            }
+            Scan::Unclear(_) => {
+                // nothing is moved for a system that cannot be named: ours is listed last
+                let r = efi::add_listed(vars, &ours.option(efi::OWN_PATH), target.unique[0]);
+                *OUTCOME.lock().unwrap() = Some(Outcome { other: "your other system".into(), asked: Start::Other, kept: false });
+                Some(r)
+            }
+        }
+    })
+    .flatten()
+    .unwrap_or(BootEntry::None { why: "this PC did not start in UEFI mode".into() });
+    note(&match &result {
+        BootEntry::Listed { number } => format!("UEFI boot entry Boot{number:04X} is in the boot order"),
+        BootEntry::OnceOnly { number, why } => format!("UEFI boot entry Boot{number:04X} made, the boot order was not changed ({why})"),
+        BootEntry::None { why } => format!("no UEFI boot entry was added ({why}); choose the new drive in the PC's boot menu"),
+    });
     *BOOT_ENTRY.lock().unwrap() = Some(result);
+}
+
+// ---- the other system -------------------------------------------------------------------------------------------
+
+/// What the person chose, and what the PC kept of it.
+static CHOSEN: std::sync::Mutex<Start> = std::sync::Mutex::new(Start::Other);
+static OUTCOME: std::sync::Mutex<Option<Outcome>> = std::sync::Mutex::new(None);
+
+pub fn choose_start(start: Start) {
+    *CHOSEN.lock().unwrap() = start;
+}
+
+pub fn last_outcome() -> Option<Outcome> {
+    OUTCOME.lock().unwrap().clone()
+}
+
+struct Found {
+    /// "Windows on Samsung SSD 870"
+    name: String,
+    on: String,
+    loader: efi::Loader,
+}
+
+enum Scan {
+    None,
+    Named(Box<Found>),
+    Unclear(String),
+}
+
+/// Loader files that say which system they are, most telling first.
+const KNOWN: &[(&str, &str, &str)] = &[
+    ("EFI/Microsoft/Boot/bootmgfw.efi", "Windows", "Windows Boot Manager"),
+    ("EFI/OC/OpenCore.efi", "OpenCore", "OpenCore"),
+    ("EFI/ubuntu/shimx64.efi", "Ubuntu", "Ubuntu"),
+    ("EFI/fedora/shimx64.efi", "Fedora", "Fedora"),
+    ("EFI/debian/shimx64.efi", "Debian", "Debian"),
+    ("EFI/opensuse/shimx64.efi", "openSUSE", "openSUSE"),
+    ("EFI/arch/grubx64.efi", "Arch Linux", "Arch Linux"),
+    ("EFI/Pop/shimx64.efi", "Pop!_OS", "Pop!_OS"),
+    ("EFI/systemd/systemd-bootx64.efi", "Linux", "Linux Boot Manager"),
+];
+
+/// Looks, read only, for another system's loader on every boot partition that will still be there: not the installer's
+/// drive, not ours, and not anything on a drive that is being erased whole.
+fn scan(target: &Disk, place: &Place) -> Scan {
+    let mut unclear = None;
+    let mut found: Option<Box<Found>> = None;
+    let mut rank = usize::MAX;
+    for d in disks::list().iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
+        let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
+        let Ok(table) = read_table(&dev, d.size / SECTOR) else { continue };
+        for e in table.used().into_iter().filter(|e| e.kind == ESP_GUID && e.name != NAME_ESP) {
+            let at = Path::new("/run/anathema/other-esp");
+            if fs::create_dir_all(at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &dev_of(&d.id, e.number).display().to_string(), &at.display().to_string()]).is_err() {
+                unclear.get_or_insert_with(|| d.friendly());
+                continue;
+            }
+            let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
+            let mut known = false;
+            if let Some((i, (path, system, label))) = KNOWN.iter().enumerate().find(|(_, k)| there(k.0)) {
+                known = true;
+                if i < rank {
+                    rank = i;
+                    let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.last + 1 - e.first, unique: e.unique, path: format!("\\{}", path.replace('/', "\\")) };
+                    found = Some(Box::new(Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
+                }
+            }
+            if !known && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
+                unclear.get_or_insert_with(|| d.friendly());
+            }
+            let _ = run("umount", &[&at.display().to_string()]);
+        }
+    }
+    match (found, unclear) {
+        (Some(f), _) => Scan::Named(f),
+        (None, Some(on)) => Scan::Unclear(on),
+        (None, None) => Scan::None,
+    }
+}
+
+pub fn other_system(disk: &Disk, place: &Place) -> OtherSystem {
+    match scan(disk, place) {
+        Scan::None => OtherSystem::None,
+        Scan::Named(f) => OtherSystem::Named { name: f.name, on: f.on },
+        Scan::Unclear(on) => OtherSystem::Unclear { on },
+    }
+}
+
+fn dev_of_disk(id: &str) -> PathBuf {
+    Path::new("/dev").join(id)
+}
+
+const BY_HAND: &str = "Nothing was changed. By hand: open the BIOS boot settings and put your other system’s drive, or “Windows Boot Manager”, first. In Windows, an administrator terminal can also do it: bcdedit /set \"{fwbootmgr}\" displayorder \"{bootmgr}\" /addfirst";
+
+/// Our boot partition on this drive: its place, as a load option names it, and its node.
+fn our_esp(drives: &dyn Drives, disk: &Disk) -> Result<(crate::bootmove::Esp, PathBuf), String> {
+    let dev = open_drive(drives, disk, OpenOptions::new().read(true))?;
+    let table = read_table(&dev, disk.size / SECTOR).map_err(|_| "the drive’s partition table can’t be read")?;
+    let used = table.used();
+    let esp = used.iter().find(|e| e.name == NAME_ESP).filter(|_| used.iter().any(|e| e.name == NAME_MACOS)).ok_or("this drive has no Anathema boot partition")?;
+    Ok((crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: esp.unique }, dev_of(&disk.id, esp.number)))
+}
+
+/// Runs `f` with our boot partition mounted.
+fn with_esp<T>(disk: &Disk, writable: bool, f: impl FnOnce(&Path, crate::bootmove::Esp) -> Result<T, String>) -> Result<T, String> {
+    if esp_mounted() {
+        return Err("an installation is using the boot partition".into());
+    }
+    let (esp, node) = our_esp(&ThisPc, disk)?;
+    wait_for(&node)?;
+    let held = open_partition(&ThisPc, &node, disk, OpenOptions::new().read(true))?;
+    fs::create_dir_all(ESP_MNT).map_err(err(ESP_MNT))?;
+    let how = if writable { "nodev,nosuid,noexec,flush" } else { "nodev,nosuid,noexec,ro" };
+    run("mount", &["-t", "vfat", "-o", how, &node.display().to_string(), ESP_MNT])?;
+    drop(held);
+    let r = f(Path::new(ESP_MNT), esp);
+    unsafe { libc::sync() };
+    let u = run("umount", &[ESP_MNT]).or_else(|_| run("umount", &["-l", ESP_MNT]));
+    r.and_then(|v| u.map(|_| v))
+}
+
+/// What "Change which system starts first" found, before anything is touched.
+pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
+    if !Path::new(EFIVARS).is_dir() {
+        return Err("This PC started in BIOS (“legacy”) mode, so its boot settings can’t be reached. Start the installer in UEFI mode.".into());
+    }
+    let (at_fallback, at_own) = with_esp(disk, false, |root, _| Ok(crate::bootmove::places(root)))?;
+    if !at_fallback && !at_own {
+        return Err(format!("This installer can’t be sure the start-up file on {} is Anathema’s. {BY_HAND}", disk.friendly()));
+    }
+    let mine = format!("Anathema on {}.", disk.friendly());
+    let list = with_efivars(efi::boot_list).unwrap_or_default();
+    // beside: our drive is not being erased, and our own partition is left out by its name
+    let any = Region { start: 0, size: 0, partition: None };
+    match scan(disk, &Place::Beside(any)) {
+        Scan::Named(f) => Ok(BootMovePlan { list, can_go_back: !at_fallback, other: Some(f.name.clone()), found: vec![mine, format!("Also found: {}.", f.name)] }),
+        Scan::Unclear(on) => Err(format!("Something on {on} may be a system, but the installer can’t tell which, so it doesn’t guess. {BY_HAND}")),
+        Scan::None if !at_fallback => Ok(BootMovePlan { list, can_go_back: true, other: None, found: vec![mine, "No other system was found on this PC.".into()] }),
+        Scan::None => Err("No other system was found on this PC, so there is nothing to put first. Nothing was changed.".into()),
+    }
+}
+
+/// `start`: which system to put first; None is the way back to a drive that starts by itself. Returns what to say.
+pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String, String> {
+    let any = Region { start: 0, size: 0, partition: None };
+    let other = match start {
+        Some(_) => match scan(disk, &Place::Beside(any)) {
+            Scan::Named(f) => Some(f),
+            _ => return Err(format!("The other system’s start-up file was not found. {BY_HAND}")),
+        },
+        None => None,
+    };
+    let (kept, said) = with_esp(disk, true, |root, esp| {
+        with_efivars(|vars| match (&other, start) {
+            (Some(o), Some(s)) => crate::bootmove::choose(root, vars, esp, &o.loader, s == Start::MacOs).map(|(a, said)| (a.kept, said)),
+            _ => crate::bootmove::move_back(root, vars, esp).map(|said| (true, said)),
+        })
+        .ok_or("this PC did not start in UEFI mode".to_string())?
+    })?;
+    said.iter().for_each(|l| note(l));
+    Ok(match (other, start) {
+        (Some(o), Some(asked)) => crate::model::start_text(&Outcome { other: o.name, asked, kept }, &vendor_name()),
+        _ => "Done. This drive can start macOS by itself again, and your PC may start macOS first.".into(),
+    })
+}
+
+fn vendor_name() -> String {
+    ["sys_vendor", "board_vendor"].iter().filter_map(|f| fs::read_to_string(format!("/sys/class/dmi/id/{f}")).ok()).map(|v| v.trim().to_string()).find(|v| crate::model::boot_menu_key(v).is_some()).unwrap_or_default()
 }
 
 #[cfg(test)]

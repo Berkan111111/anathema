@@ -336,6 +336,88 @@ pub fn after_beside_text(entry: Option<&BootEntry>) -> String {
     }
 }
 
+/// Another system in this PC, as far as it can be told: by its loader file, which is there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum OtherSystem {
+    #[default]
+    Looking,
+    None,
+    /// "Windows on Samsung SSD 870"
+    Named { name: String, on: String },
+    /// something that may be a system, and nothing that says what it is
+    Unclear { on: String },
+}
+
+/// Which system starts when the PC is turned on: the person's choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum Start {
+    #[default]
+    Other,
+    MacOs,
+}
+
+/// What the PC kept of that choice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Outcome {
+    pub other: String,
+    pub asked: Start,
+    /// read back from the firmware
+    pub kept: bool,
+}
+
+/// The key that opens the boot menu, by the maker the PC names itself.
+pub fn boot_menu_key(vendor: &str) -> Option<&'static str> {
+    let v = vendor.to_lowercase();
+    [("hewlett", "Esc, then F9"), ("hp", "Esc, then F9"), ("dell", "F12"), ("lenovo", "F12"), ("asrock", "F11"), ("asustek", "F8 (Esc on laptops)"), ("asus", "F8 (Esc on laptops)"), ("gigabyte", "F12"), ("micro-star", "F11"), ("msi", "F11"), ("acer", "F12"), ("intel", "F10")]
+        .iter()
+        .find(|(n, _)| v.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| w == *n) || v.starts_with(n) && n.len() > 3)
+        .map(|(_, k)| *k)
+}
+
+/// "press F12 as the PC starts", or the keys most PCs use when the maker is not one we know.
+pub fn press_key(vendor: &str) -> String {
+    match boot_menu_key(vendor) {
+        Some(k) => format!("press {k} as the PC starts"),
+        None => "press the boot-menu key as the PC starts (F12 on most PCs; F8, F9, F11 or Esc on others)".into(),
+    }
+}
+
+const FROM_FILE: &str = "Not listed there? Use “boot from file” in the BIOS and pick \\EFI\\Anathema\\BOOTX64.EFI on the “Anathema EFI” partition.";
+
+/// What the Done screen says about starting the two systems: only what the PC kept.
+pub fn start_text(o: &Outcome, vendor: &str) -> String {
+    let key = press_key(vendor);
+    let other = &o.other;
+    match (o.kept, o.asked) {
+        (true, Start::Other) => format!("The boot order is set so that {other} starts when you turn on this PC. For macOS, {key} and choose “Anathema”. {FROM_FILE} If macOS starts by itself all the same, start this installer again and choose “Change which system starts first”."),
+        (true, Start::MacOs) => format!("The boot order is set so that macOS starts when you turn on this PC. For {other}, {key} and choose it. {FROM_FILE}"),
+        (false, _) => format!("This PC did not keep the boot order, so which system starts is not certain. Set it in the BIOS boot order. To pick one at start, {key}. {FROM_FILE}"),
+    }
+}
+
+/// "Change which system starts first", or the way back: what was found and can be done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BootMovePlan {
+    /// our loader is at its own path already, so the drive can be let start by itself again
+    pub can_go_back: bool,
+    /// the other system, when there is one to choose against
+    pub other: Option<String>,
+    pub found: Vec<String>,
+    /// the boot list in plain words
+    pub list: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum BootMove {
+    #[default]
+    Idle,
+    Looking,
+    Plan(BootMovePlan),
+    Working,
+    Done(String),
+    Failed(String),
+}
+
 /// Where an installation goes on the chosen drive.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Place {
@@ -732,11 +814,14 @@ pub struct Install {
     pub log_copy: Option<Result<String, String>>,
     /// what the firmware was told about the new system (None: nothing was tried, as for a USB drive)
     pub boot_entry: Option<BootEntry>,
+    /// what the person chose, when another system was found, and what the PC kept of it
+    pub start: Start,
+    pub outcome: Option<Outcome>,
 }
 
 impl Default for Install {
     fn default() -> Self {
-        Install { phase: Phase::Idle, stages: vec![], elapsed: 0.0, eta: None, eta_rough: true, fraction: 0.0, waiting_for_account: false, failure: None, disk: None, user: String::new(), full_name: String::new(), peak_ram_mib: 0, peak_scratch_mib: 0, cooling: crate::cooling::Cooling::default(), hottest: None, place: Place::Whole, log_copy: None, boot_entry: None }
+        Install { phase: Phase::Idle, stages: vec![], elapsed: 0.0, eta: None, eta_rough: true, fraction: 0.0, waiting_for_account: false, failure: None, disk: None, user: String::new(), full_name: String::new(), peak_ram_mib: 0, peak_scratch_mib: 0, cooling: crate::cooling::Cooling::default(), hottest: None, place: Place::Whole, log_copy: None, boot_entry: None, start: Start::Other, outcome: None }
     }
 }
 
@@ -797,6 +882,10 @@ pub enum StartOver {
 // ---- everything ------------------------------------------------------------------------------------------
 pub struct State {
     pub start_over: StartOver,
+    pub boot_move: BootMove,
+    pub other: OtherSystem,
+    /// the maker the PC names itself, for the boot menu key
+    pub vendor: String,
     /// The drives this installer may have written to since it started. A drive is in here before the first step that
     /// could write, and goes out again only when it is known that nothing was written. Every sentence about whether a
     /// drive was erased asks this list.
@@ -819,7 +908,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
+        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 
