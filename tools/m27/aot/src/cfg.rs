@@ -2404,6 +2404,7 @@ pub(crate) mod tests {
             Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 40, CODE + 56]),
             other => panic!("br x9 not resolved: {:?}", other.is_some()),
         }
+    }
 
     #[test]
     fn table_base_put_back_by_an_outlined_helper() {
