@@ -29,3 +29,17 @@ L=/System/Cryptexes/Rosetta/System/Library
 n=0; until diskutil list >/dev/null 2>&1 || [ $n -ge 60 ]; do n=$((n+1)); sleep 1; done
 /usr/local/sbin/anathema-datavol
 : > /var/run/anathema-bootfix.done
+
+# 5. Without Metal QuartzCore's software renderer draws the web pages of Safari, Mail, Help and others, and it loses
+#    groups: text with CSS opacity, images with a blend mode, some filters are missing. Apple's own fault, 27.3 on a Mac
+#    has it too when Metal is refused. WebKit's own switch makes it draw into bitmaps instead, which is right and costs
+#    no more. With Metal the key goes away again; the graphics driver may name its Metal plug-in only after a while.
+G=/Library/Preferences/.GlobalPreferences; K=WebKitDebugAcceleratedDrawingEnabled
+metal() { ioreg -rd1 -k MetalPluginName | grep -q '"MetalPluginName"' && ! sysctl -n kern.bootargs | grep -Eq '(^| )anametal=1( |$)'; }
+n=0
+until metal; do
+	[ "$(defaults read $G $K 2>/dev/null)" = 0 ] || { defaults write $G $K -bool false; chmod 644 $G.plist; say "no Metal: WebKit draws into bitmaps"; }
+	n=$((n+1)); [ $n -ge 30 ] && exit 0; sleep 2
+done
+[ "$(defaults read $G $K 2>/dev/null)" = 0 ] && { defaults delete $G $K; say "Metal: WebKit draws as Apple has it"; }
+exit 0

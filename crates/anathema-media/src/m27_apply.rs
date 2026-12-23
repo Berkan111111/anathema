@@ -1487,6 +1487,8 @@ mod tests {
         // the volume is mounted by a boot task, before mds can ask for it; bootfix only repeats it
         assert!(sh.contains("\n/usr/local/sbin/anathema-datavol\n") && FEATUREFLAGS.contains("/usr/local/sbin/anathema-datavol early\n"));
         assert_eq!(t.mode_of("usr/local/sbin/anathema-datavol").unwrap(), 0o755);
+        // WebKit's switch follows Metal at every boot: set without it, taken away with it
+        assert!(sh.contains("defaults write $G $K -bool false") && sh.contains("defaults delete $G $K"));
         assert!(!sh.contains('\r'));
         assert_eq!(t.mode_of("usr/local/sbin/anathema-bootfix").unwrap(), 0o755);
     }
