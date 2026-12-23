@@ -690,10 +690,22 @@ static void aot_die(void) {
     abort();
 }
 
+/* The thread's cpu_t straight from its TSD slot (what pthread_getspecific reads, %gs:key*8 on x86_64) once the key exists,
+ * without pthread_once's call; NULL on a thread that has none yet. Every callback from x86 code asks for it. */
+static inline cpu_t *aot_cpu_slot(void) {
+    if (__builtin_expect(!__atomic_load_n(&aot_key_ready, __ATOMIC_ACQUIRE), 0)) return NULL;
+    cpu_t *c;
+    __asm__("movq %%gs:(,%1,8), %0" : "=r"(c) : "r"((u64)aot_key));
+    return c;
+}
+
 cpu_t *aot_cpu(void) {
-    pthread_once(&aot_once, aot_key_init);
-    cpu_t *c = pthread_getspecific(aot_key);
+    cpu_t *c = aot_cpu_slot();
     if (__builtin_expect(c != NULL, 1))
+        return c;
+    pthread_once(&aot_once, aot_key_init);
+    c = pthread_getspecific(aot_key);
+    if (c)
         return c;
     void *mem = NULL;
     if (posix_memalign(&mem, 64, CPU_PRE + sizeof(cpu_t)) != 0)
@@ -712,15 +724,9 @@ cpu_t *aot_cpu(void) {
     return c;
 }
 
-/* aot_cpu on the way into lifted code, which every callback from x86 code takes: the thread's cpu_t straight from its
- * TSD slot (what pthread_getspecific reads, %gs:key*8 on x86_64) once the key exists, without pthread_once's call */
 static inline cpu_t *aot_cpu_fast(void) {
-    if (__builtin_expect(__atomic_load_n(&aot_key_ready, __ATOMIC_ACQUIRE), 1)) {
-        cpu_t *c;
-        __asm__("movq %%gs:(,%1,8), %0" : "=r"(c) : "r"((u64)aot_key));
-        if (__builtin_expect(c != NULL, 1)) return c;
-    }
-    return aot_cpu();
+    cpu_t *c = aot_cpu_slot();
+    return __builtin_expect(c != NULL, 1) ? c : aot_cpu();
 }
 
 /* Stack argument words carried across a call between two translated images, which goes through the
