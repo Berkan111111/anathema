@@ -334,7 +334,8 @@ fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, Path
 pub const TEST_VM_ROOTS: [&str; 3] = ["com.apple.iokit.IOSerialFamily", "com.apple.driver.AppleVirtIO", "com.apple.driver.ApplePVPanic"];
 
 /// `collection`: a driver tried on an installed system without reinstalling. The loader takes xkc-try.bin for one start
-/// (docs/boot-report.md), so a collection that doesn't start costs one restart.
+/// (docs/boot-report.md), so a collection that doesn't start costs one restart. `--installed` is that system's own xkc.bin:
+/// its list of system programs describes the installed volume, and only it goes into the new collection.
 pub fn try_once(a: &crate::Args) -> Result<()> {
     let out = PathBuf::from(a.need("out")?);
     let ctx = Ctx {
@@ -350,13 +351,28 @@ pub fn try_once(a: &crate::Args) -> Result<()> {
         test_vm: false,
         gpu: false,
     };
+    let installed = a.path("installed").context("collection needs --installed XKC, the installed system's anathema/xkc.bin: its list of system programs goes into the new one")?;
+    let list = installed_list(&installed)?;
+    fs::create_dir_all(&out)?;
+    let held = out.join(crate::build::TRUST_CACHE);
+    ensure!(!held.exists(), "{} exists already: use an empty folder for --out", held.display());
+    fs::write(&held, list)?;
     let work = out.join("collection-work");
-    build(&ctx, &work)?;
+    let made = build(&ctx, &work);
+    fs::remove_file(&held)?;
+    made?;
     let file = out.join("xkc-try.bin");
     fs::copy(work.join("xkc.bin"), &file)?;
     fs::remove_dir_all(&work)?;
     ev::emit(serde_json::json!({"event": "collection", "path": file.display().to_string(), "sha256": hash::sha256(&fs::read(&file)?)}));
     Ok(())
+}
+
+fn installed_list(xkc: &Path) -> Result<Vec<u8>> {
+    let image = fs::read(xkc).with_context(|| format!("reading {}", xkc.display()))?;
+    anathema_media::trustcache::embedded(&image)
+        .with_context(|| format!("the list of system programs in {}", xkc.display()))?
+        .with_context(|| format!("{} has no list of system programs: that system is older than 0.2.0 and needs a test kit made for it", xkc.display()))
 }
 
 pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
@@ -604,6 +620,13 @@ mod tests {
             put_trust_cache(&usable_trust_list(&list)?, &kext)
         };
         assert!(put(None).is_err(), "no list");
+        // `collection --installed`: the list comes out of the installed collection as it went in
+        put(Some(&[entry(1, tc::FLAG_M27AOT)])).unwrap();
+        assert_eq!(installed_list(&kext).unwrap(), fs::read(&list).unwrap());
+        fs::write(&kext, &image).unwrap();
+        assert!(installed_list(&kext).is_err(), "an installed collection without its list");
+        fs::write(&kext, b"a collection from before 0.2.0").unwrap();
+        assert!(format!("{:#}", installed_list(&kext).unwrap_err()).contains("older than 0.2.0"));
         assert!(put(Some(&[])).is_err(), "an empty list");
         assert!(put(Some(&[entry(1, tc::FLAG_APPLE | tc::FLAG_NO_PLATFORM), entry(2, 0)])).is_err(), "nothing it would mark");
         let mut bad = tc::encode(&[7; 16], &[entry(1, tc::FLAG_M27AOT)]).unwrap();
