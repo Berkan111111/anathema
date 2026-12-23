@@ -1144,6 +1144,14 @@ impl Program {
         false
     }
 
+    /// The `br`s that dispatch through a jump table whose cases were not found: running one stops the program ("not a known
+    /// function start").
+    pub fn unresolved_tables(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = self.insns.iter().filter(|(a, (_, i))| matches!(i, Insn::Br { .. }) && !self.resolved.contains_key(a) && self.table_dispatch(**a)).map(|(&a, _)| a).collect();
+        v.sort();
+        v
+    }
+
     /// True if the `br` at `a` dispatches through a jump table.
     fn table_dispatch(&self, a: u64) -> bool {
         self.dispatch_base(a).is_some()
@@ -2415,6 +2423,7 @@ pub(crate) mod tests {
             0xaa15_03fb, RET,
         ];
         let p = with_table(&code, &[CODE, CODE + 48], &[0, 4, 1]);
+        assert!(p.unresolved_tables().is_empty());
         match p.resolved.get(&(CODE + 24)) {
             Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 44]),
             other => panic!("br x9 not resolved: {:?}", other.is_some()),
