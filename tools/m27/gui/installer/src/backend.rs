@@ -175,6 +175,10 @@ impl Backend {
         std::thread::Builder::new().name("director".into()).spawn(move || {
             for cmd in rx {
                 let sh = s2.clone();
+                // here and not in the thread: the login typed for this installation may already be the next command
+                if matches!(cmd, Cmd::InstallStart { .. }) {
+                    *sh.account.lock().unwrap() = None;
+                }
                 let name = match &cmd {
                     Cmd::InstallStart { .. } | Cmd::InstallRetry => "install",
                     _ => "worker",
@@ -566,6 +570,12 @@ fn kernel_watch(sh: &Arc<Shared>) {
     loop {
         for note in sh.platform.notes() {
             sh.log("info", note);
+        }
+        // the power adapter comes and goes while the installer runs
+        let battery = sh.platform.machine().2;
+        if battery != sh.state.lock().unwrap().hw.on_battery {
+            sh.log(if battery == Some(true) { "warn" } else { "info" }, if battery == Some(true) { "this PC runs on its battery now" } else { "this PC has power from the wall again" });
+            sh.set(|s| s.hw.on_battery = battery);
         }
         let (lines, n) = sh.platform.kernel_log(next);
         // what was said before the installer started is history: only what is new is passed on

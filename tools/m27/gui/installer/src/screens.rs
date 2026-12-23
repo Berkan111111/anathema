@@ -1084,6 +1084,9 @@ impl App {
             };
             w::notice(ui, Tone::Note, title, text, |_| {});
         }
+        if i.phase == Phase::Running && self.snap.hw.on_battery == Some(true) {
+            w::notice(ui, Tone::Warn, "This PC is running on its battery.", "Plug in the power adapter. If the battery runs out, the installation has to start again.", |_| {});
+        }
         if no_net {
             w::notice(ui, Tone::Note, "Waiting for the internet connection.", "It goes on by itself as soon as the connection is back. Everything done so far is kept.", |_| {});
         }
