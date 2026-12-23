@@ -684,18 +684,20 @@ pub fn run(a: &Args) -> Result<()> {
 /// compressed files (0.6 GB), other new files and the volume's metadata. Files that do not fit go to the scratch space.
 const PLACE_ROOM: u64 = 4608 << 20;
 
-/// The room of the target `--store target` needs: the finished volume (@V@) and what of [`PLACE_ROOM`] it does not fill.
-const PLACED_VOLUME: u64 = 28 << 30;
-/// The room in the build folder, the download not counted: measured @S@.
-const PLACED_SCRATCH: u64 = 8 << 30;
+/// The room of the target `--store target` needs: the finished 26C62 volume is 24.7 GiB, and 3.7 GiB of what
+/// is unpacked there (files that end up compressed or replaced) become free space in front of its end.
+const PLACED_VOLUME: u64 = 29 << 30;
+/// The room the build folder needs when the build starts. Measured with 26C62: 7.0 GiB at its fullest, in the root step;
+/// while unpacking it is 5.0 GiB beside the download (9.1 GiB), which is gone after that.
+const PLACED_SCRATCH: u64 = 15 << 29;
 
 /// What is too small for a `--store target` build, if anything is: the target without its reserved end, or the build folder.
 fn placed_room(target: u64, scratch: Option<u64>) -> Option<String> {
     let gib = |n: u64| n as f64 / (1u64 << 30) as f64;
     if target < PLACED_VOLUME {
-        return Some(format!("the target has {:.1} GiB for the macOS volume, which needs {:.0}", gib(target), gib(PLACED_VOLUME)));
+        return Some(format!("the target has {:.1} GiB for the macOS volume, and {:.1} are needed", gib(target), gib(PLACED_VOLUME)));
     }
-    scratch.filter(|&s| s < PLACED_SCRATCH).map(|s| format!("the build folder has {:.1} GiB free, and {:.0} are needed", gib(s), gib(PLACED_SCRATCH)))
+    scratch.filter(|&s| s < PLACED_SCRATCH).map(|s| format!("the build folder has {:.1} GiB free, and {:.1} are needed", gib(s), gib(PLACED_SCRATCH)))
 }
 
 /// Where [`release_store`] leaves the identity of the store it removed.
