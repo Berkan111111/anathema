@@ -31,7 +31,7 @@ fn file_exists(device: Handle, path: &str) -> bool {
     read(device, path, 1).is_some()
 }
 
-/// The first `max` bytes of a file on a volume.
+/// The first `max` bytes of a file on a volume. None for an empty file too.
 fn read(device: Handle, path: &str, max: usize) -> Option<Vec<u8>> {
     let mut fs = boot::open_protocol_exclusive::<SimpleFileSystem>(device).ok()?;
     let mut root = fs.open_volume().ok()?;
@@ -49,52 +49,100 @@ fn partition_signature(path: &DevicePath) -> Option<[u8; 16]> {
         .and_then(|n| n.data().get(20..36)?.try_into().ok())
 }
 
-/// The volume with this partition id, if it is there.
-fn volume(partition: [u8; 16]) -> Option<Handle> {
+/// The volume with this partition id and the file on it, if it is there. (On an old MBR drive the id is the drive's, and
+/// several partitions have it: the file says which.)
+fn volume(partition: [u8; 16], path: &str) -> Option<Handle> {
     let all = boot::locate_handle_buffer(SearchType::from_proto::<SimpleFileSystem>()).ok()?;
-    all.iter().copied().find(|h| boot::open_protocol_exclusive::<DevicePath>(*h).ok().and_then(|p| partition_signature(&p)) == Some(partition))
+    all.iter().copied().find(|h| boot::open_protocol_exclusive::<DevicePath>(*h).ok().and_then(|p| partition_signature(&p)) == Some(partition) && file_exists(*h, path))
 }
 
 fn variable(name: &uefi::CStr16, vendor: &VariableVendor) -> Option<Vec<u8>> {
-    let mut buf = [0u8; 1024];
-    runtime::get_variable(name, vendor, &mut buf).ok().map(|(d, _)| d.to_vec())
+    // any size: an entry that starts a Linux kernel holds its whole command line
+    runtime::get_variable_boxed(name, vendor).ok().map(|(d, _)| d.into_vec())
+}
+
+const KEPT: VariableAttributes = VariableAttributes::NON_VOLATILE.union(VariableAttributes::BOOTSERVICE_ACCESS).union(VariableAttributes::RUNTIME_ACCESS);
+
+fn words(v: &[u8]) -> Vec<u16> {
+    v.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
+}
+
+/// Gives every device its drivers. A firmware in a hurry (Fast Boot) does that only for the drive it starts from: the
+/// other system's drive is then not there, nor is a USB keyboard.
+fn connect_all() {
+    for h in boot::locate_handle_buffer(SearchType::AllHandles).iter().flat_map(|b| b.iter()) {
+        let _ = boot::connect_controller(*h, &[], None, true);
+    }
+}
+
+/// The other system's boot partition with its loader on it. A drive that has just been switched on may need a moment.
+fn find_other(s: &Settings) -> Option<Handle> {
+    for wait in 0..12 {
+        if let Some(v) = volume(s.partition, &s.path) {
+            return Some(v);
+        }
+        if wait % 4 == 0 {
+            connect_all();
+        } else {
+            boot::stall(Duration::from_millis(400));
+        }
+    }
+    None
 }
 
 fn boot_name(n: u16) -> CString16 {
     CString16::try_from(format!("Boot{n:04X}").as_str()).unwrap()
 }
 
-/// The other system's own boot entry: the one that starts exactly its file. Looked for in the order first.
+/// The other system's own boot entry: the one that starts exactly its file. Looked for in the order first, then among
+/// the entries the order does not list.
 fn entry_for(s: &Settings) -> Option<u16> {
-    let order: Vec<u16> = variable(cstr16!("BootOrder"), &VariableVendor::GLOBAL_VARIABLE).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-    order.into_iter().find(|n| {
-        variable(&boot_name(*n), &VariableVendor::GLOBAL_VARIABLE).is_some_and(|v| {
-            // attributes (4), path list length (2), the label, then the device path
-            let Some(len) = v.get(4..6).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize) else { return false };
-            let mut at = 6;
-            while v.get(at..at + 2).is_some_and(|u| u != [0, 0]) {
-                at += 2;
-            }
-            let Some(mut list) = v.get(at + 2..at + 2 + len) else { return false };
-            let (mut same_partition, mut same_file) = (false, false);
-            while list.len() >= 4 {
-                let n = u16::from_le_bytes([list[2], list[3]]) as usize;
-                if n < 4 || n > list.len() || list[0] == 0x7f {
-                    break;
-                }
-                let data = &list[4..n];
-                if list[0] == 4 && list[1] == 1 {
-                    same_partition = data.get(20..36) == Some(&s.partition[..]);
-                }
-                if list[0] == 4 && list[1] == 4 {
-                    let path: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
-                    same_file = String::from_utf16_lossy(&path).eq_ignore_ascii_case(&s.path);
-                }
-                list = &list[n..];
-            }
-            same_partition && same_file
-        })
-    })
+    let order = words(&variable(cstr16!("BootOrder"), &VariableVendor::GLOBAL_VARIABLE).unwrap_or_default());
+    find_entry(&order, &entry_numbers(), |n| variable(&boot_name(n), &VariableVendor::GLOBAL_VARIABLE).is_some_and(|v| entry_starts(&v, &s.partition, &s.path)))
+}
+
+fn entry_numbers() -> Vec<u16> {
+    let name = |k: uefi::runtime::VariableKey| {
+        let name = k.name.to_u16_slice().to_vec();
+        let name = String::from_utf16(&name).ok()?;
+        name.strip_prefix("Boot").filter(|h| h.len() == 4 && k.vendor == VariableVendor::GLOBAL_VARIABLE).and_then(|h| u16::from_str_radix(h, 16).ok())
+    };
+    runtime::variable_keys().filter_map(|k| k.ok()).filter_map(name).collect()
+}
+
+/// Makes the other system's boot entry again when the PC has lost it (its settings were reset, or its firmware was
+/// updated), at the end of the boot order. Without it that system could only be started from here, which BitLocker
+/// notices, and never by itself.
+fn make_entry(s: &Settings, device: Handle) -> Option<u16> {
+    let path = boot::open_protocol_exclusive::<DevicePath>(device).ok()?;
+    let mut list: Vec<u8> = vec![];
+    // as every system's installer writes it: the partition, then the file
+    let disk = path.node_iter().find(|n| n.device_type() == DeviceType::MEDIA && n.sub_type() == DeviceSubType::MEDIA_HARD_DRIVE)?;
+    list.extend([4, 1]);
+    list.extend((disk.data().len() as u16 + 4).to_le_bytes());
+    list.extend(disk.data());
+    let file: Vec<u8> = s.path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    list.extend([4, 4]);
+    list.extend((file.len() as u16 + 4).to_le_bytes());
+    list.extend(file);
+    list.extend([0x7f, 0xff, 4, 0]);
+    let mut v = 1u32.to_le_bytes().to_vec();
+    v.extend((list.len() as u16).to_le_bytes());
+    let label = if s.path.to_ascii_lowercase().ends_with("\\bootmgfw.efi") { "Windows Boot Manager" } else { s.name.as_str() };
+    v.extend(label.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    v.extend(list);
+    let global = &VariableVendor::GLOBAL_VARIABLE;
+    let mut order = words(&variable(cstr16!("BootOrder"), global).unwrap_or_default());
+    let mut taken = entry_numbers();
+    taken.extend(&order);
+    taken.extend(words(&variable(cstr16!("BootNext"), global).unwrap_or_default()));
+    let n = new_number(&taken)?;
+    runtime::set_variable(&boot_name(n), global, KEPT, &v).ok()?;
+    order.push(n);
+    let bytes: Vec<u8> = order.iter().flat_map(|n| n.to_le_bytes()).collect();
+    // an entry outside the order still works for BootNext on most PCs
+    let _ = runtime::set_variable(cstr16!("BootOrder"), global, KEPT, &bytes);
+    Some(n)
 }
 
 /// Loads a program from a volume by its full device path, so that it knows which volume it is on, and starts it.
@@ -123,8 +171,6 @@ fn last_attempt() -> Option<Attempt> {
     Attempt::read(&variable(cstr16!("AnathemaStart"), &OURS)?)
 }
 
-const KEPT: VariableAttributes = VariableAttributes::NON_VOLATILE.union(VariableAttributes::BOOTSERVICE_ACCESS).union(VariableAttributes::RUNTIME_ACCESS);
-
 /// Remembers an attempt, or with None forgets it. False when the firmware would not keep it.
 fn remember(a: Option<Attempt>) -> bool {
     match a {
@@ -139,6 +185,13 @@ fn remember(a: Option<Attempt>) -> bool {
 /// The high half of the monotonic counter: the firmware raises it at each reset. Reading it does not.
 fn boot_count() -> Option<u32> {
     boot::get_next_monotonic_count().ok().map(|v| (v >> 32) as u32)
+}
+
+/// Whether the installer asked for one start of macOS ("Start macOS once, now"). Asked for once: the request is gone
+/// before it is followed, and one that cannot be removed is not followed.
+fn macos_once() -> bool {
+    let name = cstr16!("AnathemaOnce");
+    variable(name, &OURS).is_some() && runtime::delete_variable(name, &OURS).is_ok() && variable(name, &OURS).is_none()
 }
 
 // ---- drawing: our own letters, scaled to the screen ------------------------------------------------------------------
@@ -275,37 +328,35 @@ pub fn run() -> Status {
             None => Some(Status::NOT_FOUND),
         }
     };
+    // before the screen is taken: this can bring a display and a keyboard too
+    connect_all();
     let mut screen = Screen::open();
     // the other system, if its file is where the settings say
-    let other = settings.as_ref().filter(|s| volume(s.partition).is_some_and(|v| file_exists(v, &s.path)));
+    let other_volume = settings.as_ref().and_then(find_other);
+    let other = settings.as_ref().filter(|_| other_volume.is_some());
     let mut note = String::new();
     if let (None, Some(s)) = (other, settings.as_ref()) {
         note = format!("{} was not found.", s.name);
-    } else if unread.is_some() {
-        // not trouble: said on its own line below, and it does not stop a countdown
-    } else if settings.is_none() && own.is_some_and(|d| read(d, SETTINGS, 1).is_some()) {
+    } else if settings.is_none() && unread.is_none() {
+        // the installer puts this menu only where another system is, and always with settings: none, or an empty file,
+        // is damage. Starting macOS would be a choice nobody made
         note = "The start-up settings could not be read.".into();
-    }
-    // nothing to choose and nothing wrong
-    if settings.is_none() && unread.is_none() && note.is_empty() {
-        if let Some(status) = macos(&mut screen) {
-            note = format!("macOS could not be started ({status:?}).");
-        }
     }
     // OpenCore is never started from here: it cannot be started twice, and stops the PC when it is
     let direct_ok = settings.as_ref().is_some_and(|s| !is_opencore(&s.path));
-    let entry = other.and_then(entry_for);
+    let entry = other.and_then(|s| entry_for(s).or_else(|| make_entry(s, other_volume?)));
     let mut items: Vec<Item> = vec![];
-    if other.is_some() {
-        if entry.is_some() {
-            items.push(Item::Other);
-        } else if direct_ok {
-            items.push(Item::Direct);
-        }
+    if entry.is_some() {
+        items.push(Item::Other);
     }
     items.push(Item::MacOs);
-    let macos_first = settings.as_ref().is_some_and(|s| s.macos_first);
-    let mut at = if macos_first { items.len() - 1 } else { 0 };
+    // always there, for a PC on which the restart does not work: this way needs nothing from the firmware
+    if other.is_some() && direct_ok {
+        items.push(Item::Direct);
+    }
+    let macos_first = macos_once() | settings.as_ref().is_some_and(|s| s.macos_first) | unread.as_ref().is_some_and(|u| u.macos);
+    let place = |items: &[Item], i: Item| items.iter().position(|x| *x == i);
+    let mut at = if macos_first { place(&items, Item::MacOs) } else { place(&items, Item::Other).or(place(&items, Item::Direct)) }.unwrap_or(0);
     // did we come straight back from asking for the other system?
     let previous = last_attempt();
     let next = variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE).and_then(|v| Some(u16::from_le_bytes(v.get(..2)?.try_into().ok()?)));
@@ -320,16 +371,17 @@ pub fn run() -> Status {
     if previous.is_some() && counts == (0, 0) && quick == 0 && moved(previous, sight.now) {
         remember(None);
     }
-    let stop = other.is_some() && entry.is_some() && !macos_first && (looping(counts, previous.map_or(0, |a| a.blind)) || quick >= QUICK_LIMIT);
+    // where macOS is the default the first return says it: a person asked for the other system a moment ago
+    let stop = entry.is_some() && if macos_first { counts.0 > 0 } else { looping(counts, previous.map_or(0, |a| a.blind)) || quick >= QUICK_LIMIT };
     if stop {
-        if direct_ok {
-            items.insert(1, Item::Direct);
-        }
         note = "This PC does not restart into the other system by itself.".into();
-        at = 1.min(items.len() - 1);
+        at = place(&items, Item::Direct).unwrap_or(at);
+    } else if other.is_some() && entry.is_none() && note.is_empty() {
+        note = format!("This PC has no boot entry for {}.", settings.as_ref().map(|s| s.name.as_str()).unwrap_or_default());
     }
-    // a countdown only for a plain case: settings read, the default there, no loop, and never for the direct start
-    let mut left = (counts_down(!note.is_empty(), other.is_some(), unread.as_ref()) && items.get(at).is_some_and(|i| *i != Item::Direct)).then_some(SECONDS * 10);
+    // a countdown only to what was chosen
+    let other_ready = note.is_empty() && items[at] == Item::Other;
+    let mut left = counts_down(settings.is_some() || unread.is_some(), macos_first, other_ready, stop).then_some(SECONDS * 10);
     // where it asks and macOS is the only thing to start, restarting is the way to the PC's boot menu
     if !note.is_empty() || unread.as_ref().is_some_and(|u| !u.macos) {
         items.push(Item::Restart);
@@ -425,15 +477,12 @@ pub fn run() -> Status {
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
                 }
                 note = "This PC did not take the request to restart.".into();
-                if direct_ok && !items.contains(&Item::Direct) {
-                    items.push(Item::Direct);
-                }
             }
             Item::Direct => {
                 remember(None);
                 screen.show(&[(format!("Starting {name}"), false)]);
                 let path = settings.as_ref().map(|s| s.path.clone()).unwrap_or_default();
-                if let Some(v) = settings.as_ref().and_then(|s| volume(s.partition)) {
+                if let Some(v) = settings.as_ref().and_then(|s| volume(s.partition, &s.path)) {
                     if let Err(e) = start_file(v, &path) {
                         note = format!("{name} could not be started ({:?}).", e.status());
                     }

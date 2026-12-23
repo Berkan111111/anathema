@@ -325,9 +325,12 @@ pub fn others_unchanged(before: &Table, after: &Table, except: &[u32], added: &[
 /// has no protective MBR still has its systems, and they must not be overlooked.
 pub fn entries_to_look_at(f: &std::fs::File, sectors: u64) -> Vec<Entry> {
     use std::os::unix::fs::FileExt;
-    for lba in [1, sectors.saturating_sub(1)] {
+    // `sectors` counts 512 bytes. A drive with 4096-byte sectors has its header at byte 4096, and everything in the table
+    // is counted in those
+    for (unit, lba) in [SECTOR, 4096].into_iter().flat_map(|unit| [(unit, 1), (unit, (sectors.saturating_mul(SECTOR) / unit).saturating_sub(1))]) {
+        let sectors = sectors.saturating_mul(SECTOR) / unit;
         let mut h = [0u8; 512];
-        if f.read_exact_at(&mut h, lba * SECTOR).is_err() || &h[..8] != b"EFI PART" {
+        if f.read_exact_at(&mut h, lba * unit).is_err() || &h[..8] != b"EFI PART" {
             continue;
         }
         let at = u64::from_le_bytes(h[72..80].try_into().unwrap_or_default());
@@ -337,7 +340,7 @@ pub fn entries_to_look_at(f: &std::fs::File, sectors: u64) -> Vec<Entry> {
             continue;
         }
         let mut all = vec![0u8; count * size];
-        if f.read_exact_at(&mut all, at * SECTOR).is_err() {
+        if f.read_exact_at(&mut all, at * unit).is_err() {
             continue;
         }
         let found: Vec<Entry> = all.chunks_exact(size).enumerate().filter(|(_, e)| e[..16].iter().any(|&b| b != 0)).map(|(i, e)| read_entry(i as u32 + 1, &e[..ENTRY])).collect();
@@ -402,6 +405,16 @@ mod tests {
         mbr[510] = 0x55;
         mbr[511] = 0xaa;
         assert_eq!(looked("mbr", &mbr), 0);
+        // 4096-byte sectors: the header at byte 4096, the table at block 2, its numbers in blocks
+        let mut big = vec![0u8; 128 * 512];
+        big[4096..4104].copy_from_slice(b"EFI PART");
+        big[4096 + 72..4096 + 80].copy_from_slice(&2u64.to_le_bytes());
+        big[4096 + 80..4096 + 84].copy_from_slice(&4u32.to_le_bytes());
+        big[4096 + 84..4096 + 88].copy_from_slice(&128u32.to_le_bytes());
+        big[8192..8208].copy_from_slice(&guid_bytes(ESP_GUID));
+        big[8192 + 32..8192 + 40].copy_from_slice(&6u64.to_le_bytes());
+        big[8192 + 40..8192 + 48].copy_from_slice(&9u64.to_le_bytes());
+        assert_eq!(looked("4k", &big), 1);
         // a drive that gives read errors
         let path = std::env::temp_dir().join(format!("anathema-noread-{}", std::process::id()));
         let f = std::fs::File::create(&path).unwrap();

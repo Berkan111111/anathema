@@ -107,10 +107,45 @@ pub fn parse_unread(text: &str) -> Option<Unread> {
     (!on.is_empty()).then(|| Unread { on, old: value("why") == Some("old"), macos: value("default") == Some("macos") })
 }
 
-/// Whether the menu counts down. `trouble`: something is wrong and was said. `nothing_to_start`: the other drive has
-/// nothing the menu can start, then only the choice of macOS counts down.
-pub fn counts_down(trouble: bool, other: bool, unread: Option<&Unread>) -> bool {
-    !trouble && (other || unread.is_some_and(|u| u.macos))
+/// Whether the menu counts down: only to what was chosen. `readable`: the settings were understood (of either kind).
+/// `macos`: macOS is the choice, by default or asked for this once. `other_ready`: the other system is there, has its
+/// entry, and nothing is wrong with it. `stopped`: the loop guard.
+pub fn counts_down(readable: bool, macos: bool, other_ready: bool, stopped: bool) -> bool {
+    readable && !stopped && (macos || other_ready)
+}
+
+/// Whether a boot entry (`value`: the variable without its attributes' four bytes, preceded by them) starts exactly
+/// this file on this partition. Paths compare without case and without the first backslash.
+pub fn entry_starts(value: &[u8], partition: &[u8; 16], path: &str) -> bool {
+    let Some(len) = value.get(4..6).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize) else { return false };
+    let mut at = 6;
+    while value.get(at..at + 2).is_some_and(|u| u != [0, 0]) {
+        at += 2;
+    }
+    let Some(mut list) = value.get(at + 2..at + 2 + len) else { return false };
+    let (mut same_partition, mut same_file) = (false, false);
+    while list.len() >= 4 {
+        let n = u16::from_le_bytes([list[2], list[3]]) as usize;
+        if n < 4 || n > list.len() || list[0] == 0x7f {
+            break;
+        }
+        let data = &list[4..n];
+        if list[0] == 4 && list[1] == 1 {
+            same_partition = data.get(20..36) == Some(&partition[..]);
+        }
+        if list[0] == 4 && list[1] == 4 {
+            let p: alloc::vec::Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+            same_file = String::from_utf16_lossy(&p).trim_start_matches('\\').eq_ignore_ascii_case(path.trim_start_matches('\\'));
+        }
+        list = &list[n..];
+    }
+    same_partition && same_file
+}
+
+/// The entry to use for the other system: one for exactly its file, in the order first, then among those the order does
+/// not list. Only when there is none is one made, so they never pile up.
+pub fn find_entry(order: &[u16], all: &[u16], matches: impl Fn(u16) -> bool) -> Option<u16> {
+    order.iter().chain(all.iter()).copied().find(|n| matches(*n))
 }
 
 /// What the installer writes.
@@ -269,6 +304,12 @@ impl Attempt {
     }
 }
 
+/// The number for a new boot entry: in no entry, and not listed by the boot order or BootNext, which can still name one
+/// that is gone (a new entry with that number would take over its place).
+pub fn new_number(taken: &[u16]) -> Option<u16> {
+    (0..=u16::MAX).find(|n| !taken.contains(n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,15 +324,50 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_to_start_the_menu_waits_unless_macos_was_chosen() {
+    fn the_menu_counts_down_only_to_what_was_chosen() {
         let ask = parse_unread("unread=500 GB drive\nwhy=old\ndefault=ask\n").unwrap();
         assert_eq!(ask, Unread { on: "500 GB drive".into(), old: true, macos: false });
         let mac = parse_unread("unread=a\nwhy=read\ndefault=macos\n").unwrap();
-        assert!(!counts_down(false, false, Some(&ask)), "ask me: it waits");
-        assert!(counts_down(false, false, Some(&mac)), "macOS: it counts down");
-        assert!(!counts_down(true, false, Some(&mac)), "never with something wrong");
+        assert!(mac.macos);
         assert_eq!(parse("unread=a\ndefault=macos\n"), None);
         assert_eq!(parse_unread("default=other\n"), None);
+        // readable, macOS chosen, other ready, stopped by the guard
+        for (what, readable, macos, other, stopped, down) in [
+            ("other first", true, false, true, false, true),
+            ("macOS first", true, true, true, false, true),
+            ("macOS once, with an entry missing", true, true, false, false, true),
+            ("unread, ask", true, false, false, false, false),
+            ("unread, macOS", true, true, false, false, true),
+            ("unread, asked for once", true, true, false, false, true),
+            ("damaged", false, false, false, false, false),
+            ("damaged, macOS once", false, true, false, false, false),
+            ("entry missing, other first", true, false, false, false, false),
+            ("stopped by the guard", true, false, true, true, false),
+            ("stopped by the guard, macOS first", true, true, true, true, false),
+        ] {
+            assert_eq!(counts_down(readable, macos, other, stopped), down, "{what}");
+        }
+    }
+
+    #[test]
+    fn an_entry_for_that_file_is_used_again_listed_or_not() {
+        let mut v = alloc::vec![1u8, 0, 0, 0, 0, 0, b'W', 0, 0, 0];
+        let mut list = alloc::vec![4u8, 1, 42, 0];
+        list.extend([0; 20]);
+        list.extend([7u8; 16]);
+        list.extend([2, 2]);
+        let path: alloc::vec::Vec<u8> = "EFI\\MS\\a.efi\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        list.extend([4, 4]);
+        list.extend((path.len() as u16 + 4).to_le_bytes());
+        list.extend(&path);
+        list.extend([0x7f, 0xff, 4, 0]);
+        v[4..6].copy_from_slice(&(list.len() as u16).to_le_bytes());
+        v.extend(list);
+        assert!(entry_starts(&v, &[7; 16], "\\efi\\ms\\A.EFI"));
+        assert!(!entry_starts(&v, &[8; 16], "\\EFI\\MS\\a.efi"));
+        assert_eq!(find_entry(&[3, 4], &[4, 9], |n| n == 9), Some(9), "outside the order");
+        assert_eq!(find_entry(&[9, 4], &[4, 9], |n| n == 9 || n == 4), Some(9), "the order first");
+        assert_eq!(find_entry(&[3], &[3], |_| false), None);
     }
 
     #[test]
@@ -441,5 +517,11 @@ mod tests {
         let a = attempt(1, 2, Some(9), None);
         assert_eq!(Attempt::read(&a.bytes()), Some(a));
         assert_eq!(Attempt::read(b"old"), None);
+    }
+
+    #[test]
+    fn a_new_entry_never_takes_a_number_that_is_spoken_for() {
+        assert_eq!(new_number(&[1, 0, 3]), Some(2));
+        assert_eq!(new_number(&[]), Some(0));
     }
 }

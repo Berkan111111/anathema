@@ -797,6 +797,8 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
     // with another system in this PC the loader goes to its own path: a firmware makes an entry of its own for a drive
     // that has a file at the removable path, and many put that entry first
     let other = scan(&target.disk, &target.place);
+    // the boot entries, minutes from now, have to fit the files written here
+    *BESIDE.lock().unwrap() = Some((target.unique[0], other.clone()));
     if !matches!(other, Scan::None) {
         // the loader moves beside the menu; the menu takes the removable path and has the person's choice
         let pending = Path::new(mnt).join("anathema").join(LOADER_PENDING);
@@ -989,7 +991,9 @@ fn forget_entries(partitions: &[[u8; 16]], note: Note) {
 /// itself through the removable path. With another system: the order the person chose, and nothing for one start.
 fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
     let ours = crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: target.unique[0] };
-    let other = scan(&target.disk, &target.place);
+    // what the files on the boot partition were written for. Looking again could give another answer (a drive plugged in
+    // or gone since), and an entry for a start menu that is not there starts nothing
+    let other = BESIDE.lock().unwrap().clone().filter(|(id, _)| *id == target.unique[0]).map(|(_, s)| s).unwrap_or_else(|| scan(&target.disk, &target.place));
     let result = with_efivars(|vars| {
         // what was there before, for anyone who has to put it back by hand: the log is copied to the USB drive
         for line in efi::snapshot(vars) {
@@ -1046,6 +1050,10 @@ pub fn last_outcome() -> Option<Outcome> {
     OUTCOME.lock().unwrap().clone()
 }
 
+/// What `write_system` found, for the boot partition with this id.
+static BESIDE: std::sync::Mutex<Option<([u8; 16], Scan)>> = std::sync::Mutex::new(None);
+
+#[derive(Clone)]
 struct Found {
     /// "Windows on Samsung SSD 870"
     name: String,
@@ -1053,11 +1061,18 @@ struct Found {
     loader: efi::Loader,
 }
 
+#[derive(Clone)]
 enum Scan {
     None,
     Named(Box<Found>),
     /// a drive with nothing the menu can start; true: it was read and holds an old system
     Unclear(String, bool),
+}
+
+/// Whether a drive without a GPT may start a system: a partition marked active (Windows in BIOS mode, older Linux), or
+/// an EFI system partition in an MBR table.
+fn mbr_may_start(sector: &[u8]) -> bool {
+    sector.len() >= 512 && sector[510..512] == [0x55, 0xaa] && sector[446..510].chunks_exact(16).any(|p| (p[0] == 0x80 && p[4] != 0) || p[4] == 0xef)
 }
 
 /// Loader files that say which system they are, most telling first.
@@ -1078,8 +1093,8 @@ const KNOWN: &[(&str, &str, &str)] = &[
 /// drive, not ours, and not anything on a drive that is being erased whole.
 fn scan(target: &Disk, place: &Place) -> Scan {
     let mut unclear: Option<(String, bool)> = None;
-    let mut found: Option<Box<Found>> = None;
-    let mut rank = usize::MAX;
+    // every loader there is, with its place in KNOWN
+    let mut found: Vec<(usize, Found)> = vec![];
     for d in disks::list().iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
         let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
         let mut esps: Vec<Esp> = gpt::entries_to_look_at(&dev, d.size / SECTOR)
@@ -1091,7 +1106,8 @@ fn scan(target: &Disk, place: &Place) -> Scan {
             let mut first = [0u8; 512];
             let read = dev.read_exact_at(&mut first, 0).map(|_| first);
             let something = !d.parts.is_empty() || d.unrecognised;
-            match without_gpt(read.ok(), something, !d.systems.is_empty()) {
+            // (not a USB drive: it is taken out again, and nothing on it is what this PC starts)
+            match without_gpt(read.ok(), something && d.bus != Bus::Usb, !d.systems.is_empty() && d.bus != Bus::Usb) {
                 Looks::Nothing => {}
                 Looks::Unread => {
                     unclear.get_or_insert_with(|| (d.friendly(), false));
@@ -1109,32 +1125,34 @@ fn scan(target: &Disk, place: &Place) -> Scan {
                 continue;
             }
             let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
-            let mut known = false;
-            if let Some((i, (path, system, label))) = KNOWN.iter().enumerate().find(|(_, k)| there(k.0)) {
-                known = true;
-                if i < rank {
-                    rank = i;
-                    let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, mbr: e.mbr, path: format!("\\{}", path.replace('/', "\\")) };
-                    found = Some(Box::new(Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
+            let before = found.len();
+            let mut add = |rank: usize, system: &str, label: &str, path: String| {
+                let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
+                found.push((rank, Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
+            };
+            // several systems can share one boot partition
+            for (i, (path, system, label)) in KNOWN.iter().enumerate().filter(|(_, k)| there(k.0)) {
+                add(i, system, label, format!("\\{}", path.replace('/', "\\")));
+            }
+            for (label, path) in with_efivars(|vars| efi::named_files(vars, e.unique)).unwrap_or_default() {
+                let file = path.trim_start_matches('\\').replace('\\', "/");
+                if there(&file) && !KNOWN.iter().any(|k| k.0.eq_ignore_ascii_case(&file)) {
+                    add(KNOWN.len(), &label, &label, path);
                 }
             }
-            if !known {
-                if let Some((label, path)) = with_efivars(|vars| efi::named_files(vars, e.unique)).unwrap_or_default().into_iter().find(|(_, p)| there(p.trim_start_matches('\\').replace('\\', "/").as_str())) {
-                    known = true;
-                    if found.is_none() {
-                        let loader = efi::Loader { label: label.clone(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
-                        found = Some(Box::new(Found { name: format!("{label} on {}", d.friendly()), on: d.friendly(), loader }));
-                    }
-                }
-            }
-            if !known && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
+            if found.len() == before && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
                 unclear.get_or_insert_with(|| (d.friendly(), false));
             }
             let _ = run("umount", &[&at.display().to_string()]);
         }
     }
-    match (found, unclear) {
-        (Some(f), _) => Scan::Named(f),
+    found.sort_by_key(|(rank, _)| *rank);
+    // the one this PC starts now stays the one it starts. Only when the boot order leads to none of them does it matter
+    // which one we know best
+    let loaders: Vec<efi::Loader> = found.iter().map(|(_, f)| f.loader.clone()).collect();
+    let first = with_efivars(|vars| efi::started_first(vars, &loaders)).flatten().unwrap_or(0);
+    match (found.into_iter().nth(first), unclear) {
+        (Some((_, f)), _) => Scan::Named(Box::new(f)),
         (None, Some((on, old))) => Scan::Unclear(on, old),
         (None, None) => Scan::None,
     }
@@ -1180,7 +1198,7 @@ enum Looks {
 /// `first`: the drive's first sector, None when it could not be read. `something`: the drive list sees partitions or
 /// something that is not zeros. `system`: the drive list names a system on it.
 fn without_gpt(first: Option<[u8; 512]>, something: bool, system: bool) -> Looks {
-    let Some(s) = first else { return Looks::Unread };
+    let Some(s) = first else { return if something { Looks::Unread } else { Looks::Nothing } };
     if s[510..512] != [0x55, 0xaa] {
         return if something { Looks::Unread } else { Looks::Nothing };
     }
@@ -1195,7 +1213,7 @@ fn without_gpt(first: Option<[u8; 512]>, something: bool, system: bool) -> Looks
     let esps: Vec<Esp> = parts.iter().filter(|(_, p)| p[4] == 0xef).map(|(n, p)| Esp { number: *n, first: le(&p[8..12]), sectors: le(&p[12..16]), unique: signature, mbr: true }).collect();
     if !esps.is_empty() {
         Looks::Search(esps)
-    } else if system || parts.iter().any(|(_, p)| p[0] == 0x80) {
+    } else if system || mbr_may_start(&s) {
         Looks::Old
     } else {
         Looks::Nothing
@@ -1269,13 +1287,16 @@ pub fn start_macos_once(disk: &Disk, note: Note) -> Result<(), String> {
         let number = match efi::ours_numbers(vars, esp.unique).first().copied() {
             Some(n) => n,
             None => {
-                let names: Vec<String> = fs::read_dir(vars).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-                let n = efi::free_number(&names).ok_or("no free entry number")?;
+                // never one the boot order still lists: ours would get its place, perhaps the first
+                let n = efi::new_entry_number(vars).ok_or("no free entry number")?;
                 efi::write_var(vars, &efi::entry_file(n), &efi::variable(&esp.option(if at_fallback { efi::LOADER_PATH } else { efi::OWN_PATH }))).map_err(err("writing the boot entry"))?;
                 n
             }
         };
         efi::start_once(vars, number).map_err(err("asking for one start of macOS"))?;
+        if !at_fallback {
+            efi::ask_menu_for_macos(vars).map_err(err("asking the start menu for one start of macOS"))?;
+        }
         note(&format!("BootNext set to Boot{number:04X}, as asked: macOS starts once"));
         Ok(())
     })
@@ -1337,11 +1358,24 @@ mod tests {
         assert_eq!(without_gpt(mbr(&[(0, 0x07)]), true, true), Looks::Old, "the drive list names a system");
         let Looks::Search(found) = without_gpt(mbr(&[(0x80, 0x07), (0, 0xef)]), true, true) else { panic!("an EFI partition is searched") };
         assert_eq!((found[0].number, found[0].first, found[0].mbr, &found[0].unique[..4]), (2, 2048, true, &[9u8, 8, 7, 6][..]));
-        assert_eq!(without_gpt(None, false, false), Looks::Unread, "read errors");
+        assert_eq!(without_gpt(None, true, false), Looks::Unread, "read errors");
         assert_eq!(without_gpt(Some([0; 512]), false, false), Looks::Nothing, "a blank drive");
         assert_eq!(without_gpt(Some([0; 512]), true, false), Looks::Unread, "not zeros, and no table we know");
         assert_eq!(without_gpt(mbr(&[(0, 0xee)]), true, false), Looks::Unread, "a GPT we could not read");
         assert_eq!(without_gpt(mbr(&[(0, 0xee)]), false, false), Looks::Nothing, "an empty GPT");
+    }
+
+    #[test]
+    fn a_system_that_starts_in_bios_mode_is_not_overlooked() {
+        let mbr = |status: u8, kind: u8| {
+            let mut s = vec![0u8; 512];
+            (s[446], s[450], s[510], s[511]) = (status, kind, 0x55, 0xaa);
+            s
+        };
+        assert!(mbr_may_start(&mbr(0x80, 7)), "Windows in BIOS mode");
+        assert!(mbr_may_start(&mbr(0, 0xef)), "an EFI system partition in an MBR table");
+        assert!(!mbr_may_start(&mbr(0, 7)), "a data drive");
+        assert!(!mbr_may_start(&vec![0; 512]) && !mbr_may_start(&[]));
     }
 
     #[test]

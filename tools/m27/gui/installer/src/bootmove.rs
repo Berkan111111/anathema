@@ -42,7 +42,8 @@ pub fn settings(other: &efi::Loader, name: &str, macos_first: bool) -> String {
     let name: String = name.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect();
     // the menu draws ASCII only, and refuses settings with no name in them
     let name = if name.trim().is_empty() { "the other system".to_string() } else { name };
-    format!("default={}\nname={name}\npart={part}\npath={}\n", if macos_first { "macos" } else { "other" }, other.path)
+    // an entry can name its file without the first backslash; the menu takes that for a damaged file
+    format!("default={}\nname={name}\npart={part}\npath=\\{}\n", if macos_first { "macos" } else { "other" }, other.path.trim_start_matches('\\'))
 }
 
 /// The start menu says who it is.
@@ -110,7 +111,8 @@ fn set_order(vars: &Path, wanted: &[u16]) -> Result<(), String> {
 
 /// Puts the start menu in the loader's place, if it is not there yet, and the two systems in the chosen order.
 /// Every step leaves something that starts: the loader's second copy, the menu's settings, the menu, the entry that
-/// starts it, and only then the menu over the loader at the removable path.
+/// starts it, and only then the menu over the loader at the removable path. That last step is what protects the other
+/// system, and it needs nothing from the firmware: a PC that refuses the entries (full or locked) gets it all the same.
 pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Loader, name: &str, macos_first: bool) -> Result<(efi::Arranged, Vec<String>), String> {
     let mut arranged = None;
     let said = place(root, vars, menu, settings(other, name, macos_first), |said| {
@@ -156,13 +158,14 @@ fn place(root: &Path, vars: &Path, menu: &[u8], settings: String, entries: impl 
     put(root, SETTINGS, settings.as_bytes())?;
     put(root, &format!("EFI/Anathema/{HIDE_FROM_OPENCORE}"), b"Disabled")?;
     put(root, MENU, menu)?;
-    entries(&mut said)?;
+    let entered = entries(&mut said);
     let theirs = root.join(FALLBACK).exists() && !at_fallback && !fs::read(root.join(FALLBACK)).is_ok_and(|b| is_menu(&b));
     if !theirs {
         put(root, &format!("EFI/BOOT/{HIDE_FROM_OPENCORE}"), b"Disabled")?;
         put(root, FALLBACK, menu)?;
         said.push(format!("the start menu is at {FALLBACK}: whatever picks this drive gets the chosen system"));
     }
+    entered.map_err(|e| if theirs { e } else { format!("{e}. The start menu is in place all the same: this drive starts the system you chose") })?;
     Ok(said)
 }
 
@@ -292,6 +295,12 @@ mod tests {
     }
 
     #[test]
+    fn a_path_without_its_first_backslash_is_written_as_the_menu_reads_it() {
+        let o = efi::Loader { path: "EFI\\Linux\\linux.efi".into(), ..win() };
+        assert!(settings(&o, "Linux", false).contains("\npath=\\EFI\\Linux\\linux.efi\n"));
+    }
+
+    #[test]
     fn nothing_of_somebody_elses_is_moved_or_replaced() {
         let (root, vars) = beta1("notours");
         fs::write(root.join(FALLBACK), b"MZ another system").unwrap();
@@ -305,15 +314,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pc_that_refuses_the_entry_keeps_the_loader_where_it_was() {
+    fn a_pc_that_refuses_the_entry_gets_the_start_menu_all_the_same() {
         use std::os::unix::fs::PermissionsExt;
         let (root, vars) = beta1("refuses");
         for f in [efi::entry_file(1), efi::order_file()] {
             fs::set_permissions(vars.join(f), fs::Permissions::from_mode(0o444)).unwrap();
         }
         if unsafe { libc::geteuid() } != 0 {
-            assert!(pick(&root, &vars, false).is_err());
-            assert!(places(&root).0, "still where a firmware finds it");
+            assert!(pick(&root, &vars, false).unwrap_err().contains("in place all the same"));
+            assert!(is_menu_at(&root, FALLBACK), "beta1's entry and a firmware that picks the drive both get the menu");
+            assert!(is_menu_at(&root, MENU) && places(&root).1, "and the menu has a loader to start");
         }
     }
 
