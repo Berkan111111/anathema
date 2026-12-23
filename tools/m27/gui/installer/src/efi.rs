@@ -67,6 +67,18 @@ fn new_number<S: AsRef<str>>(vars: &Path, names: &[S]) -> Option<u16> {
     (0..=u16::MAX).find(|n| !used.contains(n))
 }
 
+/// `new_number` for the variables as they are.
+pub fn new_entry_number(vars: &Path) -> Option<u16> {
+    let names: Vec<String> = fs::read_dir(vars).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    new_number(vars, &names)
+}
+
+/// Asks the start menu for one start of macOS. Our entry starts the menu, which would go on to the other system after
+/// its five seconds; it reads this, removes it, and has macOS as the default that once.
+pub fn ask_menu_for_macos(vars: &Path) -> std::io::Result<()> {
+    write_var(vars, "AnathemaOnce-a9a7be3a-6a2c-4f6e-9a5a-3c1d0b7e2f11", &variable(&[1]))
+}
+
 /// Which of these loaders the PC starts now: the one that the boot order comes to first, by an entry for exactly that
 /// file, or by one for its partition that names the removable path or no file (what a firmware makes by itself).
 /// Entries that are switched off do not count. None when the order leads to none of them.

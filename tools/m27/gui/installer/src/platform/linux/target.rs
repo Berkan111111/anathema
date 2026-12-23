@@ -1211,13 +1211,16 @@ pub fn start_macos_once(disk: &Disk, note: Note) -> Result<(), String> {
         let number = match efi::ours_numbers(vars, esp.unique).first().copied() {
             Some(n) => n,
             None => {
-                let names: Vec<String> = fs::read_dir(vars).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-                let n = efi::free_number(&names).ok_or("no free entry number")?;
+                // never one the boot order still lists: ours would get its place, perhaps the first
+                let n = efi::new_entry_number(vars).ok_or("no free entry number")?;
                 efi::write_var(vars, &efi::entry_file(n), &efi::variable(&esp.option(if at_fallback { efi::LOADER_PATH } else { efi::OWN_PATH }))).map_err(err("writing the boot entry"))?;
                 n
             }
         };
         efi::start_once(vars, number).map_err(err("asking for one start of macOS"))?;
+        if !at_fallback {
+            efi::ask_menu_for_macos(vars).map_err(err("asking the start menu for one start of macOS"))?;
+        }
         note(&format!("BootNext set to Boot{number:04X}, as asked: macOS starts once"));
         Ok(())
     })

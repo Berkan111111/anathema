@@ -214,6 +214,13 @@ fn boot_count() -> Option<u32> {
     boot::get_next_monotonic_count().ok().map(|v| (v >> 32) as u32)
 }
 
+/// Whether the installer asked for one start of macOS ("Start macOS once, now"). Asked for once: the request is gone
+/// before it is followed, and one that cannot be removed is not followed.
+fn macos_once() -> bool {
+    let name = cstr16!("AnathemaOnce");
+    variable(name, &OURS).is_some() && runtime::delete_variable(name, &OURS).is_ok() && variable(name, &OURS).is_none()
+}
+
 // ---- drawing: our own letters, scaled to the screen ------------------------------------------------------------------
 
 struct Screen {
@@ -372,7 +379,7 @@ pub fn run() -> Status {
     if other.is_some() && direct_ok {
         items.push(Item::Direct);
     }
-    let macos_first = settings.as_ref().is_some_and(|s| s.macos_first);
+    let macos_first = macos_once() | settings.as_ref().is_some_and(|s| s.macos_first);
     let place = |items: &[Item], i: Item| items.iter().position(|x| *x == i);
     let mut at = if macos_first { place(&items, Item::MacOs) } else { place(&items, Item::Other).or(place(&items, Item::Direct)) }.unwrap_or(0);
     // did we come straight back from asking for the other system?
