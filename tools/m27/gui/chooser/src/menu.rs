@@ -296,15 +296,6 @@ fn key() -> Option<Pressed> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Item {
-    Other,
-    MacOs,
-    /// the other system started from here, when the firmware does not restart into it
-    Direct,
-    Restart,
-}
-
 /// Whether OpenCore is running and started us: the program that loaded us is OpenCore's, or OpenCore has left its
 /// variables for this start (volatile ones: a kept copy from another start says nothing).
 fn under_opencore() -> bool {
@@ -324,6 +315,11 @@ fn under_opencore() -> bool {
         runtime::get_variable(name, &OPENCORE, &mut buf).is_ok_and(|(_, attr)| !attr.contains(VariableAttributes::NON_VOLATILE))
     });
     by_parent || by_variable
+}
+
+/// The firmware would not let the program start: what it answers under Secure Boot.
+fn refused(status: Status) -> bool {
+    status == Status::SECURITY_VIOLATION || status == Status::ACCESS_DENIED
 }
 
 pub fn run() -> Status {
@@ -358,11 +354,11 @@ pub fn run() -> Status {
     let other = settings.as_ref().filter(|_| other_volume.is_some());
     let mut note = String::new();
     if let (None, Some(s)) = (other, settings.as_ref()) {
-        note = format!("{} was not found.", s.name);
+        note = format!("{} was not found.\nCheck that its drive is plugged in.", s.name);
     } else if settings.is_none() && unread.is_none() {
         // the installer puts this menu only where another system is, and always with settings: none, or an empty file,
         // is damage. Starting macOS would be a choice nobody made
-        note = "The start-up settings could not be read.".into();
+        note = "The start-up settings could not be read.\nRun the Anathema installer again to set them.".into();
     }
     // OpenCore is never started from here: it cannot be started twice, and stops the PC when it is
     let direct_ok = settings.as_ref().is_some_and(|s| !is_opencore(&s.path));
@@ -399,7 +395,8 @@ pub fn run() -> Status {
         note = "This PC does not restart into the other system by itself.".into();
         at = place(&items, Item::Direct).unwrap_or(at);
     } else if other.is_some() && entry.is_none() && note.is_empty() {
-        note = format!("This PC has no boot entry for {}.", settings.as_ref().map(|s| s.name.as_str()).unwrap_or_default());
+        let next = if direct_ok { "It can still be started without restarting." } else { "Choose it in the PC's boot menu." };
+        note = format!("This PC can't restart into {}.\n{next}", settings.as_ref().map(|s| s.name.as_str()).unwrap_or_default());
     }
     // a countdown only to what was chosen
     let other_ready = note.is_empty() && items[at] == Item::Other;
@@ -410,19 +407,13 @@ pub fn run() -> Status {
     }
     let name = settings.as_ref().map(|s| s.name.clone()).unwrap_or_default();
     loop {
-        let label = |i: Item| match i {
-            Item::Other => name.clone(),
-            Item::MacOs => "macOS".into(),
-            Item::Direct => format!("{name}, started from here"),
-            Item::Restart => "Restart this PC".into(),
-        };
         let mut lines: Vec<(String, bool)> = vec![];
         match left {
-            Some(t) => lines.push((format!("Starting {} in {}", label(items[at]), t.div_ceil(10)), false)),
+            Some(t) => lines.push((format!("Starting {} in {}", short(&label(items[at], &name)), t.div_ceil(10)), false)),
             None => lines.push(("Which system should start?".into(), false)),
         }
-        if !note.is_empty() {
-            lines.push((note.clone(), false));
+        for l in note.lines() {
+            lines.push((l.into(), false));
         }
         if let Some(u) = &unread {
             // two short lines: they must fit a small screen
@@ -431,12 +422,13 @@ pub fn run() -> Status {
         }
         lines.push((String::new(), false));
         for (i, item) in items.iter().enumerate() {
-            lines.push((format!("{}  {}", i + 1, label(*item)), i == at));
+            lines.push((format!("{}  {}", i + 1, label(*item, &name)), i == at));
         }
         lines.push((String::new(), false));
         lines.push(("Arrows and Enter, or the number".into(), false));
-        if items.get(at) == Some(&Item::Direct) {
-            lines.push(("Windows with BitLocker may ask for its recovery key this way.".into(), false));
+        // always the same number of lines, so that the list does not move under the person's eyes
+        if other.is_some() {
+            lines.extend(help(items.get(at).copied().unwrap_or(Item::MacOs)).map(|l| (l.into(), false)));
         }
         screen.show(&lines);
         let mut chosen = None;
@@ -477,7 +469,7 @@ pub fn run() -> Status {
             Item::MacOs => {
                 remember(None);
                 if let Some(status) = macos(&mut screen) {
-                    note = format!("macOS could not be started ({status:?}).");
+                    note = not_started("macOS", true, refused(status));
                     if !items.contains(&Item::Restart) {
                         items.push(Item::Restart);
                     }
@@ -495,18 +487,18 @@ pub fn run() -> Status {
                 let quick = if stop || by_hand { 0 } else { quick };
                 let asked = entry.map(|n| Attempt { returns: counts.0, unsure: counts.1, entry: n, blind, quick, boot: boot_count(), at });
                 if asked.is_some_and(|a| remember(Some(a)) && runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, KEPT, &a.entry.to_le_bytes()).is_ok()) {
-                    screen.show(&[(format!("Starting {name}"), false)]);
+                    screen.show(&[(format!("Starting {}", short(&name)), false)]);
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
                 }
-                note = "This PC did not take the request to restart.".into();
+                note = "This PC did not take the request to restart.\nChoose another line.".into();
             }
             Item::Direct => {
                 remember(None);
-                screen.show(&[(format!("Starting {name}"), false)]);
+                screen.show(&[(format!("Starting {}", short(&name)), false)]);
                 let path = settings.as_ref().map(|s| s.path.clone()).unwrap_or_default();
                 if let Some(v) = settings.as_ref().and_then(|s| volume(s.partition, &s.path)) {
                     if let Err(e) = start_file(v, &path) {
-                        note = format!("{name} could not be started ({:?}).", e.status());
+                        note = not_started(short(&name), false, refused(e.status()));
                     }
                 }
             }

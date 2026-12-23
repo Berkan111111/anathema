@@ -107,6 +107,56 @@ pub fn parse_unread(text: &str) -> Option<Unread> {
     (!on.is_empty()).then(|| Unread { on, old: value("why") == Some("old"), macos: value("default") == Some("macos") })
 }
 
+/// A line of the menu that can be chosen.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Item {
+    /// the other system, by restarting into it
+    Other,
+    MacOs,
+    /// the other system started right away, for a PC that does not restart into it
+    Direct,
+    Restart,
+}
+
+/// The system without its drive: "Windows" for "Windows on 500 GB Samsung drive". For the lines that have to fit a
+/// small screen; the list above or below names the drive.
+pub fn short(name: &str) -> &str {
+    name.split(" on ").next().unwrap_or(name)
+}
+
+/// What a line says. `name` is the other system as the settings call it, for example "Windows on 500 GB Samsung drive".
+pub fn label(item: Item, name: &str) -> String {
+    let text = match item {
+        Item::Other => String::from(name),
+        Item::MacOs => return "macOS".into(),
+        // the drive is named on the other line of the same system: without it this one fits a small screen
+        Item::Direct => alloc::format!("{} without restarting", short(name)),
+        Item::Restart => "Restart this PC".into(),
+    };
+    let mut c = text.chars();
+    c.next().map(|f| f.to_ascii_uppercase()).into_iter().chain(c).collect()
+}
+
+/// What the chosen line does, in two lines under the list: the two ways to the other system are only told apart by it.
+pub fn help(item: Item) -> [&'static str; 2] {
+    match item {
+        Item::Other => ["Restarts the PC, then it starts as usual.", ""],
+        Item::Direct => ["Use this if restarting brings you back here.", "Windows may then ask for its recovery key."],
+        Item::MacOs | Item::Restart => ["", ""],
+    }
+}
+
+/// What is said when a system did not start: no codes, and what to do. `refused`: the PC would not let it start,
+/// which is what Secure Boot does.
+pub fn not_started(what: &str, macos: bool, refused: bool) -> String {
+    let next = match (refused, macos) {
+        (true, _) => "Turn Secure Boot off in the PC's setup screen.",
+        (false, true) => "Restart this PC and try again.",
+        (false, false) => "Choose it in the PC's boot menu instead.",
+    };
+    alloc::format!("{what} could not be started.\n{next}")
+}
+
 /// Whether the menu counts down: only to what was chosen. `readable`: the settings were understood (of either kind).
 /// `macos`: macOS is the choice, by default or asked for this once. `other_ready`: the other system is there, has its
 /// entry, and nothing is wrong with it. `stopped`: the loop guard.
@@ -368,6 +418,31 @@ mod tests {
         assert_eq!(find_entry(&[3, 4], &[4, 9], |n| n == 9), Some(9), "outside the order");
         assert_eq!(find_entry(&[9, 4], &[4, 9], |n| n == 9 || n == 4), Some(9), "the order first");
         assert_eq!(find_entry(&[3], &[3], |_| false), None);
+    }
+
+    #[test]
+    fn the_two_ways_to_the_other_system_can_be_told_apart() {
+        let name = "Windows on 500 GB Samsung drive";
+        assert_eq!(label(Item::Other, name), name);
+        assert_eq!(label(Item::Direct, name), "Windows without restarting");
+        assert_eq!(short(name), "Windows");
+        assert_eq!(label(Item::Direct, "the system on 1 TB drive"), "The system without restarting");
+        assert_eq!(label(Item::Other, "the system on 1 TB drive"), "The system on 1 TB drive");
+        assert!(help(Item::Other)[0].contains("Restarts") && help(Item::Direct)[0].contains("brings you back"));
+        // the simulator finds the countdown by " in ": no line under the list may have it
+        for item in [Item::Other, Item::MacOs, Item::Direct, Item::Restart] {
+            assert!(help(item).iter().all(|l| !l.contains(" in ") && l.len() <= 45), "{item:?}");
+        }
+    }
+
+    #[test]
+    fn a_system_that_did_not_start_is_said_without_codes() {
+        for (macos, refused) in [(false, false), (false, true), (true, false), (true, true)] {
+            let said = not_started("Windows", macos, refused);
+            assert!(said.starts_with("Windows could not be started.\n"), "{said}");
+            assert!(!said.contains('_') && !said.contains('('), "{said}");
+            assert_eq!(said.contains("Secure Boot"), refused);
+        }
     }
 
     #[test]
