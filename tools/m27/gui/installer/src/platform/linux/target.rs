@@ -797,6 +797,8 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
     // with another system in this PC the loader goes to its own path: a firmware makes an entry of its own for a drive
     // that has a file at the removable path, and many put that entry first
     let other = scan(&target.disk, &target.place);
+    // the boot entries, minutes from now, have to fit the files written here
+    *BESIDE.lock().unwrap() = Some((target.unique[0], other.clone()));
     if let Scan::Named(o) = &other {
         // the loader moves beside the menu; the menu takes the removable path and has the person's choice
         let pending = Path::new(mnt).join("anathema").join(LOADER_PENDING);
@@ -985,7 +987,9 @@ fn forget_entries(partitions: &[[u8; 16]], note: Note) {
 /// itself through the removable path. With another system: the order the person chose, and nothing for one start.
 fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
     let ours = crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: target.unique[0] };
-    let other = scan(&target.disk, &target.place);
+    // what the files on the boot partition were written for. Looking again could give another answer (a drive plugged in
+    // or gone since), and an entry for a start menu that is not there starts nothing
+    let other = BESIDE.lock().unwrap().clone().filter(|(id, _)| *id == target.unique[0]).map(|(_, s)| s).unwrap_or_else(|| scan(&target.disk, &target.place));
     let result = with_efivars(|vars| {
         // what was there before, for anyone who has to put it back by hand: the log is copied to the USB drive
         for line in efi::snapshot(vars) {
@@ -1038,6 +1042,10 @@ pub fn last_outcome() -> Option<Outcome> {
     OUTCOME.lock().unwrap().clone()
 }
 
+/// What `write_system` found, for the boot partition with this id.
+static BESIDE: std::sync::Mutex<Option<([u8; 16], Scan)>> = std::sync::Mutex::new(None);
+
+#[derive(Clone)]
 struct Found {
     /// "Windows on Samsung SSD 870"
     name: String,
@@ -1045,6 +1053,7 @@ struct Found {
     loader: efi::Loader,
 }
 
+#[derive(Clone)]
 enum Scan {
     None,
     Named(Box<Found>),
