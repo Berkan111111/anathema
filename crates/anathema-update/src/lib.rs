@@ -8,6 +8,7 @@ pub mod app;
 pub mod blockdev;
 pub mod drivers;
 pub mod esp;
+pub mod logs;
 pub mod manifest;
 pub mod revoked;
 pub mod state;

@@ -749,12 +749,28 @@ impl<'a> Updater<'a> {
                 }
             }
         }
+        reqs.sort();
+        // Handing over logs is not an update job: it must not stand in the way of confirming one.
+        let mut out = Vec::new();
+        reqs.retain(|(_, p, body)| {
+            let v: Option<Value> = serde_json::from_slice(body).ok();
+            if v.as_ref().and_then(|v| v["action"].as_str()) != Some("export-logs") {
+                return true;
+            }
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let owner = owner_of(p);
+            let _ = fs::remove_file(p);
+            out.push(match owner {
+                Some(uid) => self.export_logs(&name, uid),
+                None => Outcome::Failed,
+            });
+            false
+        });
         if reqs.is_empty() {
             self.recover_app();
-            return vec![self.confirm()];
+            out.push(self.confirm());
+            return out;
         }
-        reqs.sort();
-        let mut out = Vec::new();
         for (_, p, body) in reqs {
             let _ = fs::remove_file(&p);
             let v: Option<Value> = serde_json::from_slice(&body).ok();
@@ -789,6 +805,17 @@ impl<'a> Updater<'a> {
         self.log("unrecognised request");
         self.set("failed", "apply", "", "verify", 0.0, "That request was not understood.");
         Outcome::Failed
+    }
+}
+
+fn owner_of(p: &Path) -> Option<u32> {
+    let m = fs::symlink_metadata(p).ok()?;
+    #[cfg(unix)]
+    return Some(std::os::unix::fs::MetadataExt::uid(&m));
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        Some(0)
     }
 }
 
