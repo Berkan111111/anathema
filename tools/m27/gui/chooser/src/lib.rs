@@ -247,6 +247,12 @@ impl Attempt {
     }
 }
 
+/// The number for a new boot entry: in no entry, and not listed by the boot order or BootNext, which can still name one
+/// that is gone (a new entry with that number would take over its place).
+pub fn new_number(taken: &[u16]) -> Option<u16> {
+    (0..=u16::MAX).find(|n| !taken.contains(n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,5 +413,11 @@ mod tests {
         let a = attempt(1, 2, Some(9), None);
         assert_eq!(Attempt::read(&a.bytes()), Some(a));
         assert_eq!(Attempt::read(b"old"), None);
+    }
+
+    #[test]
+    fn a_new_entry_never_takes_a_number_that_is_spoken_for() {
+        assert_eq!(new_number(&[1, 0, 3]), Some(2));
+        assert_eq!(new_number(&[]), Some(0));
     }
 }

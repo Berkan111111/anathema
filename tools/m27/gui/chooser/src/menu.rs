@@ -56,8 +56,14 @@ fn volume(partition: [u8; 16]) -> Option<Handle> {
 }
 
 fn variable(name: &uefi::CStr16, vendor: &VariableVendor) -> Option<Vec<u8>> {
-    let mut buf = [0u8; 1024];
-    runtime::get_variable(name, vendor, &mut buf).ok().map(|(d, _)| d.to_vec())
+    // any size: an entry that starts a Linux kernel holds its whole command line
+    runtime::get_variable_boxed(name, vendor).ok().map(|(d, _)| d.into_vec())
+}
+
+const KEPT: VariableAttributes = VariableAttributes::NON_VOLATILE.union(VariableAttributes::BOOTSERVICE_ACCESS).union(VariableAttributes::RUNTIME_ACCESS);
+
+fn words(v: &[u8]) -> Vec<u16> {
+    v.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
 }
 
 /// Gives every device its drivers. A firmware in a hurry (Fast Boot) does that only for the drive it starts from: the
@@ -87,10 +93,12 @@ fn boot_name(n: u16) -> CString16 {
     CString16::try_from(format!("Boot{n:04X}").as_str()).unwrap()
 }
 
-/// The other system's own boot entry: the one that starts exactly its file. Looked for in the order first.
+/// The other system's own boot entry: the one that starts exactly its file. Looked for in the order first, then among
+/// the entries the order does not list.
 fn entry_for(s: &Settings) -> Option<u16> {
-    let order: Vec<u16> = variable(cstr16!("BootOrder"), &VariableVendor::GLOBAL_VARIABLE).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-    order.into_iter().find(|n| {
+    let mut all = words(&variable(cstr16!("BootOrder"), &VariableVendor::GLOBAL_VARIABLE).unwrap_or_default());
+    all.extend(entry_numbers());
+    all.into_iter().find(|n| {
         variable(&boot_name(*n), &VariableVendor::GLOBAL_VARIABLE).is_some_and(|v| {
             // attributes (4), path list length (2), the label, then the device path
             let Some(len) = v.get(4..6).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize) else { return false };
@@ -120,6 +128,50 @@ fn entry_for(s: &Settings) -> Option<u16> {
     })
 }
 
+fn entry_numbers() -> Vec<u16> {
+    let name = |k: uefi::runtime::VariableKey| {
+        let name = k.name.to_u16_slice().to_vec();
+        let name = String::from_utf16(&name).ok()?;
+        name.strip_prefix("Boot").filter(|h| h.len() == 4 && k.vendor == VariableVendor::GLOBAL_VARIABLE).and_then(|h| u16::from_str_radix(h, 16).ok())
+    };
+    runtime::variable_keys().filter_map(|k| k.ok()).filter_map(name).collect()
+}
+
+/// Makes the other system's boot entry again when the PC has lost it (its settings were reset, or its firmware was
+/// updated), at the end of the boot order. Without it that system could only be started from here, which BitLocker
+/// notices, and never by itself.
+fn make_entry(s: &Settings, device: Handle) -> Option<u16> {
+    let path = boot::open_protocol_exclusive::<DevicePath>(device).ok()?;
+    let mut list: Vec<u8> = vec![];
+    // as every system's installer writes it: the partition, then the file
+    let disk = path.node_iter().find(|n| n.device_type() == DeviceType::MEDIA && n.sub_type() == DeviceSubType::MEDIA_HARD_DRIVE)?;
+    list.extend([4, 1]);
+    list.extend((disk.data().len() as u16 + 4).to_le_bytes());
+    list.extend(disk.data());
+    let file: Vec<u8> = s.path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    list.extend([4, 4]);
+    list.extend((file.len() as u16 + 4).to_le_bytes());
+    list.extend(file);
+    list.extend([0x7f, 0xff, 4, 0]);
+    let mut v = 1u32.to_le_bytes().to_vec();
+    v.extend((list.len() as u16).to_le_bytes());
+    let label = if s.path.to_ascii_lowercase().ends_with("\\bootmgfw.efi") { "Windows Boot Manager" } else { s.name.as_str() };
+    v.extend(label.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    v.extend(list);
+    let global = &VariableVendor::GLOBAL_VARIABLE;
+    let mut order = words(&variable(cstr16!("BootOrder"), global).unwrap_or_default());
+    let mut taken = entry_numbers();
+    taken.extend(&order);
+    taken.extend(words(&variable(cstr16!("BootNext"), global).unwrap_or_default()));
+    let n = new_number(&taken)?;
+    runtime::set_variable(&boot_name(n), global, KEPT, &v).ok()?;
+    order.push(n);
+    let bytes: Vec<u8> = order.iter().flat_map(|n| n.to_le_bytes()).collect();
+    // an entry outside the order still works for BootNext on most PCs
+    let _ = runtime::set_variable(cstr16!("BootOrder"), global, KEPT, &bytes);
+    Some(n)
+}
+
 /// Loads a program from a volume by its full device path, so that it knows which volume it is on, and starts it.
 fn start_file(device: Handle, path: &str) -> uefi::Result {
     let base = boot::open_protocol_exclusive::<DevicePath>(device)?;
@@ -145,8 +197,6 @@ fn now() -> Option<u64> {
 fn last_attempt() -> Option<Attempt> {
     Attempt::read(&variable(cstr16!("AnathemaStart"), &OURS)?)
 }
-
-const KEPT: VariableAttributes = VariableAttributes::NON_VOLATILE.union(VariableAttributes::BOOTSERVICE_ACCESS).union(VariableAttributes::RUNTIME_ACCESS);
 
 /// Remembers an attempt, or with None forgets it. False when the firmware would not keep it.
 fn remember(a: Option<Attempt>) -> bool {
@@ -316,7 +366,7 @@ pub fn run() -> Status {
     }
     // OpenCore is never started from here: it cannot be started twice, and stops the PC when it is
     let direct_ok = settings.as_ref().is_some_and(|s| !is_opencore(&s.path));
-    let entry = other.and_then(entry_for);
+    let entry = other.and_then(|s| entry_for(s).or_else(|| make_entry(s, other_volume?)));
     let mut items: Vec<Item> = vec![];
     if other.is_some() {
         if entry.is_some() {
