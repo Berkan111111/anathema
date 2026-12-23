@@ -645,6 +645,37 @@ fn a_full_name_the_core_would_refuse_is_refused_on_the_account_screen() {
     assert_eq!(st.app.screen, Screen::Install);
 }
 
+/// Apple's own names are taken in any spelling: the drive does not tell Shared from shared, and the core would stop at the
+/// very end.
+#[test]
+fn a_user_name_macos_has_already_is_refused_on_the_account_screen() {
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account_as(&mut st, "Shared");
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("User name"));
+    st.key(Key::End, 0.05);
+    st.type_text("1");
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Install);
+}
+
+fn confirm_and_fill_account_as(st: &mut Stage, user: &str) {
+    assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase and install"));
+    assert!(st.click("User name"));
+    st.type_text(user);
+    assert!(st.click("Full name"));
+    st.type_text("Ada Lovelace");
+    assert!(st.click("Password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Repeat password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Install"));
+}
+
 // ---- installing beside other systems, starting over, the log on the stick, a blank USB drive -------------------------
 
 /// A taller window, for the scenarios that list more drives than fit in 800 pixels.

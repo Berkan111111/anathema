@@ -134,7 +134,7 @@ impl App {
     pub(crate) fn keyboard_dialog(&mut self, ctx: &egui::Context, escape: bool) {
         let mut close = escape;
         w::modal(ctx, "keyboard", "Keyboard layout", 500.0, |ui| {
-            w::para(ui, Type::Small, INK2, "Choose the layout printed on your keys. The installer uses it at once. macOS will start with the US layout until you change it in System Settings.");
+            w::para(ui, Type::Small, INK2, "Choose the layout printed on your keys. The installer uses it at once, and macOS starts with the same layout or the one most like it.");
             let r = Field::new("Search").hint("for example German").width(452.0).no_line().show(ui, &mut self.kb_filter);
             if self.take_focus("Search") {
                 r.request_focus();
@@ -920,7 +920,7 @@ impl App {
         let user_ok = u.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && u.len() <= 31 && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         let user = if !user_ok {
             Some("Start with a letter. Use up to 31 letters, numbers or underscores.")
-        } else if ["root", "daemon", "nobody", "admin", "guest", "wheel", "staff"].contains(&u.as_str()) {
+        } else if ["root", "daemon", "nobody", "shared", "admin", "guest", "wheel", "staff"].contains(&u.to_ascii_lowercase().as_str()) {
             Some("macOS keeps that name for itself. Choose another.")
         } else {
             None
@@ -1004,16 +1004,12 @@ impl App {
         });
         w::tick(ui, &mut self.show_password, "Show the passwords");
         // by the fields, where it is read while typing
-        if !crate::keymap::same_on_us(&self.layout_id, &self.password) {
-            w::para(ui, Type::Small, RED, "Some characters in this password are on other keys in the US layout, which macOS starts with. You may not be able to type it at the first login.");
+        if !crate::keymap::same_on_macos(&self.layout_id, &self.password) {
+            w::para(ui, Type::Small, RED, "macOS may have some characters of this password on other keys, so you might not be able to log in with it. To be sure, use other characters.");
         }
         w::rule(ui);
         let name = crate::keymap::find(&self.layout_id).map(|l| l.name).unwrap_or("English (US)");
-        if self.layout_id == "us" {
-            w::para(ui, Type::Small, INK2, format!("Your password stays on this PC. It is never saved or logged. You are typing with the {name} keyboard layout."));
-        } else {
-            w::para(ui, Type::Small, INK2, format!("Your password stays on this PC. It is never saved or logged. You are typing with {name}. macOS will log you in with the US layout. Use letters and numbers that are in the same place on both, or check your password with Show the passwords."));
-        }
+        w::para(ui, Type::Small, INK2, format!("Your password stays on this PC. It is never saved or logged. You are typing with the {name} keyboard layout."));
         if w::link(ui, "Change the keyboard layout").clicked() {
             self.kb_filter.clear();
             self.dialog = Dialog::Keyboard;
@@ -1156,8 +1152,7 @@ impl App {
                 w::numbered(ui, 1, "Restart, and take out the installer’s USB drive.", "Pull it out when the screen goes dark, so the PC starts from its own drive. If you started over the network, there is nothing to remove.");
             }
             w::numbered(ui, 2, "Give the first start a few minutes.", "macOS sets itself up the first time. The screen may stay on the progress bar for a while.");
-            let us = self.layout_id == "us";
-            w::numbered(ui, 3, &format!("Log in as {user}."), if us { "Use the password you chose here." } else { "Use the password you chose here. macOS starts with the US keyboard layout until you change it in System Settings, so some keys may type other characters than they did here." });
+            w::numbered(ui, 3, &format!("Log in as {user}."), "Use the password you chose here.");
         });
         if matches!(i.place, Place::Beside(_)) {
             w::para(ui, Type::Small, INK2, &after_beside_text(i.boot_entry.as_ref()));

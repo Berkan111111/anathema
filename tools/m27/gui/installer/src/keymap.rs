@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 const DATA: &str = include_str!("../assets/keymaps/keymaps.txt");
+const ON_MACOS: &str = include_str!("../assets/keymaps/on-macos.txt");
 const DEAD: u32 = 0x110000;
 
 pub struct Layout {
@@ -56,11 +57,10 @@ pub fn find(id: &str) -> Option<&'static Layout> {
     layouts().iter().find(|l| l.id == id)
 }
 
-/// Whether every character of `text` is typed with the same key and Shift on this layout as on the US one, which is what
-/// macOS starts with. A character the US layout cannot type at all does not.
-pub fn same_on_us(layout: &str, text: &str) -> bool {
-    let (Some(here), Some(us)) = (find(layout), find("us")) else { return true };
-    text.chars().all(|c| c == ' ' || us.keys.iter().any(|(code, lv)| (0..2).any(|i| lv[i] == c as u32 && here.keys.get(code).is_some_and(|x| x[i] == c as u32))))
+/// Whether every character of `text` is on the same key in macOS, which starts with its own layout for this one.
+pub fn same_on_macos(layout: &str, text: &str) -> bool {
+    let same = ON_MACOS.lines().find_map(|l| l.split_once('\t').filter(|(id, _)| *id == layout)).map_or("", |(_, chars)| chars);
+    text.chars().all(|c| c == ' ' || same.contains(c))
 }
 
 /// A short tag for the layout, as printed on a status line ("US", "DE").
@@ -183,13 +183,18 @@ mod tests {
     }
 
     #[test]
-    fn characters_that_move_are_told_from_those_that_stay() {
-        assert!(same_on_us("de", "Abc 123"));
-        assert!(!same_on_us("de", "lazy"), "y and z change places");
-        assert!(!same_on_us("de", "a@b"), "AltGr Q here, Shift 2 there");
-        assert!(!same_on_us("fr", "a"), "the key that types q on US");
-        assert!(!same_on_us("de", "é"));
-        assert!(same_on_us("us", "P@ss w0rd!"));
+    fn a_password_is_compared_with_the_keys_of_macos() {
+        assert!(same_on_macos("us", "P@ss w0rd! ~`<>\\|"));
+        assert!(same_on_macos("de", "lazy Größe 123 a@b{}"));
+        assert!(!same_on_macos("de", "a<b"), "beside the left Shift here, left of 1 there");
+        assert!(!same_on_macos("de", "é"), "typed with a dead key");
+        assert!(same_on_macos("fr", "azerty 42 é") && same_on_macos("cz", "ěšč řžý"));
+        assert!(!same_on_macos("hu", "2026"), "0 is left of 1 on a Hungarian keyboard");
+        assert!(!same_on_macos("de:neo", "hallo"), "macOS has no such layout");
+        assert!(same_on_macos("xx", "") && !same_on_macos("xx", "a"));
+        for l in layouts() {
+            assert!(ON_MACOS.lines().any(|x| x.split('\t').next() == Some(l.id)), "{}", l.id);
+        }
     }
 
     #[test]
