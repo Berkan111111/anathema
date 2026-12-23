@@ -1101,6 +1101,8 @@ fn scan(target: &Disk, place: &Place) -> Scan {
         // a drive that was changed from GPT to MBR often still has the old GPT: what its MBR says counts
         let mut first = [0u8; 512];
         let entries = if dev.read_exact_at(&mut first, 0).is_ok() && mbr_has_replaced_the_gpt(&first) { vec![] } else { entries };
+        // 4096-byte sectors: not read in this version, and never called empty
+        let large_sectors = gpt::has_4k_table(&dev);
         if starts_in_bios_mode(&entries) && d.bus != Bus::Usb {
             unclear.get_or_insert_with(|| (d.friendly(), true));
         }
@@ -1113,7 +1115,7 @@ fn scan(target: &Disk, place: &Place) -> Scan {
         if nothing_there {
             let mut first = [0u8; 512];
             let read = dev.read_exact_at(&mut first, 0).map(|_| first);
-            let something = !d.parts.is_empty() || d.unrecognised;
+            let something = !d.parts.is_empty() || d.unrecognised || large_sectors;
             // (not a USB drive: it is taken out again, and nothing on it is what this PC starts)
             match without_gpt(read.ok(), something && d.bus != Bus::Usb, !d.systems.is_empty() && d.bus != Bus::Usb) {
                 Looks::Nothing => {}
@@ -1369,6 +1371,31 @@ mod tests {
         assert!(starts_in_bios_mode(&[bios.clone(), linux.clone(), e(ESP_GUID, NAME_ESP)]), "ours beside it changes nothing");
         assert!(!starts_in_bios_mode(&[bios, linux.clone(), e(ESP_GUID, "EFI")]), "it has an EFI partition: that one is searched");
         assert!(!starts_in_bios_mode(&[linux]) && !starts_in_bios_mode(&[]), "a data drive");
+    }
+
+    #[test]
+    fn a_drive_with_4096_byte_sectors_could_not_be_read_and_is_never_no_system() {
+        // a GPT with an EFI partition, everything counted in 4096 bytes
+        let mut d = vec![0u8; 64 * 4096];
+        (d[450], d[510], d[511]) = (0xee, 0x55, 0xaa);
+        d[4096..4104].copy_from_slice(b"EFI PART");
+        d[4096 + 72..4096 + 80].copy_from_slice(&2u64.to_le_bytes());
+        d[4096 + 80..4096 + 84].copy_from_slice(&128u32.to_le_bytes());
+        d[4096 + 84..4096 + 88].copy_from_slice(&128u32.to_le_bytes());
+        d[8192..8208].copy_from_slice(&[0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b]);
+        let path = std::env::temp_dir().join(format!("anathema-4k-{}", std::process::id()));
+        fs::write(&path, &d).unwrap();
+        let f = File::open(&path).unwrap();
+        assert!(gpt::entries_to_look_at(&f, d.len() as u64 / SECTOR).is_empty());
+        assert!(gpt::has_4k_table(&f));
+        let _ = fs::remove_file(&path);
+        // that alone is enough, whatever the drive list says about it
+        assert_eq!(without_gpt(d[..512].try_into().ok(), true, false), Looks::Unread);
+        // the same bytes on a drive with 512-byte sectors are the middle of its table
+        d[4096..4104].fill(0);
+        fs::write(&path, &d).unwrap();
+        assert!(!gpt::has_4k_table(&File::open(&path).unwrap()));
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

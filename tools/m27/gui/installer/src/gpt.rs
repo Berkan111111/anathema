@@ -323,14 +323,13 @@ pub fn others_unchanged(before: &Table, after: &Table, except: &[u32], added: &[
 /// The entries of a drive's partition table for LOOKING only, never for writing: from whichever copy has its signature,
 /// without the checks `read_table` makes. A drive whose two copies differ (a system cloned to a larger drive) or that
 /// has no protective MBR still has its systems, and they must not be overlooked.
+///
+/// Only for 512-byte sectors. A drive with larger ones (`has_4k_table`) shows nothing here, and is one that could not be read.
 pub fn entries_to_look_at(f: &std::fs::File, sectors: u64) -> Vec<Entry> {
     use std::os::unix::fs::FileExt;
-    // `sectors` counts 512 bytes. A drive with 4096-byte sectors has its header at byte 4096, and everything in the table
-    // is counted in those
-    for (unit, lba) in [SECTOR, 4096].into_iter().flat_map(|unit| [(unit, 1), (unit, (sectors.saturating_mul(SECTOR) / unit).saturating_sub(1))]) {
-        let sectors = sectors.saturating_mul(SECTOR) / unit;
+    for lba in [1, sectors.saturating_sub(1)] {
         let mut h = [0u8; 512];
-        if f.read_exact_at(&mut h, lba * unit).is_err() || &h[..8] != b"EFI PART" {
+        if f.read_exact_at(&mut h, lba * SECTOR).is_err() || &h[..8] != b"EFI PART" {
             continue;
         }
         let at = u64::from_le_bytes(h[72..80].try_into().unwrap_or_default());
@@ -340,7 +339,7 @@ pub fn entries_to_look_at(f: &std::fs::File, sectors: u64) -> Vec<Entry> {
             continue;
         }
         let mut all = vec![0u8; count * size];
-        if f.read_exact_at(&mut all, at * unit).is_err() {
+        if f.read_exact_at(&mut all, at * SECTOR).is_err() {
             continue;
         }
         let found: Vec<Entry> = all.chunks_exact(size).enumerate().filter(|(_, e)| e[..16].iter().any(|&b| b != 0)).map(|(i, e)| read_entry(i as u32 + 1, &e[..ENTRY])).collect();
@@ -349,6 +348,14 @@ pub fn entries_to_look_at(f: &std::fs::File, sectors: u64) -> Vec<Entry> {
         }
     }
     vec![]
+}
+
+/// Whether a drive has a GPT in 4096-byte sectors: its header is at byte 4096. (With 512-byte sectors that place is in
+/// the middle of the table.)
+pub fn has_4k_table(f: &std::fs::File) -> bool {
+    use std::os::unix::fs::FileExt;
+    let mut h = [0u8; 8];
+    f.read_exact_at(&mut h, 4096).is_ok() && &h == b"EFI PART"
 }
 
 #[cfg(test)]
@@ -405,16 +412,14 @@ mod tests {
         mbr[510] = 0x55;
         mbr[511] = 0xaa;
         assert_eq!(looked("mbr", &mbr), 0);
-        // 4096-byte sectors: the header at byte 4096, the table at block 2, its numbers in blocks
+        // 4096-byte sectors: the header at byte 4096, the table at block 2. Known for what it is, and not read
         let mut big = vec![0u8; 128 * 512];
         big[4096..4104].copy_from_slice(b"EFI PART");
         big[4096 + 72..4096 + 80].copy_from_slice(&2u64.to_le_bytes());
         big[4096 + 80..4096 + 84].copy_from_slice(&4u32.to_le_bytes());
         big[4096 + 84..4096 + 88].copy_from_slice(&128u32.to_le_bytes());
         big[8192..8208].copy_from_slice(&guid_bytes(ESP_GUID));
-        big[8192 + 32..8192 + 40].copy_from_slice(&6u64.to_le_bytes());
-        big[8192 + 40..8192 + 48].copy_from_slice(&9u64.to_le_bytes());
-        assert_eq!(looked("4k", &big), 1);
+        assert_eq!(looked("4k", &big), 0);
         // a drive that gives read errors
         let path = std::env::temp_dir().join(format!("anathema-noread-{}", std::process::id()));
         let f = std::fs::File::create(&path).unwrap();
