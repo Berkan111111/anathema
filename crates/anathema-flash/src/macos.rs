@@ -56,6 +56,14 @@ pub fn unavailable() -> Failure {
     Failure::new("macos-unavailable", "This version cannot add a copy of macOS to the drive.", "Nothing was written. Leave the copy out.")
 }
 
+/// Another copy than the installer on the drive looks for would be downloaded and written for nothing.
+pub fn check_fit(needs: &crate::download::Needs, m: &Manifest) -> Result<(), Failure> {
+    if needs.takes_copy(&m.id) {
+        return Ok(());
+    }
+    Err(texts::macos_other_copy())
+}
+
 pub fn pack_path(cache: &Path, m: &Manifest) -> PathBuf {
     cache.join(format!("macos-{}.pack", m.build))
 }

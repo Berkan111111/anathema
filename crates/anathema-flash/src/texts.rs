@@ -51,6 +51,16 @@ pub fn download(code: &str) -> Failure {
     Failure::new(code, "The installer couldn't be downloaded.", "Nothing was written to any drive. Check your internet connection and try again. What was already downloaded is kept.")
 }
 
+/// code app-old
+pub fn app_too_old() -> Failure {
+    Failure::new("app-old", "This app is too old for the newest installer.", "Nothing was written to any drive. Get the new app from anathema.summyt.net/download and open it.")
+}
+
+/// code macos-other
+pub fn macos_other_copy() -> Failure {
+    Failure::new("macos-other", "This app's copy of macOS doesn't go with the installer.", "Nothing was written to the USB drive. Get the new app from anathema.summyt.net/download, or leave the copy out.")
+}
+
 /// code disks
 pub fn no_listing() -> Failure {
     let hint = if cfg!(target_os = "macos") {

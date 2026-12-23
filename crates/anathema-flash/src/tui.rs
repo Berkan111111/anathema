@@ -23,7 +23,7 @@ const EMBER: Color = Color::Rgb(0xFF, 0x45, 0x3A);
 enum Msg {
     Ev(Event),
     Disks(Vec<serde_json::Value>),
-    Fetched(Result<(PathBuf, String), Failure>),
+    Fetched(Result<anathema_flash::download::Fetched, Failure>),
     MacosFetched(Result<PathBuf, Failure>),
     Wrote(Result<(), String>),
 }
@@ -281,8 +281,10 @@ fn handle(app: &mut App, m: Msg) {
             };
             app.list.select(keep);
         }
-        Msg::Fetched(Ok(img)) => {
-            app.image = Some(img);
+        Msg::Fetched(Ok(f)) => {
+            // a copy of macOS the installer would not use is not offered
+            app.manifest = app.manifest.take().filter(|m| macos::check_fit(&f.needs, m).is_ok());
+            app.image = Some((f.path, f.sha256));
             app.screen = Screen::Pick;
             refresh(app);
         }
@@ -329,7 +331,7 @@ fn key(app: &mut App, code: KeyCode) -> Option<i32> {
             app.screen = Screen::Fetch;
             let (tx, cache, v, b) = (app.tx.clone(), app.cache.clone(), app.version.clone(), app.base.clone());
             std::thread::spawn(move || {
-                let r = flow::fetch(v.as_deref(), b.as_deref(), &cache, &mut Forward(tx.clone())).map(|f| (f.path, f.sha256));
+                let r = flow::fetch(v.as_deref(), b.as_deref(), &cache, &mut Forward(tx.clone()));
                 let _ = tx.send(Msg::Fetched(r));
             });
         }
