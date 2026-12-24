@@ -134,7 +134,7 @@ if [ "${RUST:-0}" = 1 ]; then
         (cd "${!side}" && while IFS= read -r f; do mkdir -p "$work/tree/$(dirname "$f")"; cp -pP "$f" "$work/tree/$f"; done <"$out/$side/files")
         export RUSTFLAGS="--remap-path-prefix=$work/tree=/anathema --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
         if (cd "$work/tree" && CARGO_TARGET_DIR=$work/target cargo build -q --release --locked -p anathema-core && CARGO_TARGET_DIR=$work/target tools/build-loader.sh --locked -q &&
-            cd tools/m27/gui/chooser && CARGO_TARGET_DIR=$work/target-menu cargo build -q --release --locked --target x86_64-unknown-uefi) >"$out/$side/cargo.log" 2>&1; then
+            cd tools/m27/gui/chooser && RUSTFLAGS="-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE $RUSTFLAGS" CARGO_TARGET_DIR=$work/target-menu cargo build -q --release --locked --target x86_64-unknown-uefi) >"$out/$side/cargo.log" 2>&1; then
             cp "$work/target/release/anathema-core" "$work/target/x86_64-unknown-uefi/release/anathema-xboot.efi" "$out/$side/programs/"
             cp "$work/target-menu/x86_64-unknown-uefi/release/anathema-start-menu.efi" "$out/$side/programs/"
             "$work/target/release/anathema-core" licenses >"$out/$side/licenses.txt"
