@@ -199,7 +199,7 @@ pub fn wrap(text: &str) -> alloc::vec::Vec<String> {
 /// which is what Secure Boot does.
 pub fn not_started(what: &str, macos: bool, refused: bool) -> String {
     let next = match (refused, macos) {
-        (true, _) => "Turn Secure Boot off in the PC's setup screen.",
+        (true, _) => "If Windows uses BitLocker, save its recovery key first. Then turn Secure Boot off in the PC's setup screen.",
         (false, true) => "Restart this PC and try again.",
         (false, false) => "Choose it in the PC's boot menu instead.",
     };
