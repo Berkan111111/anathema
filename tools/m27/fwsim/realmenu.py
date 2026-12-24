@@ -31,20 +31,25 @@ CASES = {
     # the drive with the menu goes first; then what can be wrong with the restart
     "by-drive": dict(quirks="by-drive", plan="aaa2a", want="OOOAO"),
     "updates-of-windows": dict(quirks="by-drive+quick", plan="aaaaaa", want="OOOOOO"),
-    "no-clock": dict(quirks="by-drive+no-clock", plan="a" * 13, want="O" * 13),
-    "stopped-clock": dict(quirks="by-drive+same-clock+count-same", plan="aaaaa", want="OOOOO"),
+    # without a clock the menu waits after ten restarts, whatever the counter says, until somebody picks
+    "no-clock": dict(quirks="by-drive+no-clock", plan="a" * 13, want="O" * 10 + "WWW"),
+    # neither clock nor counter: three restarts that nothing can tell apart, then it waits
+    "stopped-clock": dict(quirks="by-drive+same-clock+count-same", plan="aaaaa", want="OOOWW"),
     "next-ignored": dict(quirks="by-drive+ignore-next", plan="aea", want="WOW"),
     "next-ignored-slow-start": dict(quirks="by-drive+ignore-next+slow-return", plan="a", want="W"),
     "next-ignored-no-clock": dict(quirks="by-drive+ignore-next+no-clock+count-error", plan="a", want="W"),
     "next-ignored-stopped-clock": dict(quirks="by-drive+ignore-next+same-clock+count-same", plan="a", want="W"),
+    # picked once, the restart comes back: with macOS as the default the first return already says so and waits
     "next-ignored-macos-first": dict(quirks="by-drive+ignore-next", first="macos", plan="a1", want="AW"),
-    "next-kept-macos-first": dict(quirks="by-drive+keep-next", first="macos", plan="a1aa", want="AOAA"),
+    # this board never clears BootNext, so after one pick it starts the other system by itself: our menu is not run
+    "next-kept-macos-first": dict(quirks="by-drive+keep-next", first="macos", plan="a1aa", want="AOOO"),
     # the other system's entry
     "entry-deleted": dict(quirks="by-drive", plan="aa", want="OO", spoil="entry"),
     "entry-outside-the-order": dict(quirks="by-drive", plan="aa", want="OO", spoil="unlist"),
     "entry-larger-than-1-kib": dict(quirks="by-drive", system="linux", plan="aa", want="OO", spoil="large"),
     "entries-deleted-at-every-start": dict(quirks="by-drive+drop-all+keep-asked", plan="a" * 8, want="O" * 8),
-    "entries-deleted-even-the-one-asked-for": dict(quirks="by-drive+drop-all", plan="aa", want="WW"),
+    # the board still follows BootNext to the entry it has just dropped: what was asked for starts
+    "entries-deleted-even-the-one-asked-for": dict(quirks="by-drive+drop-all", plan="aa", want="OO"),
     "entry-outside-the-order-ignored": dict(quirks="by-drive+next-listed-only", plan="aa", want="OO", spoil="entry"),
     "everything-forgotten": dict(quirks="cmos+by-drive", plan="ara", want="OOO"),
     "opencore-entry-deleted": dict(quirks="by-drive", system="opencore-named", plan="aa", want="OO", spoil="entry"),
@@ -55,7 +60,7 @@ CASES = {
     "settings-gone": dict(quirks="by-drive", plan="aa", want="WW", spoil="settings-gone"),
     "settings-empty": dict(quirks="by-drive", plan="aa", want="WW", spoil="settings-empty"),
     "settings-garbage": dict(quirks="by-drive", plan="aa", want="WW", spoil="settings-garbage"),
-    # an update helper of beta1 wrote its loader over the menu: a firmware that picks our drive gets macOS
+    # an old updater's loader is where the menu was, and this board starts that file of the drive itself: macOS
     "loader-over-the-menu": dict(quirks="by-drive", plan="aa", want="AA", spoil="old-updater"),
     # two Windows boot partitions, each on its own drive. "other" is the one with Windows behind it, "stale" was left by
     # a Windows that is gone: it starts, and then shows Microsoft's error. drives: in the order of the ports. listed:
@@ -86,7 +91,8 @@ CASES = {
     "two-windows-asked-only-stale-has-entry": dict(quirks="by-drive", drives=["other", "stale"], listed=["stale"], behind={}, pick="other", plan="a1d", want="OOO"),
     "two-windows-asked-no-entries": dict(quirks="by-drive", drives=["other", "stale"], listed=[], behind={}, pick="other", plan="a1d", want="OOO"),
 }
-# by-drive goes by port when it sees a PC for the first time: ours has to be there first, or the menu never runs
+# A board that goes by drive starts the drive on the first port: ours goes there. With the other drive there, such a
+# board starts that system by itself, our menu never runs, and a case tests nothing
 for c in CASES.values():
     if "by-drive" in c["quirks"]:
         c.setdefault("layout", "two-ours-first")
