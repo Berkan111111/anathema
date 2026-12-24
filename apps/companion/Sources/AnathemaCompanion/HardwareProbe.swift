@@ -18,7 +18,7 @@ struct RealHardwareProbe: HardwareProbe {
     func snapshot(info: SystemInfo, appVersion: String) -> PCSnapshot {
         var s = PCSnapshot()
         s.macOSVersion = info.macOSVersion; s.macOSBuild = info.macOSBuild
-        s.anathema = info.install?.system ?? SystemInfo.unknown
+        s.anathema = info.install.map { InstallInfo.shown($0.system) } ?? SystemInfo.unknown
         s.app = appVersion; s.build = info.install?.build ?? SystemInfo.unknown
         s.loader = info.loader; s.drivers = info.drivers; s.core = info.core
         s.processor = Native.sysctlString("machdep.cpu.brand_string") ?? SystemInfo.unknown
@@ -218,7 +218,7 @@ struct MockHardwareProbe: HardwareProbe {
 
     func snapshot(info: SystemInfo, appVersion: String) -> PCSnapshot {
         var s = PCSnapshot()
-        s.macOSVersion = info.macOSVersion; s.macOSBuild = info.macOSBuild; s.anathema = info.install?.system ?? SystemInfo.unknown
+        s.macOSVersion = info.macOSVersion; s.macOSBuild = info.macOSBuild; s.anathema = info.install.map { InstallInfo.shown($0.system) } ?? SystemInfo.unknown
         s.app = appVersion; s.build = info.install?.build ?? SystemInfo.unknown
         s.loader = info.loader; s.drivers = info.drivers; s.core = info.core
         s.boardVendor = "Dell Inc."; s.board = "0PC5F7"; s.bios = "Dell Inc. A25 (05/30/2019)"

@@ -52,6 +52,13 @@ final class HardwareReportTests: XCTestCase {
         XCTAssertFalse(RegNode.keys.contains { $0.lowercased().contains("serial") })
     }
 
+    func testTheReportNamesAnInstallThatSaysZeroOneZeroAsItIs() {
+        var info = MockSystemInfo().read()
+        info.install?.system = "0.1.0"
+        let text = HardwareReport.text(MockHardwareProbe().snapshot(info: info, appVersion: "0.2.0"), scrubber: Scrubber())
+        XCTAssertTrue(text.contains("Anathema: 0.1.0 or 0.1.1\nApp: 0.2.0, build a1b2c3d\n"), text)
+    }
+
     func testResizeBAR() {
         func card(_ vendor: UInt32, _ bytes: Int) -> String {
             var s = PCSnapshot()
