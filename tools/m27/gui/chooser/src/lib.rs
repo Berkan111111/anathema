@@ -144,12 +144,55 @@ pub fn label(item: Item, name: &str) -> String {
 }
 
 /// What the chosen line does, in two lines under the list: the two ways to the other system are only told apart by it.
-pub fn help(item: Item) -> [&'static str; 2] {
+pub fn help(item: Item, windows: bool) -> [&'static str; 2] {
     match item {
         Item::Other => ["Restarts the PC, then it starts as usual.", ""],
-        Item::Direct => ["Use this if restarting brings you back here.", "Windows may then ask for its recovery key."],
+        // the recovery key is BitLocker's: nothing to do with any other system
+        Item::Direct => ["Use if restarting brings you back here.", if windows { "Windows may ask for its recovery key." } else { "" }],
         Item::MacOs | Item::Restart => ["", ""],
     }
+}
+
+/// Whether the other system is Windows, by its loader.
+pub fn is_windows(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with("\\bootmgfw.efi")
+}
+
+/// The most characters a line of the picture may have: what fits a screen 640 pixels wide, with its margins.
+pub const LINE: usize = 41;
+
+/// A text as lines of at most `LINE` characters, broken between words. A line of the list ("2  name") goes on under
+/// its name.
+pub fn wrap(text: &str) -> alloc::vec::Vec<String> {
+    let number = text.split_once("  ").filter(|(n, _)| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
+    let indent = if number.is_some() { "   " } else { "" };
+    let (mut lines, mut line) = (alloc::vec::Vec::new(), String::new());
+    if let Some((n, _)) = number {
+        line.push_str(n);
+        line.push_str("  ");
+    }
+    let mut empty = true;
+    for word in number.map_or(text, |(_, rest)| rest).split(' ') {
+        let mut word = word;
+        if !empty && line.len() + 1 + word.len() > LINE {
+            lines.push(core::mem::replace(&mut line, String::from(indent)));
+            empty = true;
+        }
+        if !empty {
+            line.push(' ');
+        }
+        // a word longer than a line is cut (the settings keep only ASCII)
+        while line.len() + word.len() > LINE {
+            let at = (0..=LINE - line.len()).rev().find(|i| word.is_char_boundary(*i)).unwrap_or(0);
+            line.push_str(&word[..at]);
+            word = &word[at..];
+            lines.push(core::mem::replace(&mut line, String::from(indent)));
+        }
+        line.push_str(word);
+        empty = false;
+    }
+    lines.push(line);
+    lines
 }
 
 /// What is said when a system did not start: no codes, and what to do. `refused`: the PC would not let it start,
@@ -471,11 +514,60 @@ mod tests {
         assert_eq!(short(name), "Windows");
         assert_eq!(label(Item::Direct, "the system on 1 TB drive"), "The system without restarting");
         assert_eq!(label(Item::Other, "the system on 1 TB drive"), "The system on 1 TB drive");
-        assert!(help(Item::Other)[0].contains("Restarts") && help(Item::Direct)[0].contains("brings you back"));
+        assert!(help(Item::Other, true)[0].contains("Restarts") && help(Item::Direct, true)[0].contains("brings you back"));
+        assert!(help(Item::Direct, true)[1].contains("recovery key"));
+        assert_eq!(help(Item::Direct, false)[1], "", "a Linux has no recovery key to ask for");
+        assert!(is_windows("\\EFI\\Microsoft\\Boot\\BOOTMGFW.EFI") && !is_windows("\\EFI\\debian\\shimx64.efi"));
         // the simulator finds the countdown by " in ": no line under the list may have it
         for item in [Item::Other, Item::MacOs, Item::Direct, Item::Restart] {
-            assert!(help(item).iter().all(|l| !l.contains(" in ") && l.len() <= 45), "{item:?}");
+            for windows in [false, true] {
+                // one line each, so that the list does not move when another line is chosen
+                assert!(help(item, windows).iter().all(|l| !l.contains(" in ") && l.len() <= LINE), "{item:?}");
+            }
         }
+    }
+
+    #[test]
+    fn every_text_fits_the_narrowest_screen() {
+        let long = "Windows Boot Manager on 500 GB Samsung drive ending in 1234567890ABCDEFGHIJKLMNO";
+        let longest: String = long.chars().chain(core::iter::repeat('x')).take(80).collect();
+        let one_word = "x".repeat(80);
+        let mut texts: alloc::vec::Vec<String> = [
+            "Which system should start?",
+            "Starting macOS",
+            "This PC does not restart into the other system by itself.",
+            "This PC did not take the request to restart.",
+            "Choose another line.",
+            "The start-up settings could not be read.",
+            "Run the Anathema installer again to set them.",
+            "It can still be started without restarting.",
+            "Choose it in the PC's boot menu.",
+            "Check that its drive is plugged in.",
+            "Its system is in the PC's boot menu.",
+            "Arrows and Enter, or the number",
+            "This is normal.",
+        ]
+        .map(String::from)
+        .to_vec();
+        for name in [long, &longest, &one_word] {
+            for f in ["1  {}", "Starting {} in 10", "Restarting into {}...", "{} was not found.", "This PC can't restart into {}.", "{}: could not be read."] {
+                texts.push(f.replace("{}", name));
+            }
+            texts.push(alloc::format!("3  {}", label(Item::Direct, name)));
+        }
+        for what in ["macOS", "Windows"] {
+            for refused in [false, true] {
+                texts.extend(not_started(what, false, refused).lines().map(String::from));
+            }
+        }
+        for t in texts {
+            let lines = wrap(&t);
+            assert!(lines.iter().all(|l| l.len() <= LINE), "{t:?}: {lines:?}");
+            // nothing is lost but the spaces at the breaks
+            let bare = |s: &str| s.chars().filter(|c| *c != ' ').collect::<String>();
+            assert_eq!(bare(&lines.concat()), bare(&t));
+        }
+        assert_eq!(wrap("1  Windows Boot Manager on 500 GB Samsung drive"), ["1  Windows Boot Manager on 500 GB Samsung", "   drive"]);
     }
 
     #[test]

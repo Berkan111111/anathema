@@ -246,11 +246,14 @@ impl Screen {
             return;
         };
         let (width, height) = gop.current_mode_info().resolution();
+        // no line is cut at the right edge, whatever the screen and the drive's name
+        let lines: Vec<(String, bool)> = lines.iter().flat_map(|(text, chosen)| wrap(text).into_iter().map(|l| (l, *chosen))).collect();
         let widest = lines.iter().map(|l| l.0.len() + 4).max().unwrap_or(1) * W;
         // about the same share of the screen at every size, and never wider than it
         let scale = (height / 540).min(width / widest.max(1)).max(1);
         let _ = gop.blt(BltOp::VideoFill { color: BltPixel::new(17, 17, 17), dest: (0, 0), dims: (width, height) });
-        let row = H * scale * 3 / 2;
+        // closer together where a small screen has many
+        let row = (H * scale * 3 / 2).min(height / lines.len().max(1)).max(H * scale);
         let top = height.saturating_sub(row * lines.len()) / 2;
         for (i, (text, chosen)) in lines.iter().enumerate() {
             if text.is_empty() {
@@ -405,10 +408,12 @@ pub fn run() -> Status {
     if direct && offers_direct(entry.is_some(), came_back) {
         items.push(Item::Direct);
     }
-    let mut at = if macos_first { place(&items, Item::MacOs) } else { place(&items, Item::Other).or(place(&items, Item::Direct)) }.unwrap_or(0);
+    // never "without restarting": a person who just presses Enter must not get that. The first line is never it
+    let mut at = if macos_first { place(&items, Item::MacOs) } else { place(&items, Item::Other) }.unwrap_or(0);
     if stop {
         note = "This PC does not restart into the other system by itself.".into();
-        at = place(&items, Item::Direct).unwrap_or(at);
+        // the usual way again: on a PC where that only comes back here, the list names the other
+        at = place(&items, Item::Other).unwrap_or(0);
     } else if other.is_some() && entry.is_none() && note.is_empty() {
         let next = if direct_ok { "It can still be started without restarting." } else { "Choose it in the PC's boot menu." };
         note = format!("This PC can't restart into {}.\n{next}", settings.as_ref().map(|s| s.name.as_str()).unwrap_or_default());
@@ -443,7 +448,8 @@ pub fn run() -> Status {
         lines.push(("Arrows and Enter, or the number".into(), false));
         // always the same number of lines, so that the list does not move under the person's eyes
         if other.is_some() {
-            lines.extend(help(items.get(at).copied().unwrap_or(Item::MacOs)).map(|l| (l.into(), false)));
+            let windows = settings.as_ref().is_some_and(|s| is_windows(&s.path));
+            lines.extend(help(items.get(at).copied().unwrap_or(Item::MacOs), windows).map(|l| (l.into(), false)));
         }
         screen.show(&lines);
         let mut chosen = None;
