@@ -429,17 +429,18 @@ Layout, top to bottom in the body:
    - `voice-title`, `ink2`: Anathema checks your PC, downloads macOS 27.3 from Apple and builds a USB drive you can
      start up from.
 2. Rule.
-3. `sys-caption` bold: **Before you begin**
-4. Four items, 9 apart. Each is a 7 x 7 `ink` square at the left (22 column) and a `voice-body` `ink2` line with the
+3. Warning notice: **Early research software. Install macOS on a drive you can spare and back up first. Only run
+   software you trust, and keep private things off that system. “Check this PC” in the installer says what was found
+   for your PC.** Never a list of what does not work, and no promise of what does: both go out of date. It comes before the
+   list, so that it is in sight without scrolling at the default window size.
+4. Rule.
+5. `sys-caption` bold: **Before you begin**
+6. Four items, 9 apart. Each is a 7 x 7 `ink` square at the left (22 column) and a `voice-body` `ink2` line with the
    first sentence as the item:
    - A 32 GB or larger USB drive. Back it up first. Writing erases it.
    - `{BUILD_ITEM}`
    - A fast connection and room to build. The download is about 19 GB.
    - A PC with an Intel Core processor from the 4th to the 10th generation, or AMD Ryzen.
-5. Rule.
-6. Warning notice: **Early research software. Install macOS on a drive you can spare and back up first. Only run
-   software you trust, and keep private things off that system. “Check this PC” in the installer says what was found
-   for your PC.** Never a list of what does not work, and no promise of what does: both go out of date.
 7. Links row: **Project FAQ**.
 
 Footer link: **USB drives**. Primary: **Begin**.

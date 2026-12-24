@@ -678,7 +678,8 @@ impl Ui {
             row.append(&clamped(&voice2(t, V_BODY)));
             items.append(&row);
         }
-        let mut rows: Vec<gtk::Widget> = vec![top.upcast(), hairline().upcast(), sys("Before you begin", SYS_CAPTION, true).upcast(), items.upcast(), hairline().upcast()];
+        // the warning first: it is the one thing on this page nobody may miss, and it is in sight at the default size
+        let mut rows: Vec<gtk::Widget> = vec![top.upcast(), hairline().upcast()];
         if let Some(n) = notice_text {
             rows.push(note(false, &n));
         }
@@ -691,6 +692,7 @@ impl Ui {
             l.connect_clicked(move |_| open_link(&u.win, DOWNLOAD_URL));
             rows.push(l.upcast());
         }
+        rows.extend([hairline().upcast(), sys("Before you begin", SYS_CAPTION, true).upcast(), items.upcast()]);
         let links = hbox(16);
         let faq = link("Project FAQ");
         let u = self.clone();
