@@ -283,6 +283,9 @@ impl Platform for Linux {
     fn boot_entry(&self) -> Option<BootEntry> {
         target::last_boot_entry()
     }
+    fn other_time_zone(&self, disks: &[Disk]) -> Option<String> {
+        target::other_time_zone(disks)
+    }
     fn other_system(&self, disk: &Disk, place: &Place) -> OtherSystem {
         target::other_system(disk, place)
     }
@@ -336,6 +339,12 @@ impl Platform for Linux {
             lines.push(format!("[{:5}.{:06}] {}", usec / 1_000_000, usec % 1_000_000, text.lines().next().unwrap_or_default()));
         }
         (lines, next)
+    }
+    fn resize_bar_on(&self) -> bool {
+        sensors::resize_bar_on(std::path::Path::new("/sys/bus/pci/devices"))
+    }
+    fn laptop(&self) -> bool {
+        std::fs::read_to_string("/sys/class/dmi/id/chassis_type").is_ok_and(|t| sensors::laptop_chassis(&t))
     }
     fn cpu_id(&self) -> Option<(u32, u32)> {
         let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();

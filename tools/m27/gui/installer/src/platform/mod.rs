@@ -114,6 +114,14 @@ pub trait Platform: Send + Sync {
         1.0
     }
 
+    /// Resize BAR is seen to be on. False says nothing: it is not proof that it is off.
+    fn resize_bar_on(&self) -> bool {
+        false
+    }
+    fn laptop(&self) -> bool {
+        false
+    }
+
     // ---- network
     fn ifaces(&self) -> Vec<Iface>;
     fn link_up(&self, iface: &str);
@@ -196,6 +204,11 @@ pub trait Platform: Send + Sync {
     fn finish_target(&self, target: &Target, ok: bool, note: Note) -> Result<(), String>;
     /// What the last `finish_target` told the PC's firmware about the new system. None when it told it nothing.
     fn boot_entry(&self) -> Option<crate::model::BootEntry> {
+        None
+    }
+
+    /// The time zone another system on one of these drives is set to, as it names it. Only looks, changes nothing.
+    fn other_time_zone(&self, _disks: &[Disk]) -> Option<String> {
         None
     }
 

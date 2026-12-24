@@ -1095,7 +1095,10 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     let mut unclear: Option<(String, bool)> = None;
     // every loader there is, with its place in KNOWN
     let mut found: Vec<(usize, Found)> = vec![];
-    for d in disks::list().iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
+    let all = disks::list();
+    // two drives that would be called the same are told apart by their serial numbers
+    let name = |d: &Disk| crate::model::drive_name(&all, d);
+    for d in all.iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
         let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
         let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
         // a drive that was changed from GPT to MBR often still has the old GPT: what its MBR says counts
@@ -1104,7 +1107,7 @@ fn scan(target: &Disk, place: &Place) -> Scan {
         // 4096-byte sectors: not read in this version, and never called empty
         let large_sectors = gpt::has_4k_table(&dev);
         if starts_in_bios_mode(&entries) && d.bus != Bus::Usb {
-            unclear.get_or_insert_with(|| (d.friendly(), true));
+            unclear.get_or_insert_with(|| (name(d), true));
         }
         let nothing_there = entries.is_empty();
         let mut esps: Vec<Esp> = entries
@@ -1120,10 +1123,10 @@ fn scan(target: &Disk, place: &Place) -> Scan {
             match without_gpt(read.ok(), something && d.bus != Bus::Usb, !d.systems.is_empty() && d.bus != Bus::Usb) {
                 Looks::Nothing => {}
                 Looks::Unread => {
-                    unclear.get_or_insert_with(|| (d.friendly(), false));
+                    unclear.get_or_insert_with(|| (name(d), false));
                 }
                 Looks::Old => {
-                    unclear.get_or_insert_with(|| (d.friendly(), true));
+                    unclear.get_or_insert_with(|| (name(d), true));
                 }
                 Looks::Search(found) => esps = found,
             }
@@ -1131,14 +1134,14 @@ fn scan(target: &Disk, place: &Place) -> Scan {
         for e in esps {
             let at = Path::new("/run/anathema/other-esp");
             if fs::create_dir_all(at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &dev_of(&d.id, e.number).display().to_string(), &at.display().to_string()]).is_err() {
-                unclear.get_or_insert_with(|| (d.friendly(), false));
+                unclear.get_or_insert_with(|| (name(d), false));
                 continue;
             }
             let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
             let before = found.len();
             let mut add = |rank: usize, system: &str, label: &str, path: String| {
                 let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
-                found.push((rank, Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
+                found.push((rank, Found { name: format!("{system} on {}", name(d)), on: name(d), loader }));
             };
             // several systems can share one boot partition
             for (i, (path, system, label)) in KNOWN.iter().enumerate().filter(|(_, k)| there(k.0)) {
@@ -1151,7 +1154,7 @@ fn scan(target: &Disk, place: &Place) -> Scan {
                 }
             }
             if found.len() == before && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
-                unclear.get_or_insert_with(|| (d.friendly(), false));
+                unclear.get_or_insert_with(|| (name(d), false));
             }
             let _ = run("umount", &[&at.display().to_string()]);
         }
@@ -1166,6 +1169,35 @@ fn scan(target: &Disk, place: &Place) -> Scan {
         (None, Some((on, old))) => Scan::Unclear(on, old),
         (None, None) => Scan::None,
     }
+}
+
+/// The time zone of a system on this PC's own drives: Windows from its registry, Linux from /etc/localtime. Each
+/// partition is mounted read-only for this (ext4 without replaying its journal), so nothing on it changes. A file
+/// system this cannot read (BitLocker, btrfs, ...) is passed over.
+pub fn other_time_zone(disks: &[Disk]) -> Option<String> {
+    let windows = |at: &Path| {
+        let hive = at.join("Windows/System32/config/SYSTEM");
+        // a real one is some tens of megabytes
+        fs::metadata(&hive).ok().filter(|m| m.is_file() && m.len() < 256 << 20)?;
+        crate::winzone::time_zone(&fs::read(hive).ok()?)
+    };
+    let linux = |at: &Path| {
+        let link = fs::read_link(at.join("etc/localtime")).ok()?;
+        link.to_str()?.split_once("zoneinfo/").map(|(_, z)| z.to_string())
+    };
+    let look = |names: &[&str], kind: &str, how: &str, read: &dyn Fn(&Path) -> Option<String>| {
+        disks.iter().filter(|d| d.bus != Bus::Usb).find_map(|d| {
+            d.parts.iter().filter(|p| names.contains(&p.fs.as_str()) && p.size > 4 << 30).find_map(|p| {
+                let at = Path::new("/run/anathema/other-zone");
+                fs::create_dir_all(at).ok()?;
+                run("mount", &["-t", kind, "-o", how, &dev_of(&d.id, p.number).display().to_string(), &at.display().to_string()]).ok()?;
+                let found = read(at);
+                let _ = run("umount", &[&at.display().to_string()]).or_else(|_| run("umount", &["-l", &at.display().to_string()]));
+                found
+            })
+        })
+    };
+    look(&["NTFS"], "ntfs3", "ro,nodev,nosuid,noexec", &windows).or_else(|| look(&["ext4", "ext3"], "ext4", "ro,noload,nodev,nosuid,noexec", &linux))
 }
 
 pub fn other_system(disk: &Disk, place: &Place) -> OtherSystem {
@@ -1290,7 +1322,7 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
     if !at_fallback && !at_own {
         return Err(format!("This installer can’t be sure the start-up file on {} is Anathema’s. {BY_HAND}", disk.friendly()));
     }
-    let mine = format!("Anathema on {}.", disk.friendly());
+    let mine = format!("Anathema on {}.", crate::model::drive_name(&disks::list(), disk));
     let list = with_efivars(efi::boot_list).unwrap_or_default();
     // beside: our drive is not being erased, and our own partition is left out by its name
     let any = Region { start: 0, size: 0, partition: None };
