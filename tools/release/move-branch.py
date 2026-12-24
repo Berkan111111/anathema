@@ -249,9 +249,10 @@ for path in sorted(set(was) | set(has)):
     if got.get(path) != has.get(path):
         # changed on the new main too (or by the move): merged, not copied
         (merged if newer.get(path) != was.get(path) else wrong).append(path)
+k_newer = files(new_pin)
 for path in sorted(set(k_was) | set(k_has)):
     if k_was.get(path) != k_has.get(path) and k_got.get(path) != k_has.get(path):
-        wrong.append(f"{FOLDER}/{path}")
+        (merged if k_newer.get(path) != k_was.get(path) else wrong).append(f"{FOLDER}/{path}")
 if wrong:
     fail("the result differs from the branch in: " + ", ".join(wrong))
 
