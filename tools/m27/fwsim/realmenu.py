@@ -19,9 +19,8 @@ ASUS = "uefi-last+own-anew+clean-dead+capitals"
 
 # One letter a start: a nobody touches anything; w ours from the firmware's boot menu, then nobody touches anything;
 # 2 like w, and macOS is picked in our menu; 1 our menu comes up by itself and the other system is picked in it;
-# e like a, and somebody presses Enter once our menu waits; d like 1, but "started from here" is picked;
-# t like 1, but "The other Windows" is picked (again if the restart comes straight back); o the other system from the firmware's boot menu.
-# want: what has to start each time. O the other system, S the stale one, A macOS, W our menu waiting for a person
+# e like a, and somebody presses Enter once our menu waits; d like 1, but "started from here" is picked; o the other system from the firmware's boot menu.
+# want: what has to start each time. O the other system, A macOS, W our menu waiting for a person
 CASES = {
     # our two PCs, as measured
     "asus": dict(quirks=ASUS, plan="aaaw2aoa", want="OOOOAOOO"),
@@ -73,11 +72,6 @@ CASES = {
            "right-one-switched-off": dict(listed=["other"], off=["other"]),
            "no-entries": dict(listed=[]),
        }.items()},
-    # and it can't be told which one is gone: the one the PC started before stays the first, the menu names the other too
-    "two-windows-unsure-right-one-listed-first": dict(quirks="by-drive", drives=["stale", "other"], listed=["other", "stale"], behind={}, plan="ata", want="OSO"),
-    "two-windows-unsure-stale-listed-first": dict(quirks="by-drive", drives=["stale", "other"], listed=["stale", "other"], behind={}, plan="ata", want="SOS"),
-    "two-windows-unsure-second-has-no-entry": dict(quirks="by-drive", drives=["other", "stale"], listed=["stale"], behind={}, plan="ata", want="SOS"),
-    "two-windows-unsure-next-ignored": dict(quirks="by-drive+ignore-next", drives=["other", "stale"], listed=["other", "stale"], behind={}, first="macos", plan="at", want="AS"),
 }
 # by-drive goes by port when it sees a PC for the first time: ours has to be there first, or the menu never runs
 for c in CASES.values():
@@ -149,7 +143,7 @@ class Pc:
         log, port = self.vars.with_suffix(".log"), WORK / "s"
         for f in (log, port):
             f.unlink(missing_ok=True)
-        inner = plan.translate(str.maketrans("21edt", "mkakk"))
+        inner = plan.translate(str.maketrans("21ed", "mkak"))
         cmd = ["qemu-system-x86_64", "-name", "fwsim-menu", "-machine", "q35,accel=kvm", "-cpu", "host", "-m", "256", "-smp", "1",
                "-display", "none", "-vga", "none", "-nic", "none", "-monitor", "none", "-chardev", f"socket,id=s,path={port},server=on,wait=off,logfile={log}", "-serial", "chardev:s",
                "-drive", f"if=pflash,format=raw,readonly=on,file={run.OVMF}/OVMF_CODE_4M.fd", "-drive", f"if=pflash,format=raw,file={self.vars}",
@@ -184,11 +178,11 @@ class Pc:
                 if len(parts) > 1 and step < len(plan):
                     now = self.screen(parts[-1].split("@@ RESTART")[-1].split("@@ START")[-1])
                     letter, waits = plan[step], now and now[0].startswith("Which") and time.time() - since > 2
-                    said = f"{step}:" + (str(parts[-1].count("@@ RESTART")) if letter == "t" else "")
-                    if now and letter in "12dt" and getattr(self, "pressed", "") != said and any(l[-1] == " " or re.match(r"(> )?\d  ", l) for l in now):
+                    said = f"{step}:"
+                    if now and letter in "12d" and getattr(self, "pressed", "") != said and any(l[-1] == " " or re.match(r"(> )?\d  ", l) for l in now):
                         items = [re.sub("^> ", "", l) for l in now if re.match(r"(> )?\d  ", l)]
                         here = lambda l: l.endswith("started from here")
-                        pick = next((l[0] for l in items if (here(l) if letter == "d" else l.endswith("other Windows") if letter == "t" else (l[3:] == "macOS") == (letter == "2")) and not l.endswith("this PC")), None)
+                        pick = next((l[0] for l in items if (here(l) if letter == "d" else (l[3:] == "macOS") == (letter == "2")) and not l.endswith("this PC")), None)
                         if pick:
                             keys.send(pick.encode())
                             self.pressed = said
@@ -217,7 +211,7 @@ class Pc:
             n = int(p.split()[0])
             m = re.search(r"@@ RUN (\S+)", p)
             if n == len(self.out) and m and (done or p is not parts[-1]):
-                self.out.append(({"other": "O", "ours": "A", "stale": "S"}.get(m[1], m[1].upper()), p.count("@@ RESTART"), self.notes(p)))
+                self.out.append(({"other": "O", "ours": "A"}.get(m[1], m[1].upper()), p.count("@@ RESTART"), self.notes(p)))
         return done
 
     def notes(self, p):
@@ -272,7 +266,6 @@ def play(name):
             run.edit(v, how, entry_of(v, who))
     if "drives" in c and not c["listed"]:  # a boot order has to be there: the firmware's own setup program
         run.edit(v, "setup")
-    os.environ["FWSIM_BEHIND"] = ",".join(c.get("behind", {"other": "there", "stale": "gone"}).get(who, "unknown") for who in found)
     settings = run.edit(v, c.get("first", "other"), *run.place("ours", layout), *(x for who in found for x in (label, path, *run.place(who, layout)))) + "\n"
     # with by-drive the PC has seen both drives, ours last: that one goes first
     if c.get("spoil") in ("entry", "unlist", "large"):

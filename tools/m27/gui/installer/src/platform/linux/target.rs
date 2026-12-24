@@ -2,7 +2,6 @@
 //! area, the finished volume and boot files. Each step checks what it is about to write to.
 
 use super::disks::{self, part_name};
-use crate::bcd::{self, Behind};
 use crate::efi;
 use crate::gpt::{self, *};
 use crate::model::*;
@@ -798,12 +797,6 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
     // with another system in this PC the loader goes to its own path: a firmware makes an entry of its own for a drive
     // that has a file at the removable path, and many put that entry first
     let other = scan(&target.disk, &target.place);
-    for line in SEEN.lock().unwrap().iter() {
-        note(&format!("other system: {line}"));
-    }
-    if let Scan::Named(o) = &other {
-        note(&format!("the start menu starts {}{}", o.name, o.also.as_ref().map(|a| format!(", and also names {}", a.name)).unwrap_or_default()));
-    }
     // the boot entries, minutes from now, have to fit the files written here
     *BESIDE.lock().unwrap() = Some((target.unique[0], other.clone()));
     if !matches!(other, Scan::None) {
@@ -818,7 +811,7 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
             fs::write(pending.join(folder).join(crate::bootmove::HIDE_FROM_OPENCORE), "Disabled").map_err(err("placing the start menu"))?;
         }
         let settings = match &other {
-            Scan::Named(o) => crate::bootmove::settings(&o.loader, &o.name, *CHOSEN.lock().unwrap() == Start::MacOs) + &crate::bootmove::second(o.second(), &o.name),
+            Scan::Named(o) => crate::bootmove::settings(&o.loader, &o.name, *CHOSEN.lock().unwrap() == Start::MacOs),
             Scan::Unclear(on, old) => crate::bootmove::unread_settings(on, *old, *CHOSEN.lock().unwrap() == Start::MacOs),
             Scan::None => unreachable!(),
         };
@@ -1057,10 +1050,6 @@ pub fn last_outcome() -> Option<Outcome> {
     OUTCOME.lock().unwrap().clone()
 }
 
-/// Every loader the last look found, and whether its system is still there: for the log, which is all we get from a PC
-/// that then starts the wrong one.
-static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
-
 /// What `write_system` found, for the boot partition with this id.
 static BESIDE: std::sync::Mutex<Option<([u8; 16], Scan)>> = std::sync::Mutex::new(None);
 
@@ -1070,14 +1059,6 @@ struct Found {
     name: String,
     on: String,
     loader: efi::Loader,
-    /// the same kind of system on another drive, when it isn't certain which of the two is right
-    also: Option<Box<Found>>,
-}
-
-impl Found {
-    fn second(&self) -> Option<(&efi::Loader, &str)> {
-        self.also.as_deref().map(|a| (&a.loader, a.name.as_str()))
-    }
 }
 
 #[derive(Clone)]
@@ -1114,30 +1095,14 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     let mut unclear: Option<(String, bool)> = None;
     // every loader there is, with its place in KNOWN
     let mut found: Vec<(usize, Found)> = vec![];
-    // Windows' boot configuration by boot partition, and every partition that will still be there. None: a drive whose
-    // table could not be read, so nothing is certainly gone
-    let mut configurations: Vec<([u8; 16], Vec<u8>)> = vec![];
-    let mut present: Option<Vec<[u8; 16]>> = Some(vec![]);
     for d in disks::list().iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium) && !(d.id == target.id && matches!(place, Place::Whole))) {
-        let Ok(dev) = File::open(dev_of_disk(&d.id)) else {
-            present = None;
-            continue;
-        };
+        let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
         let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
         // a drive that was changed from GPT to MBR often still has the old GPT: what its MBR says counts
         let mut first = [0u8; 512];
-        let some_there = !entries.is_empty();
         let entries = if dev.read_exact_at(&mut first, 0).is_ok() && mbr_has_replaced_the_gpt(&first) { vec![] } else { entries };
         // 4096-byte sectors: not read in this version, and never called empty
         let large_sectors = gpt::has_4k_table(&dev);
-        if let Some(p) = present.as_mut() {
-            p.extend(entries.iter().map(|e| e.unique));
-        }
-        // a drive with an old MBR table has no such ids; any other one with something on it could have the missing one
-        let old_table = some_there || (first[510..512] == [0x55, 0xaa] && (0..4).any(|i| first[446 + 16 * i + 4] != 0) && (0..4).all(|i| first[446 + 16 * i + 4] != 0xee));
-        if large_sectors || (entries.is_empty() && !old_table && (!d.parts.is_empty() || d.unrecognised)) {
-            present = None;
-        }
         if starts_in_bios_mode(&entries) && d.bus != Bus::Usb {
             unclear.get_or_insert_with(|| (d.friendly(), true));
         }
@@ -1171,10 +1136,9 @@ fn scan(target: &Disk, place: &Place) -> Scan {
             }
             let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
             let before = found.len();
-            configurations.extend(fs::read(at.join("EFI/Microsoft/Boot/BCD")).ok().map(|b| (e.unique, b)));
             let mut add = |rank: usize, system: &str, label: &str, path: String| {
                 let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
-                found.push((rank, Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader, also: None }));
+                found.push((rank, Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
             };
             // several systems can share one boot partition
             for (i, (path, system, label)) in KNOWN.iter().enumerate().filter(|(_, k)| there(k.0)) {
@@ -1194,19 +1158,9 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     }
     found.sort_by_key(|(rank, _)| *rank);
     let loaders: Vec<efi::Loader> = found.iter().map(|(_, f)| f.loader.clone()).collect();
-    let behind: Vec<Behind> = loaders
-        .iter()
-        .map(|l| match (&present, configurations.iter().find(|c| c.0 == l.unique)) {
-            (Some(p), Some((_, bcd))) if l.path.eq_ignore_ascii_case("\\EFI\\Microsoft\\Boot\\bootmgfw.efi") => bcd::behind(bcd, p),
-            _ => Behind::Unknown,
-        })
-        .collect();
-    let choice = with_efivars(|vars| efi::choose(vars, &loaders, &behind)).unwrap_or(efi::Choice { first: 0, also: None });
-    let seen = found.iter().zip(&behind).map(|((_, f), b)| format!("{}, partition {} ({b:?})", f.name, f.loader.partition)).collect();
-    *SEEN.lock().unwrap() = seen;
-    let also = choice.also.and_then(|n| found.get(n)).map(|(_, f)| Box::new(f.clone()));
-    match (found.into_iter().nth(choice.first), unclear) {
-        (Some((_, f)), _) => Scan::Named(Box::new(Found { also, ..f })),
+    let first = with_efivars(|vars| efi::choose(vars, &loaders)).unwrap_or(0);
+    match (found.into_iter().nth(first), unclear) {
+        (Some((_, f)), _) => Scan::Named(Box::new(f)),
         (None, Some((on, old))) => Scan::Unclear(on, old),
         (None, None) => Scan::None,
     }
@@ -1384,7 +1338,7 @@ pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String
     let menu = if start.is_some() { menu_program()? } else { vec![] };
     let (outcome, said) = with_esp(disk, true, |root, esp| {
         with_efivars(|vars| match (&other, start) {
-            (Scan::Named(o), Some(asked)) => crate::bootmove::choose(root, vars, esp, &menu, &o.loader, &o.name, o.second(), asked == Start::MacOs)
+            (Scan::Named(o), Some(asked)) => crate::bootmove::choose(root, vars, esp, &menu, &o.loader, &o.name, asked == Start::MacOs)
                 .map(|(a, said)| (Some(Outcome { other: o.name.clone(), asked, kept: a.kept, unread: false, old: false }), said)),
             (Scan::Unclear(on, old), Some(asked)) => crate::bootmove::choose_unread(root, vars, esp, &menu, on, *old, asked == Start::MacOs)
                 .map(|said| (Some(Outcome { other: on.clone(), asked, kept: true, unread: true, old: *old }), said)),

@@ -46,15 +46,6 @@ pub fn settings(other: &efi::Loader, name: &str, macos_first: bool) -> String {
     format!("default={}\nname={name}\npart={part}\npath=\\{}\n", if macos_first { "macos" } else { "other" }, other.path.trim_start_matches('\\'))
 }
 
-/// What `start.cfg` gets besides, when a second boot partition has the same kind of system and it isn't certain which one is
-/// right: the menu then names both.
-pub fn second(also: Option<(&efi::Loader, &str)>, first: &str) -> String {
-    let Some((loader, name)) = also else { return String::new() };
-    // two drives of the same size and maker have the same name
-    let name = if name == first { format!("{name}, the other one") } else { name.to_string() };
-    settings(loader, &name, false).lines().filter(|l| !l.starts_with("default=")).map(|l| format!("{}\n", l.replacen('=', "2=", 1))).collect()
-}
-
 /// The start menu says who it is.
 pub fn is_menu(bytes: &[u8]) -> bool {
     bytes.windows(19).any(|w| w == b"anathema-start-menu")
@@ -122,9 +113,9 @@ fn set_order(vars: &Path, wanted: &[u16]) -> Result<(), String> {
 /// Every step leaves something that starts: the loader's second copy, the menu's settings, the menu, the entry that
 /// starts it, and only then the menu over the loader at the removable path. That last step is what protects the other
 /// system, and it needs nothing from the firmware: a PC that refuses the entries (full or locked) gets it all the same.
-pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Loader, name: &str, also: Option<(&efi::Loader, &str)>, macos_first: bool) -> Result<(efi::Arranged, Vec<String>), String> {
+pub fn choose(root: &Path, vars: &Path, esp: Esp, menu: &[u8], other: &efi::Loader, name: &str, macos_first: bool) -> Result<(efi::Arranged, Vec<String>), String> {
     let mut arranged = None;
-    let said = place(root, vars, menu, settings(other, name, macos_first) + &second(also, name), |said| {
+    let said = place(root, vars, menu, settings(other, name, macos_first), |said| {
         let done = efi::arrange(vars, &esp.option(efi::OWN_PATH), esp.unique, other, macos_first)?;
         said.push(format!("boot entries: Anathema Boot{:04X}, {} Boot{:04X}; {}", done.ours, other.label, done.other, if done.kept { "the order is as chosen" } else { "the PC did not keep the chosen order, the old one is back" }));
         arranged = Some(done);
@@ -258,7 +249,7 @@ mod tests {
     const THE_MENU: &[u8] = b"MZ....anathema-start-menu 1....";
 
     fn pick(root: &Path, vars: &Path, macos_first: bool) -> Result<(), String> {
-        choose(root, vars, ESP, THE_MENU, &win(), "Windows on a drive", None, macos_first).map(|_| ())
+        choose(root, vars, ESP, THE_MENU, &win(), "Windows on a drive", macos_first).map(|_| ())
     }
     fn is_menu_at(root: &Path, path: &str) -> bool {
         fs::read(root.join(path)).is_ok_and(|b| is_menu(&b))
