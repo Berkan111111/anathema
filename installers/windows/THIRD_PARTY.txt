@@ -23,6 +23,8 @@ Fonts (SIL Open Font License 1.1, the licence texts are in Assets\Fonts next to 
   EB Garamond      Copyright 2017 The EB Garamond Project Authors      github.com/octaviopardo/EBGaramond12
                    (shipped as "EB Garamond Cond", the same outlines squeezed horizontally to 80 percent)
   Pixelify Sans    Copyright 2021 The Pixelify Sans Project Authors    github.com/eifetx/Pixelify-Sans
+  Piazzolla        Copyright 2018 The Piazzolla Project Authors        github.com/huertatipografica/piazzolla
+                   (shipped as two static files, Regular and SemiBold, cut down by tools/fonts/make-piazzolla.py)
   Martian Mono     Copyright 2020 The Martian Mono Project Authors     github.com/evilmartians/mono
 
 MIT License (Microsoft.WindowsAppSDK, .NET)

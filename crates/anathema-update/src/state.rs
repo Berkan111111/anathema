@@ -21,11 +21,18 @@ impl Paths {
     fn abs(&self, p: &str) -> PathBuf {
         self.root.join(p.trim_start_matches('/'))
     }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
     pub fn requests(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/requests")
     }
     pub fn work(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/work")
+    }
+    /// The logs handed to the app when it asks for them.
+    pub fn logs(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Updates/logs")
     }
     pub fn status(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/status.json")

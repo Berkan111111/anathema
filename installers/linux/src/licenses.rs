@@ -5,9 +5,10 @@
 const LICENSE: &str = include_str!("../../../LICENSE");
 const REPO_NOTICES: &str = include_str!("../../../THIRD_PARTY.md");
 const APP_NOTICES: &str = include_str!("../THIRD_PARTY.md");
-const FONT_LICENSES: [&str; 3] = [
+const FONT_LICENSES: [&str; 4] = [
     include_str!("../fonts/OFL-eb-garamond.txt"),
     include_str!("../fonts/OFL-martian-mono.txt"),
+    include_str!("../fonts/OFL-piazzolla.txt"),
     include_str!("../fonts/OFL-pixelify-sans.txt"),
 ];
 

@@ -98,6 +98,8 @@ fi
 [ ! -d "$stage/bundle/LICENSES" ] || cp -a "$stage/bundle/LICENSES" "$stage/ours/opt/anathema/"
 # this checkout's programs, the installer too; a bundle can carry an older list
 install -D -m 644 "$repo/THIRD_PARTY_CRATES.txt" "$stage/ours/opt/anathema/LICENSES/THIRD_PARTY_CRATES.txt"
+# the licences of the fonts built into the installer travel with it (SIL OFL 1.1 asks for that)
+for f in "$repo"/installers/linux/fonts/OFL-*.txt; do install -m 644 "$f" "$stage/ours/opt/anathema/LICENSES/${f##*/}"; done
 install -m 755 "$work/target-aot/$t/release/m27aot" "$assets/m27aot"
 if [ -n "$libcxx" ]; then export M27AOT_LIBCXX_INC=$libcxx; fi
 "$work/target-aot/release/m27aot" --build-rt "$assets/rt" --sdkfree

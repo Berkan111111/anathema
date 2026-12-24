@@ -14,8 +14,8 @@ and (C) wording outside DESIGN.md's tables. Nothing here changes the three exist
 | Title bar | 30 high, an ink rule every 5 px over a 19 px band, caption 16 / 600 | 35 high, six rules 3 apart, caption 18 / 600 | kit |
 | Buttons | 44 high | minimum 38 | kit |
 | Chips | 2 px border, 14 / 600, "partly" on white | no border, 15, "Partly" on ink | kit; "Untested" (DESIGN.md only) gets a `line` border |
-| Body line height | 1.5 | size x 1.17 | kit for sentences (20 and 18 pt); 1.17 kept for the headings |
-| Pixelify | "never set a sentence we're saying in it" | helper lines and field problems in `sys-label` | kit: field problems and helper sentences are Garamond; Pixelify keeps names, numbers and chrome |
+| Body line height | 1.5 | size x 1.17 | kit for sentences (16 and 15 pt); 1.17 kept for the headlines, 1.35 for names |
+| Type | Piazzolla for everything people read, Garamond for big headlines, Pixelify as decoration (as on the website) | the same (section 2.2) | no difference. The menu bar's items are Piazzolla. |
 | Machine text | Martian Mono at 87 percent width | Martian Mono SemiExpanded | kit, as a fixed instance of the same font (the toolkit cannot set a variable axis) |
 | Menu bar | part of the desk | none (the apps live in an OS window) | kit: this installer *is* the screen. It carries the mark and name (so the sidebar has no brand row), Keyboard and Shut down, and the status. |
 | Dialog title | every window has a striped title bar | title in `sys-brand` inside the panel | kit |

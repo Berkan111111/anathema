@@ -255,7 +255,7 @@ final class UpdateBehaviourTests: XCTestCase {
             let m = CompanionBuild.make(mock: variant, defaults: defaults(), network: boom)
             await m.launch()
             await m.checkForUpdates(manual: true)
-            m.prepareAttachLogs()
+            await m.collectLogs()
         }
         XCTAssertEqual(calls.count, 0)
     }
@@ -277,80 +277,6 @@ final class LockedCounter: @unchecked Sendable {
     func hit(_ s: String = "") { lock.lock(); items.append(s); lock.unlock() }
     var count: Int { lock.lock(); defer { lock.unlock() }; return items.count }
     var log: [String] { lock.lock(); defer { lock.unlock() }; return items }
-}
-
-final class AttachLogsTests: XCTestCase {
-    let now = Date(timeIntervalSince1970: 1_800_000_000)
-    func file(_ name: String, daysAgo: Double, kind: LogFile.Kind = .diagnostic, size: Int = 100) -> LogFile {
-        LogFile(name: name, size: size, path: "/x/\(name)", modified: now.addingTimeInterval(-daysAgo * 86400), kind: kind)
-    }
-
-    func testDiagnosticSelection() {
-        let diag = [file("Anathema_2026.ips", daysAgo: 1), file("launchd_x.ips", daysAgo: 13.9), file("Kernel_2026.panic", daysAgo: 2),
-                    file("panic-full-2026.panic", daysAgo: 3), file("Safari_x.ips", daysAgo: 1), file("Anathema_old.ips", daysAgo: 15),
-                    file("Spotlight.ips", daysAgo: 1)]
-        let logs = [file("Anathema.log", daysAgo: 400, kind: .anathemaLog), file("notes.txt", daysAgo: 1, kind: .anathemaLog)]
-        let c = AttachLogs.candidates(diagnostics: diag, anathemaLogs: logs, hardwareText: "abc", now: now)
-        XCTAssertEqual(c.map(\.name), ["hardware.txt", "Anathema.log", "Anathema_2026.ips", "Kernel_2026.panic", "panic-full-2026.panic", "launchd_x.ips"])
-        XCTAssertEqual(c[0].size, 3)
-        XCTAssertEqual(c[0].kind, .hardwareText)
-    }
-
-    func testFolderNaming() {
-        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
-        let d = Date(timeIntervalSince1970: 1_796_000_000)   // 2026-11-30 UTC
-        XCTAssertEqual(AttachLogs.folderName(date: d, calendar: cal), "Anathema report 2026-11-30")
-        XCTAssertEqual(AttachLogs.folderName(date: d, existing: ["Anathema report 2026-11-30"], calendar: cal), "Anathema report 2026-11-30 2")
-        XCTAssertEqual(AttachLogs.folderName(date: d, existing: ["Anathema report 2026-11-30", "Anathema report 2026-11-30 2"], calendar: cal),
-                       "Anathema report 2026-11-30 3")
-    }
-
-    func testScanAndCollectCopyOnlyTheTickedFilesAndNeverMoveThem() throws {
-        let fm = FileManager.default
-        let home = fm.temporaryDirectory.appendingPathComponent("home-\(UUID())")
-        defer { try? fm.removeItem(at: home) }
-        let diag = home.appendingPathComponent("Library/Logs/DiagnosticReports")
-        let ours = home.appendingPathComponent("Library/Logs/Anathema")
-        for d in [diag, ours, home.appendingPathComponent("Desktop")] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
-        try Data("crash".utf8).write(to: diag.appendingPathComponent("Anathema_now.ips"))
-        try Data("other".utf8).write(to: diag.appendingPathComponent("Safari_now.ips"))
-        try Data("log".utf8).write(to: ours.appendingPathComponent("a.log"))
-        let found = AttachLogs.scan(home: home)
-        XCTAssertEqual(found.diagnostics.count, 2)
-        XCTAssertEqual(found.logs.map(\.name), ["a.log"])
-        let c = AttachLogs.candidates(diagnostics: found.diagnostics, anathemaLogs: found.logs, hardwareText: "hw", now: Date())
-        XCTAssertEqual(c.map(\.name), ["hardware.txt", "a.log", "Anathema_now.ips"])
-
-        let desktop = home.appendingPathComponent("Desktop")
-        let folder = try AttachLogs.collect(c.filter { $0.name != "a.log" }, hardwareText: "hw text", into: desktop, date: Date())
-        XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path).sorted(), ["Anathema_now.ips", "hardware.txt"])
-        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("hardware.txt"), encoding: .utf8), "hw text")
-        XCTAssertTrue(fm.fileExists(atPath: diag.appendingPathComponent("Anathema_now.ips").path), "the original stays where it was")
-        let second = try AttachLogs.collect(c, hardwareText: "hw", into: desktop, date: Date())
-        XCTAssertNotEqual(second, folder)
-    }
-
-    @MainActor func testModelListsEverythingTickedAndCollectRevealsTheFolder() throws {
-        let fm = FileManager.default
-        let home = fm.temporaryDirectory.appendingPathComponent("home-\(UUID())")
-        defer { try? fm.removeItem(at: home) }
-        try fm.createDirectory(at: home.appendingPathComponent("Desktop"), withIntermediateDirectories: true)
-        var revealed: [URL] = []
-        let m = CompanionModel(appVersion: "1.0.0", provider: MockSystemInfo(),
-                               compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
-                               checker: nil, prefs: Preferences(defaults: UserDefaults(suiteName: "t-\(UUID())")!),
-                               reveal: { revealed.append($0) }, home: home, desktop: home.appendingPathComponent("Desktop"))
-        m.prepareAttachLogs()
-        XCTAssertNotNil(m.attachLogs)
-        XCTAssertEqual(m.logFiles.map(\.name), ["hardware.txt"])
-        XCTAssertEqual(m.ticked.count, 1, "all on by default")
-        m.toggle(m.logFiles[0])
-        XCTAssertTrue(m.ticked.isEmpty)
-        m.toggle(m.logFiles[0])
-        m.collect()
-        XCTAssertEqual(revealed.count, 1)
-        XCTAssertEqual(revealed[0].lastPathComponent.hasPrefix("Anathema report "), true)
-    }
 }
 
 @MainActor
@@ -409,7 +335,8 @@ final class RulesTests: XCTestCase {
         }
     }
 
-    func testTheOnlyWindowsAreTheFourSections() {
-        XCTAssertEqual(Pane.allCases.map(\.title), ["This Mac", "Updates", "Report", "Links"])
+    func testTheSections() {
+        XCTAssertEqual(Pane.all.map(\.title), ["This Mac", "What works", "Known problems", "Updates", "Report", "Links"])
+        XCTAssertEqual(Set(Pane.all.map(\.id)).count, Pane.all.count, "each page has its own id")
     }
 }

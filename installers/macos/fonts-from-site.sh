@@ -1,5 +1,7 @@
 #!/bin/bash
 # Rebuilds Sources/AnathemaUI/Resources/Fonts from the website's own font files.
+# Piazzolla is not made here: tools/fonts/make-piazzolla.py cuts its two files from the project's release, into this
+# folder and the other apps'. Run it first, so FONTS.sha256 below lists them too.
 #   fonts-from-site.sh /path/to/anathema-web/public/fonts
 # Every source file is checked against the sha1 below and the script refuses on a mismatch.
 # woff2 is only decompressed to a plain sfnt (fontTools woff2.decompress: no subsetting, no table or timestamp changes),
@@ -14,7 +16,6 @@ DEST="Sources/AnathemaUI/Resources/Fonts"
 FONTS=(
   "garamond.woff2 5f1a1f1750099acd21d38c2294b6732191a767a9 EBGaramond.ttf"
   "garamond-greek.woff2 98223b77354550ab1d0ad19ef0b8410c3cae4663 EBGaramond-Greek.ttf"
-  "pixelify.woff2 9734fd7ed1deb5c5d40fa25275a4c57954988045 PixelifySans-400.ttf"
   "pixelify-600.woff2 875a6b0911f6e299b6516ce0769033fca1996e02 PixelifySans-600.ttf"
   "martian-mono.woff2 136b23ee8e027b717cdbe67c30f3d07b20daed3b MartianMono.ttf"
 )

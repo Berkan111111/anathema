@@ -935,7 +935,7 @@ impl Ui {
         let mark = art_view(mark_art(), None);
         mark.set_valign(gtk::Align::Center);
         brand.append(&mark);
-        let name = text("Anathema", Face::Sys, SYS_BRAND, true, INK);
+        let name = text("Anathema", Face::Pixel, SYS_BRAND, true, INK);
         name.set_wrap(false);
         hide_from_at(&name);
         brand.append(&name);
@@ -964,7 +964,7 @@ impl Ui {
         self.sidebar.append(&foot);
 
         // headline and caption
-        set_text(&self.title, TITLES[cur], Face::Sys, SYS_CAPTION, true, INK);
+        set_text(&self.title, TITLES[cur], Face::Pixel, PIXEL, true, INK);
         self.fit_headline();
 
         // body: the persistent widgets are taken out of the old page before it is thrown away

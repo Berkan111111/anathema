@@ -110,6 +110,8 @@ mkdir -p "$stage/ours/opt/anathema" "$stage/ours/usr/bin" "$stage/ours/etc/anath
 cp -a "$b/anathema-core" "$stage/ours/opt/anathema/anathema-core"
 cp -a "$b/assets" "$stage/ours/opt/anathema/assets"
 [ ! -d "$b/LICENSES" ] || cp -a "$b/LICENSES" "$stage/ours/opt/anathema/LICENSES"
+# the licences of the fonts built into the installer travel with it (SIL OFL 1.1 asks for that)
+for f in "$src"/installers/linux/fonts/OFL-*.txt; do install -D -m 644 "$f" "$stage/ours/opt/anathema/LICENSES/${f##*/}"; done
 chmod 755 "$stage/ours/opt/anathema/anathema-core" "$stage/ours/opt/anathema/assets/m27aot"
 install -m 755 "$work/target-gui/$t/release/anathema-installer" "$stage/ours/usr/bin/anathema-installer"
 install -m 755 "$work/target-gui/$t/release/anathema-fake-core" "$stage/ours/usr/bin/anathema-fake-core"

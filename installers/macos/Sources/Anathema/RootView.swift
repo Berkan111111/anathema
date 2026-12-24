@@ -91,7 +91,7 @@ struct StepList: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 PixelArt(grid: Art.mark)
-                Text("Anathema").sys(.brand, bold: true)
+                Text("Anathema").font(AppFonts.pixel(SysStyle.brand.size)).foregroundColor(Theme.ink)
             }
             .padding(.top, 8).padding(.bottom, 24)
             VStack(alignment: .leading, spacing: 0) {

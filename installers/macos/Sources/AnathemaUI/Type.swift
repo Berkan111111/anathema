@@ -1,7 +1,7 @@
 import CoreText
 import SwiftUI
 
-/// Pixelify Sans, "what the computer says" (DESIGN.md 2.3).
+/// Piazzolla, "what the computer says" (DESIGN.md 2.3).
 public enum SysStyle {
     case brand, caption, button, body, label, small
 
@@ -17,7 +17,7 @@ public enum SysStyle {
     }
 }
 
-/// EB Garamond Cond, "what we say".
+/// "What we say": headline, lead and state in EB Garamond Cond, the smaller ones in Piazzolla.
 public enum VoiceStyle {
     case headline, lead, state, item, title, body, small
 
@@ -26,15 +26,15 @@ public enum VoiceStyle {
         case .headline: return 52
         case .lead: return 34
         case .state: return 30
-        case .item: return 24
-        case .title: return 22
-        case .body: return 20
-        case .small: return 18
+        case .item: return 19
+        case .title: return 18
+        case .body: return 16
+        case .small: return 15
         }
     }
 
-    /// Line height is `round(size x 1.17)`.
-    public var lineHeight: CGFloat { (size * 1.17).rounded() }
+    /// Line height: `round(size x 1.17)` for Garamond headlines, `round(size x 1.35)` for Piazzolla.
+    public var lineHeight: CGFloat { (size * (size < AppFonts.headlineSize ? 1.35 : 1.17)).rounded() }
 }
 
 enum TypeMetrics {
@@ -43,7 +43,7 @@ enum TypeMetrics {
 
     @MainActor static func naturalHeight(_ size: CGFloat) -> CGFloat {
         if let h = natural[size] { return h }
-        guard let f = AppFonts.serifCT(size) else { return size * 1.3 }
+        guard let f = size < AppFonts.headlineSize ? AppFonts.textCT(size) : AppFonts.serifCT(size) else { return size * 1.3 }
         let h = CTFontGetAscent(f) + CTFontGetDescent(f) + CTFontGetLeading(f)
         natural[size] = h
         return h
@@ -56,7 +56,7 @@ extension View {
     }
 
     @MainActor public func voice(_ style: VoiceStyle, color: Color = Theme.ink) -> some View {
-        font(AppFonts.serif(style.size)).foregroundColor(color)
+        font(style.size < AppFonts.headlineSize ? AppFonts.sys(style.size) : AppFonts.serif(style.size)).foregroundColor(color)
             .lineSpacing(style.lineHeight - TypeMetrics.naturalHeight(style.size))
     }
 

@@ -1,4 +1,4 @@
-//! The brand faces ship inside the program (all three are OFL, licences in fonts/) and are registered with fontconfig
+//! The brand faces ship inside the program (all OFL, licences in fonts/) and are registered with fontconfig
 //! before GTK starts, so Pango finds them without anything being installed on the PC.
 
 use std::ffi::CString;
@@ -9,10 +9,11 @@ extern "C" {
     fn FcConfigAppFontAddFile(config: *mut c_void, file: *const c_char) -> c_int;
 }
 
-const FONTS: [(&str, &[u8]); 5] = [
+const FONTS: [(&str, &[u8]); 6] = [
     ("EBGaramondCond.ttf", include_bytes!("../fonts/EBGaramondCond.ttf")),
     ("EBGaramond.ttf", include_bytes!("../fonts/EBGaramond.ttf")),
-    ("PixelifySans.ttf", include_bytes!("../fonts/PixelifySans.ttf")),
+    ("Piazzolla-Regular.ttf", include_bytes!("../fonts/Piazzolla-Regular.ttf")),
+    ("Piazzolla-SemiBold.ttf", include_bytes!("../fonts/Piazzolla-SemiBold.ttf")),
     ("PixelifySans-600.ttf", include_bytes!("../fonts/PixelifySans-600.ttf")),
     ("MartianMono.ttf", include_bytes!("../fonts/MartianMono.ttf")),
 ];
