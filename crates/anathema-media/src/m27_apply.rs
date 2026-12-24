@@ -755,6 +755,9 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // it needs Apple's repair frameworks, which no x86 cache has, and called a NULL import at every login
     t.say("== mobilerepaird off for every account");
     t.off(&format!("{LA}/com.apple.mobilerepaird.plist"))?;
+    // the same with SPMirrorEntities (Find My): it called a NULL import at every start, and launchd kept starting it
+    t.say("== searchpartyuseragent off for every account");
+    t.off(&format!("{LA}/com.apple.icloud.searchpartyuseragent.plist"))?;
     // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
     // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
     t.say("== fix273du: no 'disk not readable' alert");
@@ -1344,9 +1347,12 @@ mod tests {
         t.put(&siri, b"x", 0o644).unwrap();
         let repair = format!("{LA}/com.apple.mobilerepaird.plist");
         t.put(&repair, b"x", 0o644).unwrap();
+        let find_my = format!("{LA}/com.apple.icloud.searchpartyuseragent.plist");
+        t.put(&find_my, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
         assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
         assert!(!t.exists(&repair) && t.exists(&format!("{repair}.off")));
+        assert!(!t.exists(&find_my) && t.exists(&format!("{find_my}.off")));
         // MenuBarAgent draws the menu bar: its feature flags stay Apple's
         assert!(!t.exists("Library/Preferences/FeatureFlags/Domain/MenuBar.plist"));
         let (sb, sb_bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist").unwrap();
