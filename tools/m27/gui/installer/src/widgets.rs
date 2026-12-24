@@ -226,7 +226,7 @@ pub fn hazard(ui: &Ui, rect: Rect) {
     }
 }
 
-/// A notice. `title` is the plain message, `body` what to do next. Sentences we say: Garamond, never pixels.
+/// A notice. `title` is the plain message, `body` what to do next. Sentences we say: Piazzolla, never pixels.
 pub fn notice<R>(ui: &mut Ui, tone: Tone, title: &str, body: &str, extra: impl FnOnce(&mut Ui) -> R) -> R {
     let width = ui.available_width();
     let bg = ui.painter().add(Shape::Noop);
@@ -465,8 +465,7 @@ pub enum Mark {
 }
 
 /// One line of a checklist: an 8 px square (filled when done, outlined when running), what the step is, and at
-/// the right its count or time. The step's name is a sentence we say, so it is Garamond (kit); the numbers are
-/// the machine's, so they are Pixelify.
+/// the right its count or time.
 /// `estimate`: the text on the right is a guess about the future ("about 4 minutes"), set lighter than a time that
 /// was measured, so the two kinds never read as one column of facts.
 pub fn check_row(ui: &mut Ui, mark: Mark, left: &str, right: &str, estimate: bool) {

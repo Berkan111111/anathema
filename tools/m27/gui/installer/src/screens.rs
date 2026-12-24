@@ -1,5 +1,5 @@
 //! The screens, in the order the user meets them. Each says one thing and asks for at most one decision.
-//! Sentences are ours and set in Garamond; names, numbers and chrome are the system's, in Pixelify; wording
+//! Everything people read is set in Piazzolla, headlines in Garamond (theme.rs); wording
 //! follows apps/shared/DESIGN.md sections 6 and 7 wherever it has the words ("drive", never "disk" or "stick").
 
 use crate::app::{bullet, Act, App, Dialog, Foot, NetView, Screen};
