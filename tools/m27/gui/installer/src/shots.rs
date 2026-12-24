@@ -153,12 +153,6 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
     };
 
     shot("01-welcome", "", &|st| online(st))?;
-    shot("01b-welcome-limitations", "", &|st| {
-        online(st)?;
-        st.wait("the hardware check", |s| s.hw.done)?;
-        st.app.dialog = Dialog::Limits;
-        Ok(())
-    })?;
     shot("01c-about", "", &|st| {
         online(st)?;
         st.app.dialog = Dialog::About;

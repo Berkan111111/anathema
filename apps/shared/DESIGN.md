@@ -429,16 +429,19 @@ Layout, top to bottom in the body:
    - `voice-title`, `ink2`: Anathema checks your PC, downloads macOS 27.3 from Apple and builds a USB drive you can
      start up from.
 2. Rule.
-3. `sys-caption` bold: **Before you begin**
-4. Three items, 9 apart. Each is a 7 x 7 `ink` square at the left (22 column) and a `voice-body` `ink2` line with the
+3. Warning notice: **Early research software. Install macOS on a drive you can spare and back up first. Only run
+   software you trust, and keep private things off that system. “Check this PC” in the installer says what was found
+   for your PC.** Never a list of what does not work, and no promise of what does: both go out of date. It comes before the
+   list, so that it is in sight without scrolling at the default window size.
+4. Rule.
+5. `sys-caption` bold: **Before you begin**
+6. Four items, 9 apart. Each is a 7 x 7 `ink` square at the left (22 column) and a `voice-body` `ink2` line with the
    first sentence as the item:
    - A 32 GB or larger USB drive. Back it up first. Writing erases it.
    - `{BUILD_ITEM}`
    - A fast connection and room to build. The download is about 19 GB.
-5. Rule.
-6. Warning notice: **Early research software. Graphics acceleration, Wi-Fi and sound are limited. Some PCs won’t
-   boot.**
-7. Links row (16 apart): **Known limitations**, **Project FAQ**.
+   - A PC with an Intel Core processor from the 4th to the 10th generation, or AMD Ryzen.
+7. Links row: **Project FAQ**.
 
 Footer link: **USB drives**. Primary: **Begin**.
 
@@ -456,17 +459,6 @@ States:
   "A part of this app is missing. Download the installer again." **(from macOS)** Link `Open the download page`. Begin
   is disabled.
 - **Update available**: the banner (5.8).
-- **Limitations loading**: the Known limitations dialog opens at once with its fallback list (it never waits).
-
-**Known limitations** dialog. Title `What does not work yet` **(from macOS, clearer than "Beta 1 limitations")**.
-Body: one bullet per limitation from the core (`limitation` events or the hardware database `limits.json`, with
-backticks removed). If none is available use this list **(merged from the three apps)**:
-
-- The desktop uses software rendering, so graphics are slow.
-- Wi-Fi, Bluetooth and sound do not work on most PCs.
-- Most Ethernet adapters are untested.
-- Spotlight has no search window and speech is silent.
-- Apple Account services do not work.
 
 Then a warning notice: **Use a test account and keep personal data off this system. The loader is unsigned, and some
 macOS protections are incomplete.** Button: Close.
@@ -824,7 +816,7 @@ What must follow the host OS. Everything not listed here follows this document.
 | Prompt | Who draws it |
 |---|---|
 | Administrator approval (UAC, macOS password, polkit) | The OS. We never imitate it. |
-| Close during a write, Stop building, Known limitations, Add my hardware | Us, in the dialog style (5.13), using the OS's modal window so focus and screen readers work. |
+| Close during a write, Stop building, Add my hardware | Us, in the dialog style (5.13), using the OS's modal window so focus and screen readers work. |
 | Anything that opens a link | The default browser, after the link is checked to be on `github.com`. |
 
 ### 9.5 Light only, and why

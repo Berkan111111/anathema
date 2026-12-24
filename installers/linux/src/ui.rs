@@ -664,6 +664,7 @@ impl Ui {
             "A USB drive of 2 GB or bigger. Back it up first. Writing erases everything on it.",
             "An administrator account. Your system asks you to approve this once, when the drive is written.",
             "An internet connection. The installer is about 150 MB.",
+            "A PC with an Intel Core processor from the 4th to the 10th generation, or AMD Ryzen.",
         ] {
             let row = hbox(0);
             let sq = square(7, true);
@@ -677,12 +678,13 @@ impl Ui {
             row.append(&clamped(&voice2(t, V_BODY)));
             items.append(&row);
         }
-        let mut rows: Vec<gtk::Widget> = vec![top.upcast(), hairline().upcast(), sys("Before you begin", SYS_CAPTION, true).upcast(), items.upcast(), hairline().upcast()];
+        // the warning first: it is the one thing on this page nobody may miss, and it is in sight at the default size
+        let mut rows: Vec<gtk::Widget> = vec![top.upcast(), hairline().upcast()];
         if let Some(n) = notice_text {
             rows.push(note(false, &n));
         }
         if found {
-            rows.push(note(true, "Early research software. Graphics, Wi-Fi and sound are limited. It needs an Intel 4th to 10th generation processor. AMD Ryzen is experimental. Intel 11th generation and newer do not work yet."));
+            rows.push(note(true, "Early research software. Install macOS on a drive you can spare and back up first. Only run software you trust, and keep private things off that system. “Check this PC” in the installer says what was found for your PC."));
         } else {
             rows.push(note(true, "A part of this app is missing. Download the installer again."));
             let l = link("Open the download page");
@@ -690,6 +692,7 @@ impl Ui {
             l.connect_clicked(move |_| open_link(&u.win, DOWNLOAD_URL));
             rows.push(l.upcast());
         }
+        rows.extend([hairline().upcast(), sys("Before you begin", SYS_CAPTION, true).upcast(), items.upcast()]);
         let links = hbox(16);
         let faq = link("Project FAQ");
         let u = self.clone();

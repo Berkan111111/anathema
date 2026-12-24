@@ -854,7 +854,6 @@ fn hw_check(sh: &Arc<Shared>) {
     });
     let cmd = sh.platform.core();
     let mut items = vec![];
-    let mut limits = vec![];
     let r = core::run(&cmd, &["check".into()], None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
         CoreEvent::Check { item, name, status, detail } => items.push(CheckItem {
             item,
@@ -867,7 +866,6 @@ fn hw_check(sh: &Arc<Shared>) {
             },
             detail,
         }),
-        CoreEvent::Limitation { text } => limits.push(text),
         CoreEvent::Error { text, .. } => sh.core_log("error", text),
         CoreEvent::Text(t) => sh.core_log("info", t),
         _ => {}
@@ -885,14 +883,13 @@ fn hw_check(sh: &Arc<Shared>) {
         Ok(c) => Some(format!("the hardware check stopped (exit {c})")),
         Err(e) => Some(e),
     };
-    sh.log("info", format!("hardware check: {} items, {} known limitations", items.len(), limits.len()));
+    sh.log("info", format!("hardware check: {} items", items.len()));
     sh.set(|s| {
         s.hw.running = false;
         s.hw.resize_bar = sh.platform.resize_bar_on();
         s.hw.laptop = sh.platform.laptop();
         s.hw.done = error.is_none();
         s.hw.items = items;
-        s.hw.limitations = limits;
         s.hw.error = error;
     });
 }

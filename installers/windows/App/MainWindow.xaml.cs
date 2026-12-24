@@ -334,7 +334,7 @@ public sealed partial class MainWindow : Window
     {
         WelcomeNotice.Text = _c.HelperMissing
             ? "A part of this app is missing. Download the installer again."
-            : "Early research software. Graphics, Wi-Fi and sound are limited. It needs an Intel 4th to 10th generation processor. AMD Ryzen is experimental. Intel 11th generation and newer do not work yet.";
+            : "Early research software. Install macOS on a drive you can spare and back up first. Only run software you trust, and keep private things off that system. “Check this PC” in the installer says what was found for your PC.";
     }
 
     private void RenderProgress(Screen s, Problem? p)

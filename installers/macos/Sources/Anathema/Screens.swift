@@ -19,6 +19,13 @@ struct WelcomeView: View {
                     .frame(width: 155)
             }
             Rule()
+            if controller.helperMissing {
+                Notice(Texts.helperMissing)
+                SysLink(title: Texts.openDownloadPage) { NSWorkspace.shared.open(InstallerLinks.downloads) }
+            } else {
+                Notice(Texts.earlyResearch)
+            }
+            Rule()
             Text(Texts.beforeYouBegin).sys(.caption, bold: true)
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 8) {
@@ -31,13 +38,6 @@ struct WelcomeView: View {
                     .frame(maxWidth: 640, alignment: .leading)
                     .accessibilityElement(children: .combine)
                 }
-            }
-            Rule()
-            if controller.helperMissing {
-                Notice(Texts.helperMissing)
-                SysLink(title: Texts.openDownloadPage) { NSWorkspace.shared.open(InstallerLinks.downloads) }
-            } else {
-                Notice(Texts.earlyResearch)
             }
         }
     }

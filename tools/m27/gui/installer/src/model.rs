@@ -278,7 +278,6 @@ pub struct HwCheck {
     pub running: bool,
     pub done: bool,
     pub items: Vec<CheckItem>,
-    pub limitations: Vec<String>,
     pub error: Option<String>,
     pub ram_mib: u64,
     pub cpus: usize,
@@ -532,6 +531,18 @@ pub fn installed_other_first(o: &Outcome, vendor: &str) -> Option<String> {
         None => "press the boot-menu key (F12 on most PCs; F8, F9, F11 or Esc on others)".into(),
     };
     Some(format!("When you restart, this PC starts {}, as before. To start macOS: turn on the PC, {key}, choose Anathema, and then choose macOS before the ten seconds are over. {FROM_FILE} If macOS starts by itself all the same, start this installer again and choose “Change which system starts first”.", o.other))
+}
+
+pub const NO_OTHER_SYSTEM: &str = "No other system was found on this PC.";
+
+/// Whether a drive's own list names a system, or holds something that may be one. The look for another system can
+/// miss what the list names, and leaves the drive that is being erased out altogether: `NO_OTHER_SYSTEM` is only said
+/// when neither has anything. `erased`: a drive that no longer counts. `ours`: the drive with this installation, where a
+/// macOS is our own.
+pub fn lists_another_system(disks: &[Disk], erased: Option<&str>, ours: Option<&str>) -> bool {
+    disks.iter().filter(|d| d.refusal != Some(Refusal::BootMedium) && erased != Some(d.id.as_str())).any(|d| {
+        d.unrecognised || d.systems.iter().any(|s| s != UNFINISHED && !(ours == Some(d.id.as_str()) && s.starts_with("macOS")))
+    })
 }
 
 /// What the Done screen says about starting the two systems: only what the PC kept.
