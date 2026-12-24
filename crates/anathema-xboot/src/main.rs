@@ -130,7 +130,7 @@ mod uefi_app {
     /// start menu, or the firmware's next entry.
     const PAGE_SECONDS: u64 = 300;
 
-    /// What happened and what to do, on a clean screen, until Enter. D shows the technical reason. A test boot, which
+    /// What happened and what to do, on a clean screen, until Enter. D shows the technical reason on its own screen. A test boot, which
     /// nobody may be watching, gives `seconds`; without a keyboard or a screen the wait is just that long too.
     fn stop_page(stop: &stops::Stop, detail: &str, seconds: u64) {
         let keyboard = firmware_there() && uefi::table::system_table_raw().is_some_and(|st| !unsafe { st.as_ref() }.stdin.is_null());
@@ -138,19 +138,32 @@ mod uefi_app {
             boot::stall(core::time::Duration::from_secs(seconds.min(10)));
             return;
         }
-        let _ = uefi::system::with_stdout(|o| o.clear());
-        print!("{}\n  Press D for details, or Enter to leave this page.\n", stop);
+        let show = |details: bool| {
+            let _ = uefi::system::with_stdout(|o| o.clear());
+            if details {
+                print!("{}{}", stops::Details(detail), stops::BACK_FOOT);
+            } else {
+                print!("{}{}", stop, stops::PAGE_FOOT);
+            }
+        };
+        show(false);
         // keys pressed before this page do not count
         let _ = uefi::system::with_stdin(|i| i.reset(false));
         let mut left = seconds.saturating_mul(20);
-        let mut shown = false;
+        let mut details = false;
         while left > 0 {
             use uefi::proto::console::text::Key;
             match uefi::system::with_stdin(|i| i.read_key()) {
-                Ok(Some(Key::Printable(c))) if matches!(char::from(c), '\r' | '\n') => return,
-                Ok(Some(Key::Printable(c))) if !shown && matches!(char::from(c), 'd' | 'D') => {
-                    print!("\n  Details: {}\n\n  Press Enter to leave this page.\n", detail.trim_end());
-                    (shown, left) = (true, seconds.saturating_mul(20));
+                Ok(Some(Key::Printable(c))) if matches!(char::from(c), '\r' | '\n') => {
+                    if !details {
+                        return;
+                    }
+                    (details, left) = (false, seconds.saturating_mul(20));
+                    show(details);
+                }
+                Ok(Some(Key::Printable(c))) if !details && matches!(char::from(c), 'd' | 'D') => {
+                    (details, left) = (true, seconds.saturating_mul(20));
+                    show(details);
                 }
                 _ => {}
             }
