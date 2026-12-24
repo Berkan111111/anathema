@@ -61,7 +61,8 @@ if kind(new) != "commit":
 if a.old:
     old = rev(a.old + "^{commit}")
 else:
-    moved = git("log", "--diff-filter=A", "--format=%H", new, "--", ".gitmodules").split()
+    # along the main line only: once the move is merged, that is the merge, and its first parent the last main before
+    moved = git("log", "--first-parent", "--diff-filter=A", "--format=%H", new, "--", ".gitmodules").split()
     if not moved:
         fail("cannot tell which commit moved the drivers, give --old")
     old = rev(moved[-1] + "^1")
