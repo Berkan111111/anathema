@@ -898,8 +898,9 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
         let current = Screen::STEPS.iter().position(|(s, _)| *s == self.screen).unwrap_or(0);
+        let step = step_height(rect.height());
         for (i, (_, name)) in Screen::STEPS.iter().enumerate() {
-            let row = Rect::from_min_size(pos2(rect.min.x, rect.min.y + i as f32 * 37.0), vec2(rect.width(), 37.0));
+            let row = Rect::from_min_size(pos2(rect.min.x, rect.min.y + i as f32 * step), vec2(rect.width(), step));
             let c = pos2(row.min.x + 6.0, row.center().y);
             let slot = w::snap_rect(ui, Rect::from_center_size(c, vec2(12.0, 12.0)));
             // Progress, not boxes to tick: a step behind has a check mark, the step you are on a solid block, a step
@@ -1548,4 +1549,26 @@ pub fn snapshot(b: &Backend) -> Snap {
 fn upper(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// The height of one step in the sidebar: less on a short screen, so that the list ends above the two version lines.
+fn step_height(sidebar: f32) -> f32 {
+    ((sidebar - SIDEBAR_FOOTER) / Screen::STEPS.len() as f32).min(37.0)
+}
+
+/// The two version lines at the foot of the sidebar, with the room above them.
+const SIDEBAR_FOOTER: f32 = 44.0;
+
+#[cfg(test)]
+mod sidebar_tests {
+    use super::*;
+
+    #[test]
+    fn the_steps_end_above_the_version_lines() {
+        // the sidebar of a 640x480 screen, and of a tall one
+        for height in [340.0, 700.0] {
+            assert!(step_height(height) * Screen::STEPS.len() as f32 <= height - SIDEBAR_FOOTER + 0.01, "{height}");
+        }
+        assert_eq!(step_height(700.0), 37.0);
+    }
 }
