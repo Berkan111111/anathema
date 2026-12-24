@@ -498,11 +498,9 @@ pub fn run() -> Status {
                 let quick = if stop || by_hand { 0 } else { quick };
                 let asked = entry.map(|n| Attempt { returns: counts.0, unsure: counts.1, entry: n, blind, quick, boot: boot_count(), at });
                 if asked.is_some_and(|a| remember(Some(a)) && runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, KEPT, &a.entry.to_le_bytes()).is_ok()) {
-                    screen.show(&[(format!("Starting {name}"), false), (String::new(), false), ("Your PC restarts once first. That is normal.".into(), false)]);
-                    // long enough to be read by somebody who has just pressed a key
-                    if by_hand {
-                        boot::stall(Duration::from_secs(3));
-                    }
+                    // with the drive's name, so that a wrong one is recognised, and long enough to be read
+                    screen.show(&[(format!("Restarting into {name}..."), false), ("This is normal.".into(), false)]);
+                    boot::stall(Duration::from_secs(3));
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
                 }
                 note = "This PC did not take the request to restart.".into();
