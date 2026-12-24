@@ -8,20 +8,26 @@ import AnathemaUI
 @MainActor
 enum Snapshots {
     static let width: CGFloat = 900
+    static var large = false
+    static var dark = false
 
     static func model(_ variant: MockUpdateVariant = .available) -> CompanionModel {
-        CompanionBuild.make(mock: variant, defaults: UserDefaults(suiteName: "snap-\(UUID().uuidString)")!)
+        let m = CompanionBuild.make(mock: variant, defaults: UserDefaults(suiteName: "snap-\(UUID().uuidString)")!)
+        if large { m.textSize = Preferences.textSizes.last! }
+        return m
     }
 
-    static let canned: [LogFile] = {
-        let now = Date()
-        return [
-            LogFile(name: "hardware.txt", size: 1_840, path: "", modified: now, kind: .hardwareText),
-            LogFile(name: "Anathema.log", size: 21_300, path: "/Users/you/Library/Logs/Anathema/Anathema.log", modified: now, kind: .anathemaLog),
-            LogFile(name: "launchd_2026-12-10-091500.ips", size: 48_200, path: "/Users/you/Library/Logs/DiagnosticReports/launchd_2026-12-10-091500.ips", modified: now, kind: .diagnostic),
-            LogFile(name: "Kernel_2026-12-09-224012.panic", size: 301_000, path: "/Users/you/Library/Logs/DiagnosticReports/Kernel_2026-12-09-224012.panic", modified: now, kind: .diagnostic),
-        ]
-    }()
+    static let cannedText = LogBundle(items: [
+        LogItem(name: "start-log.txt", what: "The start log",
+                text: "anathema-xboot boot log\nprevious boot trail: none\ncommand line: -v boot-uuid=[id]\nframebuffer: 1920x1080\n"),
+    ], missing: [])
+
+    static let cannedLogs = LogBundle(items: [
+        LogItem(name: "hardware-report.txt", what: "The hardware report", text: String(repeating: "x", count: 1_840)),
+        LogItem(name: "start-log.txt", what: "The start log", text: String(repeating: "x", count: 4_300)),
+        LogItem(name: "install-log.txt", what: "The install log", text: String(repeating: "x", count: 212_000)),
+        LogItem(name: "crash-reports/WindowServer-2026-12-22-221408.ips", what: "Crash report", text: String(repeating: "x", count: 48_200)),
+    ], missing: [])
 
     /// A screen to draw, at a fixed size or (nil) the window's width and the content's own height.
     struct Shot {
@@ -52,9 +58,26 @@ enum Snapshots {
         m = model(); await m.loadHardware()
         window("05-report", m, .report)
 
+        m = model(); await m.loadHardware(); await m.makeReport()
+        window("05b-report-made", m, .report)
+
         m = model(); await m.loadHardware()
-        m.logFiles = canned; m.unticked = [canned[3].id]
-        made.append(Shot(name: "06-attach-logs", view: AnyView(AttachLogsView().environment(m)), size: CGSize(width: 640, height: 480)))
+        made.append(Shot(name: "06-logs", view: AnyView(LogSheetView(bundle: cannedLogs).environment(m)), size: CGSize(width: 680, height: 560)))
+
+        m = model(); await m.loadHardware()
+        window("21-what-works", m, .works)
+
+        m = model(); await m.loadHardware()
+        window("22-known-problems", m, .problems)
+
+        m = model(); await m.loadHardware(); m.openProblem = "password"; m.timeZone = "America/New_York"
+        window("23-known-problem-open", m, .problems)
+
+        m = model(); await m.loadHardware(); m.openProblem = "boot"
+        window("24-known-problem-boot", m, .problems)
+
+        m = model(); await m.loadHardware(); m.openLog = "start-log.txt"
+        made.append(Shot(name: "25-log-open", view: AnyView(LogSheetView(bundle: cannedText).environment(m)), size: CGSize(width: 680, height: 560)))
 
         m = model(); await m.loadHardware()
         window("07-links", m, .links)
@@ -97,7 +120,7 @@ enum Snapshots {
             content = AnyView(shot.view.frame(width: width).environment(\.isSnapshot, true))
             proposed = ProposedViewSize(width: width, height: nil)
         }
-        let renderer = ImageRenderer(content: content)
+        let renderer = ImageRenderer(content: content.environment(\.colorScheme, dark ? .dark : .light))
         renderer.scale = 2
         renderer.proposedSize = proposed
         guard let cg = renderer.cgImage,

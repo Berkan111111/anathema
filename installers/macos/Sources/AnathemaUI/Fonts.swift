@@ -95,21 +95,27 @@ public enum AppFonts {
         make("EBGaramond", size, condensed: condensed, cascade: ["EBGaramond-Greek"])
     }
 
+    /// The Companion app's "Bigger text" setting. The installer leaves it at 1. Set on the main thread only.
+    nonisolated(unsafe) public static var textScale: CGFloat = 1
+
     /// Labels, buttons, lists, errors: everything the app says in short.
     public static func sys(_ size: CGFloat, bold: Bool = false) -> Font {
-        if let f = textCT(max(smallest, size), bold: bold) { return Font(f) }
-        return .system(size: max(smallest, size), weight: bold ? .semibold : .regular)
+        let size = max(smallest, size) * textScale
+        if let f = textCT(size, bold: bold) { return Font(f) }
+        return .system(size: size, weight: bold ? .semibold : .regular)
     }
 
     /// Window titles, the name beside the mark and step numbers. Never below 19, never anything a page needs.
     public static func pixel(_ size: CGFloat) -> Font {
-        if let f = pixelCT(max(19, size)) { return Font(f) }
-        return .system(size: max(19, size), weight: .semibold, design: .monospaced)
+        let size = max(19, size) * textScale
+        if let f = pixelCT(size) { return Font(f) }
+        return .system(size: size, weight: .semibold, design: .monospaced)
     }
 
     /// A headline at `headlineSize` and up is condensed Garamond. Anything smaller is a sentence, in Piazzolla.
     public static func serif(_ size: CGFloat) -> Font {
         if size < headlineSize { return sys(readingSize(size)) }
+        let size = size * textScale
         if let f = serifCT(size) { return Font(f) }
         return .system(size: size, design: .serif)
     }
@@ -119,7 +125,7 @@ public enum AppFonts {
     }
 
     public static func mono(_ size: CGFloat) -> Font {
-        let size = max(11, size)
+        let size = max(11, size) * textScale
         if let f = make("MartianMono", size, noLigatures: true) { return Font(f) }
         return .system(size: size, design: .monospaced)
     }

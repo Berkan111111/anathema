@@ -153,7 +153,8 @@ enum CompanionBuild {
         func model(_ v: String, _ p: any SystemInfoProvider, _ c: UpdateChecker?, _ s: UpdateServices, app: UpdateChecker? = nil,
                    drivers: UpdateChecker? = nil) -> CompanionModel {
             CompanionModel(appVersion: v, provider: p, compatProvider: offline, checker: c, appChecker: app, driversChecker: drivers,
-                           prefs: prefs, services: s)
+                           prefs: prefs, services: s,
+                           probe: mock == nil ? RealHardwareProbe() as any HardwareProbe : MockHardwareProbe())
         }
         if let mock {
             let checker = UpdateChecker(appVersion: MockUpdates.appVersion, bundle: BundleInfo(installer: MockUpdates.appVersion),
@@ -161,6 +162,7 @@ enum CompanionBuild {
                                         key: MockRelease.shared.key.publicKey.rawRepresentation, serials: SerialStore(load: { 0 }, save: { _ in }))
             let m = model(MockUpdates.appVersion, MockSystemInfo(hasPrevious: mock == .undo), checker, services ?? MockUpdates.services())
             MockUpdates.preset(mock, on: m)
+            m.logTimeout = 0
             return m
         }
         let v = version ?? "dev"

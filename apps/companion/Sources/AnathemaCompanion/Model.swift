@@ -1,29 +1,7 @@
 import AppKit
 import Observation
 import AnathemaKit
-
-enum Pane: Int, CaseIterable, Identifiable, Hashable, Sendable {
-    case thisMac, updates, report, links
-    var id: Int { rawValue }
-
-    var title: String {
-        switch self {
-        case .thisMac: return "This Mac"
-        case .updates: return "Updates"
-        case .report: return "Report"
-        case .links: return "Links"
-        }
-    }
-
-    var statement: String {
-        switch self {
-        case .thisMac: return "What this PC runs."
-        case .updates: return "Staying current."
-        case .report: return "Tell us."
-        case .links: return "Find us."
-        }
-    }
-}
+import AnathemaUI
 
 enum UpdateStatus: Equatable, Sendable {
     case unchecked, checking, upToDate
@@ -85,6 +63,7 @@ struct FeatureFile {
 /// The only setting (on by default), and which finished job has already been reported.
 struct Preferences {
     static let autoCheckKey = "checkForUpdatesAutomatically"
+    static let textSizes: [Double] = [1, 1.15, 1.3]
     /// Off until driver updates have passed an install test. Keys of the feature file, not of the preferences.
     static let driverUpdatesKey = "EnableDriverUpdates"
     static let buildUpdatesKey = "EnableMacOSBuildUpdates"
@@ -113,6 +92,11 @@ struct Preferences {
         nonmutating set { defaults.set(newValue, forKey: Self.wantedBuildKey) }
     }
 
+    var textSize: Double {
+        get { min(Self.textSizes.last!, max(1, defaults.object(forKey: "textSize") as? Double ?? 1)) }
+        nonmutating set { defaults.set(newValue, forKey: "textSize") }
+    }
+
     var autoCheck: Bool {
         get { defaults.object(forKey: Self.autoCheckKey) as? Bool ?? true }
         nonmutating set { defaults.set(newValue, forKey: Self.autoCheckKey) }
@@ -125,9 +109,10 @@ struct Preferences {
     }
 }
 
-/// Asks for the attach-logs sheet. A new value each time, so `.sheet(item:)` shows it fresh.
-struct AttachLogsRequest: Identifiable {
+/// The sheet with the list of logs. A new value each time, so `.sheet(item:)` shows it fresh.
+struct LogSheet: Identifiable {
     let id = UUID()
+    var bundle: LogBundle
 }
 
 @Observable @MainActor
@@ -165,6 +150,13 @@ final class CompanionModel {
 
     var section: Pane = .thisMac
     var info: SystemInfo = .empty
+    let probe: any HardwareProbe
+    var snapshot: PCSnapshot?
+    /// The hardware report, once the button was pressed. Already cleaned.
+    var report: String?
+    var reportCopied = false
+    var reportSaved: URL?
+    var reportError: String?
     var compat: Compat?
     var update: UpdateStatus = .unchecked
     var lastChecked: Date?
@@ -173,11 +165,21 @@ final class CompanionModel {
     var install: InstallPhase = .idle
     /// The restart request was refused: the screen then says to use the Apple menu.
     var restartFailed = false
-    var attachLogs: AttachLogsRequest?
-    var logFiles: [LogFile] = []
-    var unticked: Set<String> = []
-    var collectedFolder: URL?
-    var collectError: String?
+    var logSheet: LogSheet?
+    var collectingLogs = false
+    var logSaved: URL?
+    var logError: String?
+    let problems = KnownProblem.load()
+    var openProblem: String?
+    var timeZone = TimeZone.current.identifier
+    var terminalNote: String?
+    /// Replaceable in tests.
+    @ObservationIgnored var openTerminal: () -> Bool = { Terminal.open() }
+    /// The file of the sheet that is being read.
+    var openLog: String?
+    @ObservationIgnored var crashFolders: [URL]?
+    /// How long to wait for the helper. Mock mode has nobody to answer.
+    @ObservationIgnored var logTimeout: TimeInterval = 30
     /// A page no browser could open: the report screen shows its link to copy instead.
     var unopenedLink: URL?
     /// Snapshots only: the row whose Details start open.
@@ -189,16 +191,29 @@ final class CompanionModel {
         set { withMutation(keyPath: \.autoCheck) { prefs.autoCheck = newValue } }
     }
 
+    /// "Bigger text" in the View menu. The fonts read it, so the window is drawn again when it changes.
+    var textSize: Double = 1 {
+        didSet { AppFonts.textScale = textSize; prefs.textSize = textSize }
+    }
+
+    func changeTextSize(_ step: Int) {
+        let i = Preferences.textSizes.firstIndex(of: textSize) ?? 0
+        textSize = Preferences.textSizes[min(Preferences.textSizes.count - 1, max(0, i + step))]
+    }
+
     init(appVersion: String, provider: any SystemInfoProvider, compatProvider: CompatProvider, checker: UpdateChecker?,
          appChecker: UpdateChecker? = nil, driversChecker: UpdateChecker? = nil, prefs: Preferences,
          reveal: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
          home: URL = FileManager.default.homeDirectoryForCurrentUser,
          desktop: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"),
-         now: @escaping () -> Date = { Date() }, services: UpdateServices? = nil) {
+         now: @escaping () -> Date = { Date() }, services: UpdateServices? = nil, probe: any HardwareProbe = RealHardwareProbe()) {
+        self.probe = probe
         self.appVersion = appVersion; self.provider = provider; self.compatProvider = compatProvider; self.checker = checker
         self.appChecker = appChecker; self.driversChecker = driversChecker
         self.prefs = prefs; self.reveal = reveal; self.home = home; self.desktop = desktop; self.now = now; self.services = services
+        textSize = prefs.textSize
+        AppFonts.textScale = textSize
     }
 
     // MARK: hardware
@@ -214,6 +229,50 @@ final class CompanionModel {
         let provider = provider
         info = await Task.detached(priority: .userInitiated) { provider.read() }.value
         compat = await compatProvider.load()
+        await readParts()
+    }
+
+    func readParts() async {
+        let (probe, info, version) = (probe, info, appVersion)
+        snapshot = await Task.detached(priority: .userInitiated) { probe.snapshot(info: info, appVersion: version) }.value
+    }
+
+    func workRows(_ s: PCSnapshot) -> [WorkRow] {
+        var rows = [WorkRow(title: "Processor", name: s.processor, id: nil, state: .working)]
+        if s.memory > 0 { rows.append(WorkRow(title: "Memory", name: Safety.formatSize(Int(s.memory)), id: nil, state: .working)) }
+        rows += Parts.all(s).map {
+            WorkRow(title: $0.kind.title, name: $0.bus == "USB" ? "USB device" : $0.name, id: "\($0.bus) \($0.id)", state: $0.state)
+        }
+        return rows
+    }
+
+    // MARK: hardware report
+
+    /// Reads the PC again, so that what was plugged in since counts.
+    func makeReport() async {
+        await readParts()
+        guard let s = snapshot else { return }
+        let probe = probe
+        report = await Task.detached(priority: .userInitiated) { HardwareReport.text(s, scrubber: probe.identity()) }.value
+        reportCopied = false; reportSaved = nil; reportError = nil
+    }
+
+    func copyReport(to pasteboard: NSPasteboard = .general) {
+        guard let report else { return }
+        pasteboard.clearContents()
+        reportCopied = pasteboard.setString(report, forType: .string)
+    }
+
+    func saveReport() {
+        guard let report else { return }
+        let url = DesktopFile.free(desktop, "Anathema hardware report", "txt", date: now())
+        do {
+            try Data(report.utf8).write(to: url, options: .withoutOverwriting)
+            reportSaved = url; reportError = nil
+            reveal(url)
+        } catch {
+            reportError = "The file could not be saved to your Desktop."
+        }
     }
 
     // MARK: updates
@@ -464,29 +523,49 @@ final class CompanionModel {
         NSPasteboard.general.setString(url.absoluteString, forType: .string)
     }
 
-    // MARK: attach logs
+    // MARK: logs
 
-    func prepareAttachLogs() {
-        let found = AttachLogs.scan(home: home)
-        logFiles = AttachLogs.candidates(diagnostics: found.diagnostics, anathemaLogs: found.logs, hardwareText: hardwareText, now: now())
-        unticked = []
-        collectedFolder = nil; collectError = nil
-        attachLogs = AttachLogsRequest()
+    /// Gathers and cleans everything, then shows the list. Nothing is saved yet.
+    func collectLogs() async {
+        guard !collectingLogs else { return }
+        collectingLogs = true
+        defer { collectingLogs = false }
+        await makeReport()
+        guard let report else { return }
+        var system: [String: Data]?
+        // the helper does one thing at a time: an update comes first
+        if let services, !busy, services.helper.prepare() == .ready {
+            system = await SystemLogs(channel: services.channel, timeout: logTimeout).fetch()
+        }
+        let folders = crashFolders ?? LogFiles.crashFolders(home: home)
+        let (probe, now, found) = (probe, now(), system)
+        let bundle = await Task.detached(priority: .userInitiated) {
+            LogBundle.make(report: report, system: found, crashes: LogFiles.crashReports(in: folders, now: now), scrubber: probe.identity())
+        }.value
+        logSaved = nil; logError = nil; openLog = nil
+        logSheet = LogSheet(bundle: bundle)
     }
 
-    var ticked: [LogFile] { logFiles.filter { !unticked.contains($0.id) } }
-
-    func toggle(_ file: LogFile) {
-        if unticked.contains(file.id) { unticked.remove(file.id) } else { unticked.insert(file.id) }
+    func openTimeZoneTerminal(pasteboard: NSPasteboard = .general) {
+        guard let command = Terminal.timeZoneCommand(timeZone) else {
+            terminalNote = "Choose a time zone first."
+            return
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(command, forType: .string)
+        terminalNote = openTerminal() ? "Copied. Paste it into Terminal with Command V."
+            : "Copied. Open Terminal from Applications, Utilities, then paste with Command V."
     }
 
-    func collect() {
+    func saveLogs() {
+        guard let bundle = logSheet?.bundle else { return }
+        let url = DesktopFile.free(desktop, "Anathema logs", "zip", date: now())
         do {
-            let folder = try AttachLogs.collect(ticked, hardwareText: hardwareText, into: desktop, date: now())
-            collectedFolder = folder; collectError = nil
-            reveal(folder)
+            try bundle.zip(date: now()).write(to: url, options: .withoutOverwriting)
+            logSaved = url; logError = nil
+            reveal(url)
         } catch {
-            collectError = "The folder could not be made on your Desktop."
+            logError = "The file could not be saved to your Desktop."
         }
     }
 }

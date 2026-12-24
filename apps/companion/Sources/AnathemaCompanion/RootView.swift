@@ -15,13 +15,13 @@ struct RootView: View {
             if snapshot {
                 // ImageRenderer cannot draw a split view, so snapshots lay out the same two columns by hand.
                 HStack(alignment: .top, spacing: 0) {
-                    Sidebar().frame(width: 190)
+                    Sidebar().frame(width: 190 * model.textSize)
                     Detail()
                 }
             } else {
                 NavigationSplitView {
                     Sidebar()
-                        .navigationSplitViewColumnWidth(190)
+                        .navigationSplitViewColumnWidth(190 * model.textSize)
                         .toolbar(removing: .sidebarToggle)
                 } detail: {
                     Detail()
@@ -34,8 +34,12 @@ struct RootView: View {
                 .padding(.leading, 26).padding(.bottom, 6)
                 .accessibilityLabel("App version \(model.appVersion)")
         }
+        // the fonts read the text size when a view is drawn, so a new size draws everything again
+        .id(model.textSize)
+        // one look in light and dark mode, like the installer (DESIGN.md 9.5)
+        .preferredColorScheme(.light)
         .frame(minWidth: 900, minHeight: 640)
-        .sheet(item: $model.attachLogs) { _ in AttachLogsView().frame(minWidth: 560, minHeight: 420) }
+        .sheet(item: $model.logSheet) { sheet in LogSheetView(bundle: sheet.bundle).frame(minWidth: 640, minHeight: 520).preferredColorScheme(.light) }
         .task {
             guard autoload else { return }
             await model.launch()
@@ -43,7 +47,7 @@ struct RootView: View {
     }
 }
 
-/// The four sections. Plain buttons inside the split view's sidebar column rather than a List: the kit's
+/// The sections. Plain buttons inside the split view's sidebar column rather than a List: the kit's
 /// square markers and fonts replace the List's own selection highlight, which cannot be restyled.
 struct Sidebar: View {
     @Environment(CompanionModel.self) private var model
@@ -56,7 +60,7 @@ struct Sidebar: View {
                 Text("Anathema").sysText(17, bold: true).lineLimit(1).fixedSize()
             }
             .padding(.bottom, 18)
-            ForEach(Pane.allCases) { pane in
+            ForEach(Array(Pane.all.enumerated()), id: \.element) { index, pane in
                 let selected = pane == model.section
                 Button { model.section = pane } label: {
                     HStack(spacing: 10) {
@@ -72,7 +76,7 @@ struct Sidebar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(KeyEquivalent(Character(String(pane.rawValue + 1))), modifiers: .command)
+                .keyboardShortcut(KeyEquivalent(Character(String(min(index + 1, 9)))), modifiers: .command)
                 .accessibilityLabel(pane.title)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
@@ -114,11 +118,6 @@ struct SectionBody: View {
     @Environment(CompanionModel.self) private var model
 
     var body: some View {
-        switch model.section {
-        case .thisMac: ThisMacView()
-        case .updates: UpdatesView()
-        case .report: ReportView()
-        case .links: LinksView()
-        }
+        model.section.view().id(model.section)
     }
 }
