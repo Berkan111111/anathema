@@ -2321,7 +2321,7 @@ mod uefi_app {
             }
             None => args,
         };
-        let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
+        let want_csr_internal = args.split_whitespace().any(|a| a == "anx_apple_internal=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
         // panic, a report and a reset back to the stable files. Both need \anathema\xreport (the log area hooks).
