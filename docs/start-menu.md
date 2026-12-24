@@ -60,4 +60,4 @@ For what to do when the wrong system starts, see [troubleshooting](troubleshooti
 | `\EFI\Anathema\BOOTX64.EFI` | the loader that starts macOS |
 | `\anathema\start.cfg` | your choice and where the other system is |
 
-The source is in `tools/m27/gui/chooser` (the menu) and `tools/m27/gui/installer/src/efi.rs` (the boot entries), on the `release/0.1.1` branch until it is merged into `main`.
+The source is in `tools/m27/gui/chooser` (the menu) and `tools/m27/gui/installer/src/efi.rs` (the boot entries).

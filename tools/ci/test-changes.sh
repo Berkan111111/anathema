@@ -22,9 +22,13 @@ check "host" tools/release/x.sh
 check "host" THIRD_PARTY_CRATES.txt
 check "host" some/new/file
 check "host" crates/anathema-kc/src/lib.rs
+check "host swift flash" crates/anathema-mediapack/src/lib.rs
+check "host flash" crates/anathema-update/src/lib.rs
+check "flash" installers/windows/build.ps1
+check "flash" tools/m27/gui/stub/Cargo.toml
 check "host swift flash" crates/anathema-flash/src/lib.rs
 check "host flash" tools/flash/tui-e2e.py
-check "swift" installers/macos/Package.swift
+check "swift flash" installers/macos/Package.swift
 check "swift" apps/companion/Package.swift
 check "host kexts" tools/m27/kext/AnathemaEM/AnathemaEM.cpp
 check "host swift flash kexts" .github/workflows/mac.yml

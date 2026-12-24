@@ -54,8 +54,7 @@ tools/m27/gui/image/pack-from-bundle.sh WORK --bundle OUT_DIR/NAME.tar.gz --br-o
 tools/release/add-image.sh installer-vX.Y.Z IMAGE.img.zst LICENSES.tar.zst
 ```
 
-The scripts say at the top what they need and what they check. `engine-bundle.sh` and `pack-from-bundle.sh` are on
-`release/0.1.1` until it is merged. The licence list must include every Rust crate
+The scripts say at the top what they need and what they check. The licence list must include every Rust crate
 (`python3 tools/notices/crates.py --check`, run on December 23).
 
 ## Mac files by hand
@@ -63,7 +62,7 @@ The scripts say at the top what they need and what they check. `engine-bundle.sh
 GitHub often has no Mac runner. Then build the two Mac downloads on your own Mac, with paths remapped so that no file
 names your home folder.
 
-The terminal flasher needs only the Command Line Tools. Run on December 23 on `release/0.1.1`:
+The terminal flasher needs only the Command Line Tools. Run on December 23 on the 0.1.2 sources:
 
 ```sh
 VERSION=0.1.2

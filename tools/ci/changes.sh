@@ -24,7 +24,8 @@ unless() { if $all || { [ -n "$files" ] && grep -qvE "$2" <<<"$files"; }; then e
 {
 	# the cargo tests read files all over tools/ and THIRD_PARTY*, so only what they can't read is left out
 	unless host '^(docs/|apps/|installers/|\.github/|tools/m27/(gui|online)/|LICENSE$)|^(([^/]+/)*)(README|HANDOFF|PROGRESS|FAQ|ARCHITECTURE|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT|AGENTS)\.md$'
-	only swift '^(installers/macos/|apps/companion/|crates/anathema-flash/|Cargo\.(toml|lock)$|rust-toolchain|LICENSE$|THIRD_PARTY\.md$)'
-	only flash '^(crates/anathema-flash/|tools/flash/|Cargo\.(toml|lock)$|rust-toolchain)'
+	only swift '^(installers/macos/|apps/companion/|crates/anathema-(flash|mediapack)/|Cargo\.(toml|lock)$|rust-toolchain|LICENSE$|THIRD_PARTY\.md$)'
+	# the flasher's tests read the version out of the installers and the loader's sources, hence the long list
+	only flash '^(crates/anathema-(flash|mediapack|rootapply|update)/|installers/|tools/flash/|tools/m27/gui/(installer|stub)/Cargo\.toml$|tools/m27/r273/pipeline/45-companion\.sh$|Cargo\.(toml|lock)$|rust-toolchain)'
 	only kexts '^tools/m27/kext/'
 } | tee -a "${GITHUB_OUTPUT:-/dev/null}"
