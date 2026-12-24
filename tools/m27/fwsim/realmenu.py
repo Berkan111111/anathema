@@ -38,7 +38,7 @@ CASES = {
     "next-ignored-slow-start": dict(quirks="by-drive+ignore-next+slow-return", plan="a", want="W"),
     "next-ignored-no-clock": dict(quirks="by-drive+ignore-next+no-clock+count-error", plan="a", want="W"),
     "next-ignored-stopped-clock": dict(quirks="by-drive+ignore-next+same-clock+count-same", plan="a", want="W"),
-    "next-ignored-macos-first": dict(quirks="by-drive+ignore-next", first="macos", plan="a1", want="AO"),
+    "next-ignored-macos-first": dict(quirks="by-drive+ignore-next", first="macos", plan="a1", want="AW"),
     "next-kept-macos-first": dict(quirks="by-drive+keep-next", first="macos", plan="a1aa", want="AOAA"),
     # the other system's entry
     "entry-deleted": dict(quirks="by-drive", plan="aa", want="OO", spoil="entry"),
@@ -56,7 +56,8 @@ CASES = {
     "settings-gone": dict(quirks="by-drive", plan="aa", want="WW", spoil="settings-gone"),
     "settings-empty": dict(quirks="by-drive", plan="aa", want="WW", spoil="settings-empty"),
     "settings-garbage": dict(quirks="by-drive", plan="aa", want="WW", spoil="settings-garbage"),
-    "loader-over-the-menu": dict(quirks="by-drive", plan="aa", want="OO", spoil="old-updater"),
+    # an update helper of beta1 wrote its loader over the menu: a firmware that picks our drive gets macOS
+    "loader-over-the-menu": dict(quirks="by-drive", plan="aa", want="AA", spoil="old-updater"),
     # two Windows boot partitions, each on its own drive. "other" is the one with Windows behind it, "stale" was left by
     # a Windows that is gone: it starts, and then shows Microsoft's error. drives: in the order of the ports. listed:
     # the boot order before we came; outside: entries it does not list; off: entries that are switched off
@@ -78,6 +79,10 @@ CASES = {
     "two-windows-unsure-second-has-no-entry": dict(quirks="by-drive", drives=["other", "stale"], listed=["stale"], behind={}, plan="ata", want="SOS"),
     "two-windows-unsure-next-ignored": dict(quirks="by-drive+ignore-next", drives=["other", "stale"], listed=["other", "stale"], behind={}, first="macos", plan="at", want="AS"),
 }
+# by-drive goes by port when it sees a PC for the first time: ours has to be there first, or the menu never runs
+for c in CASES.values():
+    if "by-drive" in c["quirks"]:
+        c.setdefault("layout", "two-ours-first")
 run.SYSTEMS["opencore-named"] = (["EFI/OC/OpenCore.efi"], ("OpenCore", "EFI/OC/OpenCore.efi"))
 
 
@@ -207,6 +212,8 @@ class Pc:
     def take(self, parts, done):
         """The starts that are over."""
         for p in parts[1:]:
+            if not p.split():
+                continue  # read while it was being written
             n = int(p.split()[0])
             m = re.search(r"@@ RUN (\S+)", p)
             if n == len(self.out) and m and (done or p is not parts[-1]):
@@ -243,7 +250,7 @@ def drives(name, c, settings):
     if "drives" in c:
         for who in c["drives"]:
             run.drive(f"{name}-{who}", [(who, other[1])])
-        return [WORK / "drives" / f"{name}-{who}.img" for who in [*c["drives"], "ours"]]
+        return [WORK / "drives" / f"{name}-{who}.img" for who in ["ours", *c["drives"]]]
     run.drive(name + "-other", [other])
     v = [None if bad == "drive" else WORK / "drives" / f"{name}-other.img", WORK / "drives" / f"{name}-ours.img"]
     return v[::-1] if layout == "two-ours-first" else v
@@ -299,6 +306,9 @@ def main():
             continue
         want = [{"W": "W"}.get(w, w) for w in c["want"]]
         ok = [x[0] for x in out] == want and not re.search(r"system: ([2-9]|\d\d)", str(out[-1][2]))
+        # where ours is started first, the other system can only come up through a restart by our menu, or not at all
+        unused = "by-drive" in c["quirks"] and any(w in "OS" and not n and l in "ae" for (w, n, _), l in zip(out, c["plan"]))
+        ok = ok and not unused
         bad += not ok
         print(f"{'ok   ' if ok else 'WRONG'} {name}: plan {c['plan']}, wanted {' '.join(want)}, got {' '.join(w + (f'+{n}' if n else '') for w, n, _ in out)}", flush=True)
         for i, (_, _, said) in enumerate(out):
