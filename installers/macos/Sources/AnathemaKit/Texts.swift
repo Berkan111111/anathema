@@ -22,6 +22,7 @@ public enum Texts {
         "A USB drive of 2 GB or bigger. Back it up first. Writing erases it.",
         "An administrator account. macOS asks for your password once, when the drive is written.",
         "An internet connection. The installer is about 150 MB.",
+        "A PC with an Intel Core processor from the 4th to the 10th generation, or AMD Ryzen.",
     ]
     public static let earlyResearch = "Early research software. Install macOS on a drive you can spare and back up first. Only run software you trust, and keep private things off that system. “Check this PC” in the installer says what was found for your PC."
     public static let helperMissing = "A part of this app is missing. Download the installer again."

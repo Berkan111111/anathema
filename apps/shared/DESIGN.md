@@ -430,11 +430,12 @@ Layout, top to bottom in the body:
      start up from.
 2. Rule.
 3. `sys-caption` bold: **Before you begin**
-4. Three items, 9 apart. Each is a 7 x 7 `ink` square at the left (22 column) and a `voice-body` `ink2` line with the
+4. Four items, 9 apart. Each is a 7 x 7 `ink` square at the left (22 column) and a `voice-body` `ink2` line with the
    first sentence as the item:
    - A 32 GB or larger USB drive. Back it up first. Writing erases it.
    - `{BUILD_ITEM}`
    - A fast connection and room to build. The download is about 19 GB.
+   - A PC with an Intel Core processor from the 4th to the 10th generation, or AMD Ryzen.
 5. Rule.
 6. Warning notice: **Early research software. Install macOS on a drive you can spare and back up first. Only run
    software you trust, and keep private things off that system. “Check this PC” in the installer says what was found

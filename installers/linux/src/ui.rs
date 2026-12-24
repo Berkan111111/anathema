@@ -664,6 +664,7 @@ impl Ui {
             "A USB drive of 2 GB or bigger. Back it up first. Writing erases everything on it.",
             "An administrator account. Your system asks you to approve this once, when the drive is written.",
             "An internet connection. The installer is about 150 MB.",
+            "A PC with an Intel Core processor from the 4th to the 10th generation, or AMD Ryzen.",
         ] {
             let row = hbox(0);
             let sq = square(7, true);

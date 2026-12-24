@@ -171,6 +171,15 @@
                                                 <TextBlock Grid.Column="1" Style="{StaticResource VoiceBody}"
                                                            Text="A connection for a download of about 150 MB. If it stops, it carries on where it left off." />
                                             </Grid>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="22" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Rectangle Width="7" Height="7" Fill="{StaticResource InkBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,8,0,0" />
+                                                <TextBlock Grid.Column="1" Style="{StaticResource VoiceBody}"
+                                                           Text="A PC with an Intel Core processor from the 4th to the 10th generation, or AMD Ryzen." />
+                                            </Grid>
                                         </StackPanel>
 
                                         <Rectangle Height="1" Fill="{StaticResource LineBrush}" />
