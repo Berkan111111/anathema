@@ -1841,6 +1841,22 @@ fn two_unfinished_installations_offer_no_start_over() {
     assert!(said.contains("Anathema macOS, unfinished"), "{said}");
 }
 
+/// A PC that loses power in the middle of an installation has its log on the USB drive all the same.
+#[test]
+fn the_log_is_on_the_stick_while_the_installation_still_runs() {
+    let mut st = stage("speed=4");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    let t = std::time::Instant::now();
+    while st.sim.running_logs.lock().unwrap().is_empty() {
+        assert!(t.elapsed() < std::time::Duration::from_secs(20), "no copy while installing");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Running);
+    assert!(st.app.backend.state(|s| s.install.log_copy.is_none()), "the page says nothing about a copy yet");
+    assert!(st.sim.running_logs.lock().unwrap().iter().all(|l| !l.contains(PASSWORD)));
+}
+
 /// On the usual screen the drive is low on the page: the warning is brought into view, not left under "More below".
 #[test]
 fn the_warning_is_on_the_screen_at_1280_by_800() {

@@ -186,6 +186,8 @@ pub struct Sim {
     pub chosen: Mutex<crate::model::Start>,
     picked: Mutex<Option<usize>>,
     pub saved_logs: Mutex<Vec<(String, String)>>,
+    /// every copy the running installation wrote over the one before
+    pub running_logs: Mutex<Vec<String>>,
     /// the share of its speed the processor was last allowed (percent)
     pub speed: std::sync::atomic::AtomicUsize,
 }
@@ -219,7 +221,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), running_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -717,6 +719,13 @@ impl Platform for Sim {
         note("erasing the unfinished installation");
         self.pause(1.0);
         self.unfinished_erased.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn save_running_log(&self, text: &str) -> Result<(), String> {
+        if self.sc.no_stick {
+            return Err("this PC was not started from the installer's USB drive".into());
+        }
+        self.running_logs.lock().unwrap().push(text.to_string());
         Ok(())
     }
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
