@@ -598,6 +598,7 @@ pub fn windowserver_env(t: &mut Tree) -> Result<()> {
 const NECP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.necp</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/sysctl</string>\n\t\t<string>-w</string>\n\t\t<string>net.necp.drop_management_level=0</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<false/>\n</dict>\n</plist>\n";
 const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>WatchPaths</key>\n\t<array>\n\t\t<string>/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist</string>\n\t</array>\n</dict>\n</plist>\n";
 const FUSEBOARD_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>enable_skybridge</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
+const HYBRIDSEARCH_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>MailIndexing</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n\t<key>ObservationIndexing</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n\t<key>PlatformDaemons</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
 pub const KSA: &str = "System/Library/CoreServices/KeyboardSetupAssistant.app";
 
 // ------------------------------------------------------------------------------------------------ headless
@@ -766,6 +767,10 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // client, blocking on a synchronous runningboardd lookup (up to 6.8 s stalls on real hardware).
     t.say("== fix273sb: SkyBridge off (FuseBoard/enable_skybridge)");
     t.put("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist", FUSEBOARD_FF.as_bytes(), 0o644)?;
+    // the x86_64 hybridsearchd stops at every indexing request ("Not supported on non-Apple silicon device"); its
+    // launchd job is off when these three features are (see guest/apply.sh)
+    t.say("== hybridsearchd off (GenerativeLearningPlatform)");
+    t.put("Library/Preferences/FeatureFlags/Domain/GenerativeLearningPlatform.plist", HYBRIDSEARCH_FF.as_bytes(), 0o644)?;
     // It opens for any keyboard macOS can't identify (QEMU's, most PC keyboards), takes the front without taking the
     // activation and leaves the session with no active app: no menu bar. Moved aside, keyboards stay ANSI.
     t.say("== fix273ksa: Keyboard Setup Assistant can't start");
@@ -787,6 +792,11 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // Apple's updates are blocked (above in apply): with softwareupdated off it asked launchd for it twice a second for good
     t.say("== SoftwareUpdateNotificationManager off for every account");
     t.off(&format!("{LA}/com.apple.SoftwareUpdateNotificationManager.plist"))?;
+    // dasd asks ospredictiond once and waits for good, cloudd waits for dasd and every iCloud question for cloudd: the
+    // answer dasd stores itself on a Mac, where Apple's Sandbox refuses it the lookup (see guest/apply.sh)
+    t.say("== dasd: no question to ospredictiond");
+    t.defaults_write(DAS_PREFS, "pluggedInPredictionInterval", Value::Real(0.0), 0o600)?;
+    t.set(DAS_PREFS, Some(0), Some(0), Some(0o600));
     // it needs Apple's repair frameworks, which no x86 cache has, and called a NULL import at every login
     t.say("== mobilerepaird off for every account");
     t.off(&format!("{LA}/com.apple.mobilerepaird.plist"))?;
@@ -801,6 +811,7 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     Ok(())
 }
 
+const DAS_PREFS: &str = "private/var/root/Library/Preferences/com.apple.duetactivityscheduler.plist";
 const DA_PREFS: &str = "Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist";
 
 /// launchd daemons of Apple silicon hardware a PC does not have (see apply), mirrored in guest/apply.sh.
@@ -1396,6 +1407,10 @@ mod tests {
         assert!(matches!(sb.get("enable_skybridge").and_then(|d| d.get("Enabled")), Some(Value::Bool(false))));
         assert_eq!(t.mode_of("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist").unwrap(), 0o644);
         assert_eq!(t.mode_of("Library/Preferences/FeatureFlags").unwrap(), 0o755);
+        let (glp, _) = t.read_plist("Library/Preferences/FeatureFlags/Domain/GenerativeLearningPlatform.plist").unwrap();
+        for k in ["PlatformDaemons", "ObservationIndexing", "MailIndexing"] {
+            assert!(matches!(glp.get(k).and_then(|d| d.get("Enabled")), Some(Value::Bool(false))), "{k}");
+        }
         assert!(!t.exists(KSA) && t.exists(&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")));
         assert_eq!(t.meta[&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")]["mode"], 0o755);
         // off for every account, with nothing kept per user
@@ -1403,6 +1418,9 @@ mod tests {
         assert!(!t.exists("private/var/db/com.apple.xpc.launchd/disabled.501.plist"));
         let (da, _) = t.read_plist(DA_PREFS).unwrap();
         assert!(matches!(da.get("DADisableUnreadableNotification"), Some(Value::Bool(true))));
+        let das = parse_any(&fs::read(t.p(DAS_PREFS)).unwrap()).unwrap().0;
+        assert!(matches!(das.get("pluggedInPredictionInterval"), Some(Value::Real(x)) if *x == 0.0));
+        assert_eq!(t.mode_of(DAS_PREFS).unwrap(), 0o600);
         assert_eq!(t.meta[DA_PREFS]["mode"].as_u64(), Some(0o644));
         // a second pass (KSA, siriactionsd and cmfsyncagent already moved) changes nothing and doesn't fail
         menu_bar(&mut t).unwrap();

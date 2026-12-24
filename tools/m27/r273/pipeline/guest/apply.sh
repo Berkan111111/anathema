@@ -349,6 +349,38 @@ EOF
 /usr/bin/plutil -lint "$FF/FuseBoard.plist"
 say "installed ${FF#$MP/}/FuseBoard.plist"
 
+say "== hybridsearchd off (GenerativeLearningPlatform)"
+# Apple's x86_64 HybridSearchRuntime (in the x86 cache, not translated) stops the program with "Not supported on
+# non-Apple silicon device" (HybridIndex.swift) at the first indexing request, and spotlightknowledged.updater sends one
+# at every run of its background tasks: 13 crash reports in half an hour. Its launchd job names its own off switch:
+# it is off when these three features are, and then the lookup fails at once.
+/bin/cat > "$FF/GenerativeLearningPlatform.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>MailIndexing</key>
+	<dict>
+		<key>Enabled</key>
+		<false/>
+	</dict>
+	<key>ObservationIndexing</key>
+	<dict>
+		<key>Enabled</key>
+		<false/>
+	</dict>
+	<key>PlatformDaemons</key>
+	<dict>
+		<key>Enabled</key>
+		<false/>
+	</dict>
+</dict>
+</plist>
+EOF
+/usr/sbin/chown 0:0 "$FF/GenerativeLearningPlatform.plist"; /bin/chmod 644 "$FF/GenerativeLearningPlatform.plist"
+/usr/bin/plutil -lint "$FF/GenerativeLearningPlatform.plist"
+say "installed ${FF#$MP/}/GenerativeLearningPlatform.plist"
+
 say "== fix273ksa: Keyboard Setup Assistant can't start"
 # It opens for any keyboard macOS can't identify (QEMU's, and many PC keyboards). At login it took the front, never
 # took the activation, and left the session with no active app: no menu bar and a beachball until something else
@@ -388,6 +420,19 @@ say "== CMFSyncAgent off: Control Center waits for it"
 # Not ospredictiond or dasd: with dasd running, axassetsd restarts five speech plugins every 7 minutes, for good (they
 # die without a container), at about 120 CPU seconds a round.
 off $LA/com.apple.cmfsyncagent.plist
+
+say "== dasd: no question to ospredictiond"
+# At its first start dasd asks com.apple.OSIntelligence.charging how long the Mac stays plugged in, without a time limit.
+# Apple's Sandbox refuses dasd that lookup, so on a Mac the answer is an error at once; dasd stores 0 and never asks again
+# (seen on 26C62). Our sandbox stand-in lets the lookup through, ospredictiond never opens the service on a PC without a
+# battery, and dasd's scheduler hangs. cloudd registers its tasks there before it listens, so every CloudKit call hangs with it: apps that
+# sync through iCloud never hear "no account" (an empty city list in Weather). Store the 0 dasd would have stored itself.
+# nsurlsessiond asks dasd before every background download, so none of those started either: Dictionary said
+# "Downloading..." for good, and voices, Siri's data, the App Store and iCloud waited the same way.
+DAS=$MP/private/var/root/Library/Preferences/com.apple.duetactivityscheduler
+[ -d "$(/usr/bin/dirname "$DAS")" ] || /bin/mkdir -p -m 700 "$(/usr/bin/dirname "$DAS")"
+/usr/bin/defaults write "$DAS" pluggedInPredictionInterval -float 0
+/usr/sbin/chown 0:0 "$DAS.plist"; /bin/chmod 600 "$DAS.plist"
 
 say "== fix273du: no 'disk not readable' alert"
 # A PC's Linux or Windows disks make DiskArbitrationAgent post "The disk you attached was not readable by this
