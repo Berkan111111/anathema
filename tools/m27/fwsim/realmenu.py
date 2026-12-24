@@ -19,7 +19,7 @@ ASUS = "uefi-last+own-anew+clean-dead+capitals"
 
 # One letter a start: a nobody touches anything; w ours from the firmware's boot menu, then nobody touches anything;
 # 2 like w, and macOS is picked in our menu; 1 our menu comes up by itself and the other system is picked in it;
-# e like a, and somebody presses Enter once our menu waits; d like 1, but "started from here" is picked; o the other system from the firmware's boot menu.
+# e like a, and somebody presses Enter once our menu waits; d like 1, but the line that starts it without a restart is picked, where it is offered; o the other system from the firmware's boot menu.
 # want: what has to start each time. O the other system, S the left-over one, A macOS, W our menu waiting for a person
 CASES = {
     # our two PCs, as measured
@@ -200,8 +200,9 @@ class Pc:
                     said = f"{step}:"
                     if now and letter in "12d" and getattr(self, "pressed", "") != said and any(l[-1] == " " or re.match(r"(> )?\d  ", l) for l in now):
                         items = [re.sub("^> ", "", l) for l in now if re.match(r"(> )?\d  ", l)]
-                        here = lambda l: l.endswith("started from here")
-                        pick = next((l[0] for l in items if (here(l) if letter == "d" else (l[3:] == "macOS") == (letter == "2")) and not l.endswith("this PC")), None)
+                        here = lambda l: l.endswith(("started from here", "without restarting"))
+                        direct = letter == "d" and any(map(here, items))
+                        pick = next((l[0] for l in items if (here(l) if direct else (l[3:] == "macOS") == (letter == "2")) and not l.endswith("this PC")), None)
                         if pick:
                             keys.send(pick.encode())
                             self.pressed = said
