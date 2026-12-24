@@ -3427,7 +3427,7 @@ mod uefi_app {
                     let site = core::slice::from_raw_parts_mut(USER_TRAP_PA as *mut u8, USER_TRAP_BYTES.len());
                     let room = core::slice::from_raw_parts_mut(SSE_CAVE_PA as *mut u8, cave.len());
                     com1(if install(site, room, cave) {
-                        "anathema-xboot: user_trap hooked: misaligned sse accesses of programs are carried out\n"
+                        "anathema-xboot: user_trap hooked for misaligned sse accesses of programs (anssealign=0 refuses them)\n"
                     } else {
                         "anathema-xboot: user_trap hook skipped (bytes differ)\n"
                     });
