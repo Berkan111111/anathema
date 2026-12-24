@@ -83,6 +83,57 @@ fn dylibs(b: &[u8]) -> Vec<&str> {
     v
 }
 
+const DOCK: &str = "System/Library/CoreServices/Dock.app/Contents/Resources/default.plist";
+
+fn dock(apps: &[&str]) -> Value {
+    let tile = |p: &&str| dict(vec![("tile-data", dict(vec![("file-data", dict(vec![("_CFURLString", Value::String(p.to_string())), ("_CFURLStringType", Value::Integer(0.into()))]))]))]);
+    dict(vec![("persistent-apps", Value::Array(apps.iter().map(tile).collect()))])
+}
+
+/// Anathema.app is pinned once, only when it is installed, and a tree without the Dock's list still installs
+#[test]
+fn dock_pin_needs_the_app_and_the_list() {
+    let work = tmpdir("dock");
+    let pay = work.join("pay");
+    put(&pay, "aot/list.tsv", b"");
+    put(&pay, "aot/MenuBarAgent.app/Contents/Info.plist", b"info");
+    put(&pay, "creds/user", b"alice\n");
+    put(&pay, "creds/shd.b64", b"AQID\nBA==\n");
+    put(&pay, "Index.plist", b"idx");
+    let run = |tree: &Path| {
+        let mf = tree.with_extension("jsonl");
+        let args: Vec<String> = [tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", mf.to_str().unwrap()].iter().map(|s| s.to_string()).collect();
+        anathema_rootapply::run(&args).unwrap();
+    };
+    let stock = bin(&dock(&["/a.app", "/b.app"]));
+
+    // no app, no entry
+    let bare = work.join("bare");
+    put(&bare, DOCK, &stock);
+    run(&bare);
+    assert_eq!(fs::read(bare.join(DOCK)).unwrap(), stock);
+
+    put(&pay, "companion/Anathema.app/Contents/Info.plist", b"companion");
+    put(&pay, "companion/build", b"0123abcd");
+    // no default.plist is no error
+    let none = work.join("none");
+    fs::create_dir_all(&none).unwrap();
+    run(&none);
+    assert!(!none.join(DOCK).exists());
+
+    // binary stays binary, and a second pass changes nothing
+    let tree = work.join("tree");
+    put(&tree, DOCK, &stock);
+    run(&tree);
+    let (v, b) = load(&tree.join(DOCK));
+    assert!(b);
+    assert_eq!(v, dock(&["/Applications/Anathema.app", "/a.app", "/b.app"]));
+    let once = fs::read(tree.join(DOCK)).unwrap();
+    run(&tree);
+    assert_eq!(fs::read(tree.join(DOCK)).unwrap(), once);
+    let _ = fs::remove_dir_all(&work);
+}
+
 #[test]
 fn applies_like_apply_sh() {
     let work = tmpdir("t");
@@ -124,6 +175,10 @@ fn applies_like_apply_sh() {
     // a test build (--test-autologin): kcpassword in the payload turns autologin on
     put(&pay, "creds/kcpassword", b"kc");
     put(&pay, "Index.plist", b"idx");
+    // the companion app, and the Dock a new account is made with
+    put(&pay, "companion/Anathema.app/Contents/Info.plist", b"companion");
+    put(&pay, "companion/build", b"0123abcd");
+    put(&tree, DOCK, &xml(&dock(&["/System/Applications/Apps.app", "/System/Applications/Messages.app"])));
 
     put(&ds, "users/_www.plist", &bin(&dict(vec![("name", strs(&["_www"])), ("uid", strs(&["70"]))])));
     put(&ds, "users/helper.plist", &bin(&dict(vec![("name", strs(&["helper"])), ("uid", strs(&["501"]))])));
@@ -145,6 +200,10 @@ fn applies_like_apply_sh() {
         "--base-manifest", base.to_str().unwrap(), "--dslocal-src", ds.to_str().unwrap(),
     ].iter().map(|s| s.to_string()).collect();
     anathema_rootapply::run(&args).unwrap();
+
+    let (v, b) = load(&tree.join(DOCK));
+    assert!(!b);
+    assert_eq!(v, dock(&["/Applications/Anathema.app", "/System/Applications/Apps.app", "/System/Applications/Messages.app"]));
 
     // renames, removals
     assert!(tree.join(format!("{ld}/com.apple.bluetoothd.plist.off")).exists());

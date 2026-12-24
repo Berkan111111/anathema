@@ -400,6 +400,26 @@ DA=$MP/Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarb
 /usr/sbin/chown 0:0 "$DA"; /bin/chmod 644 "$DA"
 say "diskarbitrationd: $(/usr/bin/plutil -p "$DA" | /usr/bin/tr -d '\n')"
 
+say "== Anathema.app in the Dock of new accounts"
+# A new account's Dock comes from Dock.app's default.plist: Anathema.app goes first there, right after Finder. Accounts
+# that have a Dock keep it. Breaks the resource seal of Dock.app. Only when the app is on the disk: an entry without it
+# shows as a question mark. The copy is written back over the file, which keeps its owner and mode.
+DD=$CS/Dock.app/Contents/Resources/default.plist
+if [ ! -d "$MP/Applications/Anathema.app" ]; then
+	say "no Anathema.app: the Dock stays as it is"
+elif ! /usr/bin/plutil -extract persistent-apps xml1 -o - "$DD" 2>/dev/null | /usr/bin/grep -qx '<array/\{0,1\}>'; then
+	say "no Dock default.plist with a persistent-apps list: the Dock stays as it is"
+elif /usr/bin/plutil -extract persistent-apps xml1 -o - "$DD" | /usr/bin/grep -qF '<string>/Applications/Anathema.app</string>'; then
+	say "Anathema.app is in the Dock already"
+elif /bin/cp "$DD" "$DD.m27new" && /usr/bin/plutil -insert persistent-apps.0 -json \
+	'{"tile-data":{"file-data":{"_CFURLString":"/Applications/Anathema.app","_CFURLStringType":0}}}' "$DD.m27new" &&
+	/bin/cat "$DD.m27new" > "$DD"; then
+	say "pinned Anathema.app"
+else
+	say "could not edit the Dock default.plist: the Dock stays as it is"
+fi
+/bin/rm -f "$DD.m27new"
+
 say "== checks"
 for f in sbin/launchd usr/lib/dyld System/Library/dyld/dyld_shared_cache_x86_64 \
 	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer \

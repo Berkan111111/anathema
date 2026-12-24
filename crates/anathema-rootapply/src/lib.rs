@@ -975,6 +975,8 @@ impl Applier {
             say("== companion app");
             self.companion(&app)?;
         }
+        // after the companion app: it is only pinned when it is there
+        self.dock_pin()?;
 
         // --test-vm (test machines only): the boot marker and nocry-adbd, an UNAUTHENTICATED root shell on the VirtIO
         // console and a TCP port, as the engine's m27-vm does
@@ -1125,6 +1127,45 @@ impl Applier {
         self.t.write_bytes("/Library/Anathema/install.json", info.as_bytes(), 0o644, 0, Some(0))?;
         self.t.write_bytes("/Library/LaunchDaemons/net.summyt.anathema.updater.plist", UPDATER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say("installed Applications/Anathema.app, install.json and the updater daemon");
+        Ok(())
+    }
+
+    /// A new account's Dock comes from Dock.app's default.plist: Anathema.app goes first there, right after Finder.
+    /// Accounts that have a Dock keep it. Breaks the resource seal of Dock.app. See guest/apply.sh.
+    fn dock_pin(&mut self) -> Result<()> {
+        const APP: &str = "/Applications/Anathema.app";
+        if !self.t.is_dir(APP) {
+            return Ok(());
+        }
+        say("== Anathema.app in the Dock of new accounts");
+        let p = format!("{}/Dock.app/Contents/Resources/default.plist", self.cs);
+        if !self.t.is_file(&p) {
+            say("no Dock default.plist: the Dock stays as it is");
+            return Ok(());
+        }
+        let Ok((mut v, bin)) = pl::load(&self.t.read(&p)?) else {
+            say("the Dock default.plist is not a plist: the Dock stays as it is");
+            return Ok(());
+        };
+        let Some(apps) = v.as_dictionary_mut().and_then(|d| d.get_mut("persistent-apps")).and_then(Value::as_array_mut) else {
+            say("the Dock default.plist has no persistent-apps list: the Dock stays as it is");
+            return Ok(());
+        };
+        let path = |e: &Value| e.as_dictionary()?.get("tile-data")?.as_dictionary()?.get("file-data")?.as_dictionary()?.get("_CFURLString")?.as_string().map(str::to_string);
+        if apps.iter().any(|e| path(e).as_deref() == Some(APP)) {
+            return Ok(());
+        }
+        let mut file = Dictionary::new();
+        file.insert("_CFURLString".into(), Value::String(APP.into()));
+        file.insert("_CFURLStringType".into(), Value::Integer(0.into()));
+        let mut tile = Dictionary::new();
+        tile.insert("file-data".into(), Value::Dictionary(file));
+        let mut entry = Dictionary::new();
+        entry.insert("tile-data".into(), Value::Dictionary(tile));
+        apps.insert(0, Value::Dictionary(entry));
+        let out = pl::dump(&v, bin)?;
+        self.t.rewrite(&p, &out)?;
+        say("pinned Anathema.app");
         Ok(())
     }
 
