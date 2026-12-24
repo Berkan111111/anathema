@@ -769,14 +769,14 @@ impl App {
                     ui.spacing_mut().item_spacing.y = S4;
                     ui.horizontal(|ui| {
                         let word = if !ok { "Unavailable" } else if selected { "Selected" } else { "Select" };
-                        // room for the word at the right: a long model line is cut, not the word
+                        // room for the word at the right: a long name wraps before it reaches the word
                         let word_width = ui.painter().layout_no_wrap(word.to_owned(), font(Type::SysBodyBold), INK).size().x;
                         let room = ui.available_width() - word_width - S24;
                         ui.vertical(|ui| {
                             ui.set_max_width(room);
                             ui.spacing_mut().item_spacing.y = 0.0;
                             // what a person calls it first; the model as the maker wrote it in the small print
-                            w::text_nowrap(ui, Type::Item, if ok { INK } else { MUTED }, d.friendly());
+                            w::text(ui, Type::Item, if ok { INK } else { MUTED }, d.friendly());
                             w::text(ui, Type::SysLabel, if ok { INK2 } else { MUTED }, format!("{}{SEP}{}{SEP}{}", d.model, bus_name(d), contents(d)));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
