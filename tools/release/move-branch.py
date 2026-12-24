@@ -193,7 +193,8 @@ tip_kext, tip_main = kext[branch], main[branch]
 
 def merge(ours_, theirs, fork=None):
     """tree of a merge and the paths that conflict"""
-    r = git("merge-tree", "--write-tree", "--no-messages", "--name-only", *([f"--merge-base={fork}"] if fork else []), ours_, theirs, ok=True)
+    # no rename detection: the move itself would look like renames, and a file that left the folder like a conflict
+    r = git("-c", "merge.renames=false", "merge-tree", "--write-tree", "--no-messages", "--name-only", *([f"--merge-base={fork}"] if fork else []), ours_, theirs, ok=True)
     lines = r.stdout.decode().split("\n")
     if r.returncode not in (0, 1):
         fail(r.stderr.decode())
@@ -202,22 +203,22 @@ def merge(ours_, theirs, fork=None):
 
 who = {"GIT_COMMITTER_NAME": git("config", "user.name"), "GIT_COMMITTER_EMAIL": git("config", "user.email")}
 # the drivers: the branch with what the new main pins
+kext_conflicts = []
 if ancestor(tip_kext, new_pin):
     final_kext = new_pin
 elif ancestor(new_pin, tip_kext):
     final_kext = tip_kext
 else:
-    tree, conflicts = merge(new_pin, tip_kext)
-    if conflicts:
-        fail("the drivers have real conflicts with the new main: " + ", ".join(conflicts))
-    final_kext = git("commit-tree", tree, "-p", new_pin, "-p", tip_kext, data=f"merge {a.branch.split('/')[-1]} with the drivers of the new main\n".encode())
+    tree, kext_conflicts = merge(new_pin, tip_kext)
+    # real conflicts are a person's to settle: the branch is split all the same, and left unmerged
+    final_kext = tip_kext if kext_conflicts else git("commit-tree", tree, "-p", new_pin, "-p", tip_kext, data=f"merge {a.branch.split('/')[-1]} with the drivers of the new main\n".encode())
 # the main repository: the branch with the new main, the pin chosen above
 # against the last commit of the old main that the branch has
 fork = git("merge-base", old, branch)
 tree, conflicts = merge(new, tip_main, fork)
 other = [c for c in conflicts if c != FOLDER and not c.startswith(FOLDER + "~")]
 env = {"GIT_INDEX_FILE": index}
-if other:
+if other or kext_conflicts:
     # the branch and the new main changed the same lines: split, but leave that merge to a person
     final_main = tip_main
 else:
@@ -238,7 +239,7 @@ def files(commit, path=None):
 
 base = fork
 was, has, got = files(base), files(branch), files(final_main)
-newer = was if other else files(new)
+newer = was if other or kext_conflicts else files(new)
 k_was = files(f"{base}:{FOLDER}")
 k_has = files(f"{branch}:{FOLDER}")
 k_got = files(final_kext)
@@ -249,7 +250,7 @@ for path in sorted(set(was) | set(has)):
     if got.get(path) != has.get(path):
         # changed on the new main too (or by the move): merged, not copied
         (merged if newer.get(path) != was.get(path) else wrong).append(path)
-k_newer = files(new_pin)
+k_newer = k_was if kext_conflicts else files(new_pin)
 for path in sorted(set(k_was) | set(k_has)):
     if k_was.get(path) != k_has.get(path) and k_got.get(path) != k_has.get(path):
         (merged if k_newer.get(path) != k_was.get(path) else wrong).append(f"{FOLDER}/{path}")
@@ -272,6 +273,10 @@ if merged:
 print("every other file of the branch is in one of the two, hash for hash")
 if other:
     print("NOT merged with the new main, it has real conflicts in: " + ", ".join(other))
-    print(f"  git checkout {a.name} && git merge {a.new}      # settle those files; for {FOLDER} then:")
+    print(f"  git checkout {a.name} && git -c merge.renames=false merge {a.new}      # settle those files; for {FOLDER} then:")
     print(f"  git update-index --cacheinfo 160000,{final_kext},{FOLDER} && git commit")
+if kext_conflicts:
+    print("drivers NOT merged with the new main, real conflicts in: " + ", ".join(kext_conflicts))
+    print(f"  in {drivers}: git checkout {a.name} && git merge {new_pin}, then pin the result in the main branch")
+if other or kext_conflicts:
     sys.exit(2)
