@@ -5,6 +5,7 @@
 #   tools/ci/build-kexts.sh        (on a Mac with the Command Line Tools or Xcode; fetches pinned third party sources)
 set -euo pipefail
 K=$(cd "$(dirname "$0")/../m27/kext" && pwd)
+[ -f "$K/README.md" ] || { echo "The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 
 mkdir -p "$T/mt76" "$T/qwx/WCN6855/hw2.0" "$T/qwx/QCA6390/hw2.0"

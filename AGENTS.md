@@ -54,5 +54,5 @@ Current target: macOS 27.3 (26C62, kernel and kexts from KDK 26C60). Live status
 - `crates/anathema-kc`, `tools/kcbuild.py`: link the kext collection.
 - `tools/m27/aot`: m27aot, the arm64 to x86_64 recompiler for 27's userspace.
 - `tools/m27/r273`: the 27.3 build pipeline (target disk, stick, fixes).
-- `tools/m27/kext`: our own kexts and third-party driver patches.
+- `tools/m27/kext`: our own kexts and third-party driver patches. A submodule, [summythq/anathema-drivers](https://github.com/summythq/anathema-drivers): after a clone or a pull, `git submodule update --init`. A change there is a pull request in that repository first, then a new pin here.
 - README.md, ARCHITECTURE.md, FAQ.md and CONTRIBUTING.md describe the project. PROGRESS.md says where it stands.

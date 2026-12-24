@@ -13,6 +13,19 @@ if [ -n "${1:-}" ] && git cat-file -e "$1^{commit}" 2>/dev/null; then
 	all=false
 fi
 
+# the drivers are a submodule: a new pin is one changed path, so look inside it. Not possible (the move itself, or a
+# commit that was not fetched): everything runs.
+if grep -qxE 'tools/m27/kext|\.gitmodules' <<<"$files"; then
+	old=$(git rev-parse -q --verify "$1:tools/m27/kext" || true)
+	new=$(git rev-parse -q --verify HEAD:tools/m27/kext || true)
+	if inside=$(git -C tools/m27/kext diff --name-only --no-renames "$old" "$new" 2>/dev/null); then
+		files="$files
+$(sed -n 's#^.#tools/m27/kext/&#p' <<<"$inside")"
+	else
+		all=true
+	fi
+fi
+
 # a changed CI file runs everything: it may change how a part is tested
 if grep -qE '^(\.github/workflows/mac\.yml|tools/ci/)' <<<"$files"; then all=true; fi
 
@@ -27,5 +40,5 @@ unless() { if $all || { [ -n "$files" ] && grep -qvE "$2" <<<"$files"; }; then e
 	only swift '^(installers/macos/|apps/companion/|crates/anathema-(flash|mediapack)/|Cargo\.(toml|lock)$|rust-toolchain|LICENSE$|THIRD_PARTY\.md$)'
 	# the flasher's tests read the version out of the installers and the loader's sources, hence the long list
 	only flash '^(crates/anathema-(flash|mediapack|rootapply|update)/|installers/|tools/flash/|tools/m27/gui/(installer|stub)/Cargo\.toml$|tools/m27/r273/pipeline/45-companion\.sh$|Cargo\.(toml|lock)$|rust-toolchain)'
-	only kexts '^tools/m27/kext/'
+	only kexts '^tools/m27/kext(/|$)'
 } | tee -a "${GITHUB_OUTPUT:-/dev/null}"

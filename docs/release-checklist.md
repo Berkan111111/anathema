@@ -26,6 +26,16 @@ or git.
 - [ ] Build and sign with `tools/release/system-update.sh` or `app-update.sh`
 - [ ] The `revoked` release is published
 
+## The drivers
+
+`tools/m27/kext` is a submodule. A release has to stay buildable from its tag.
+
+- [ ] The pinned commit is on the `main` of [anathema-drivers](https://github.com/summythq/anathema-drivers) (never
+      force push that branch), and it gets a tag there:
+      `git -C tools/m27/kext tag anathema-X.Y.Z && git -C tools/m27/kext push origin anathema-X.Y.Z`
+- [ ] The release carries the whole source with the drivers in it: `tools/release/source-tarball.sh OUT.tar.gz` (the
+      release workflows do it). The "Source code" links GitHub adds by itself leave the drivers out.
+
 ## Withdrawing a version
 
 - [ ] `tools/release/sign-revoked.sh --system 1.2.3 --live` (or `--app`, `--drivers`). Earlier entries are kept.

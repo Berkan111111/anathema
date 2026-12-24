@@ -435,6 +435,7 @@ fn the_kext_reader_accepts_our_file() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("anx-tc-kext-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let k = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/m27/kext/AnathemaAMFI");
+    assert!(k.join("trustcache.c").is_file(), "The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init");
     let bin = dir.join("trustcache_test");
     let st = std::process::Command::new(&cc)
         .args(["-std=c11", "-O1", "-Wall", "-Werror", "-o"])

@@ -18,6 +18,17 @@ Anathema targets macOS 27.3 on x86_64 PCs. Join the [Discord](https://discord.gg
 - Keep Apple binaries, keys, credentials and private paths out of commits and reports.
 
 ## Quick start
+
+The drivers in `tools/m27/kext` are their own repository, [anathema-drivers](https://github.com/summythq/anathema-drivers), mounted as a submodule:
+
+```sh
+git clone --recurse-submodules https://github.com/summythq/anathema
+git submodule update --init     # in a clone you already have, and after a pull
+```
+
+To change a driver, commit inside `tools/m27/kext` on a branch and open the pull request in anathema-drivers. After it is merged, the new pin is committed here with `git add tools/m27/kext`.
+
+If your branch is from before the drivers moved, `tools/release/move-branch.sh` splits it for you.
 The Rust toolchain is pinned in `rust-toolchain.toml`. On Windows, the [archive extraction test](crates/anathema-media/src/m27_apply.rs) creates a symbolic link. If `untar_puts_owner_and_mode_in_meta` fails with OS error 1314, run it in an environment with symlink support, such as a Windows development machine with Developer Mode enabled.
 
 Run the host unit tests without Apple binaries or QEMU.

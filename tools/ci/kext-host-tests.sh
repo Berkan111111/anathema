@@ -4,6 +4,7 @@
 #   tools/ci/kext-host-tests.sh      (CXX, CC: the compilers, default clang++ and cc)
 set -euo pipefail
 K=$(cd "$(dirname "$0")/../m27/kext" && pwd)
+[ -f "$K/README.md" ] || { echo "The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 CXX=${CXX:-clang++}
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -g"

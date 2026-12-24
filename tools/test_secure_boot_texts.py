@@ -67,7 +67,7 @@ def main():
     assert missing("x.md", "Save your BitLocker recovery key. Then turn Secure Boot off.") == []
     assert missing("x.rs", '"Secure Boot on", "Save the BitLocker key, then turn Secure Boot off"') == []
     assert missing("x.rs", "// Secure Boot off") == []
-    files = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "-z"]).decode().split("\0")
+    files = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "--recurse-submodules", "-z"]).decode().split("\0")
     bad = []
     for name in files:
         if not (name.endswith(ENDINGS) or name.startswith("apps/shared/mock/")) or name.startswith(SKIP):

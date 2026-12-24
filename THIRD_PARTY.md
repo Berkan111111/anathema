@@ -1,5 +1,7 @@
 # Third-party code
 
+The drivers in `tools/m27/kext` come from the [anathema-drivers](https://github.com/summythq/anathema-drivers) repository, mounted there as a submodule. The paths below are the mounted ones. Each keeps the licence named here and in its own folder.
+
 ## lzfse (Apple Inc.): LZVN encoder
 
 `crates/anathema-media/src/lzvn_enc.rs` is a Rust port of `lzvn_encode_base.c` from Apple's lzfse reference library
