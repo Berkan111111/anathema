@@ -427,6 +427,8 @@ say "== dasd: no question to ospredictiond"
 # (seen on 26C62). Our sandbox stand-in lets the lookup through, ospredictiond never opens the service on a PC without a
 # battery, and dasd's scheduler hangs. cloudd registers its tasks there before it listens, so every CloudKit call hangs with it: apps that
 # sync through iCloud never hear "no account" (an empty city list in Weather). Store the 0 dasd would have stored itself.
+# nsurlsessiond asks dasd before every background download, so none of those started either: Dictionary said
+# "Downloading..." for good, and voices, Siri's data, the App Store and iCloud waited the same way.
 DAS=$MP/private/var/root/Library/Preferences/com.apple.duetactivityscheduler
 [ -d "$(/usr/bin/dirname "$DAS")" ] || /bin/mkdir -p -m 700 "$(/usr/bin/dirname "$DAS")"
 /usr/bin/defaults write "$DAS" pluggedInPredictionInterval -float 0
