@@ -16,29 +16,8 @@ Target: macOS 27.3, the final release (26C62). One row per PC. ✅ works · 🟡
 | Dell OptiPlex 9020 (Haswell) | ✅ | ✅ | ✅ | ✅ | ✅ | untested | ❌ software rendering | ✅ 4 cores, one install |
 | HP ProDesk 400 G5 (Coffee Lake) | ✅ | untested | untested | ✅ | ✅ | untested | 🟡 | ✅ |
 | Ryzen 5 5500 + GTX 1650 (A520MHP) | ✅ | ✅ | ✅ | ✅ | untested | untested | 🟡 whole desktop in test starts | ✅ 12 threads |
-| Gigabyte B550 board, AMD processor | ✅ | ✅ | ✅ | untested | 🟡 | untested | untested | untested |
-| Intel NUC8 | ✅ | ✅ | ✅ | untested | untested | untested | untested | untested |
-| Desktop PC, Intel i9-10900 | ✅ | ✅ | ✅ | untested | untested | untested | untested | untested |
-| Intel i9-9900K, Gigabyte Z390 AORUS PRO WIFI | ✅ | ✅ | ✅ | untested | ✅ | ✅ | untested | untested |
-| Dell XPS 8700 | ✅ | ✅ | ✅ | untested | ✅ | untested | untested | untested |
-| Ryzen 3 4100, A520 board, Radeon 550 | ✅ | ✅ | ✅ | untested | ✅ | ✅ | untested | untested |
-| Ryzen 5 5500, B550 board, GeForce RTX 3050 | ✅ | ✅ | ✅ | untested | untested | untested | untested | untested |
-| HP laptop from 2017 | ✅ | ✅ | ✅ | ✅ | untested | untested | untested | untested |
-| Lenovo ThinkPad T14s Gen 2, AMD | ✅ | ✅ | ✅ | ✅ | untested | untested | untested | untested |
-| MacBook Pro 16 inch, 2019 | 🟡 changed loader | 🟡 | 🟡 | untested | untested | untested | untested | untested |
-| PCs with an Intel Core Ultra processor | ❌ | ❌ | ❌ | untested | untested | untested | untested | untested |
-| Lenovo Legion Pro 7, Ryzen 9 9955HX3D | ❌ | ❌ | ❌ | untested | untested | untested | untested | untested |
-| PC with an Intel Pentium N3710 | ❌ | ❌ | ❌ | untested | untested | untested | untested | untested |
 
-The rows from "Gigabyte B550 board" down are reports from testers, as listed on the website's [PC page](https://anathema.summyt.net/pcs/). What a report did not mention is "untested".
-
-- Gigabyte B550 board: the built-in 2.5 Gbit Ethernet worked only with a test driver that is not in the download yet.
-- Dell XPS 8700: the picture stays at 800 by 600.
-- Ryzen 3 4100: needs Resize BAR and Above 4G Decoding off.
-- Ryzen 5 5500 with RTX 3050: Safari's Adaptive Dark Mode froze the picture.
-- HP laptop from 2017 and ThinkPad T14s: the built-in keyboard and touchpad don't work, USB ones do.
-- MacBook Pro 2019: needs a changed loader, the download as it is does not do it.
-- Built-in Wi-Fi has not worked in macOS on any real PC we know of.
+These rows are machines with our own measurements. Reports from testers are [further down](#reported-by-testers).
 
 ### Reading the results
 
@@ -48,9 +27,36 @@ The rows from "Gigabyte B550 board" down are reports from testers, as listed on 
 - **Ryzen 5 5500 + GTX 1650** reached the desktop on a locally repaired 26C5056a image installed on a 75 GB SATA partition. The USB loader used the console fallback from `4d5fa89` and first booted with `cpus=1`. Later boots reached the desktop with 2, 4 and all 12 threads, one boot each. See the [native test](#2026-12-17) for details. Login window and password work, and in test starts the GTX 1650 draws the whole desktop.
 - **Ryzen B550** reached WindowServer for about 90 seconds on an earlier image. A separate beta1 USB boot stopped on a UEFI console write before kernel handoff. See [hardware reports](docs/hardware.md).
 
+## Reported by testers
+
+What people told us, as listed on the website's [PC page](https://anathema.summyt.net/pcs/). We have not repeated these. "untested" means the report did not say.
+
+| PC | Desktop | USB keyboard and mouse | Ethernet | Sound |
+|---|---|---|---|---|
+| Gigabyte B550 board, AMD processor | ✅ | untested | 🟡 | untested |
+| Intel NUC8 | ✅ | untested | untested | untested |
+| Desktop PC, Intel i9-10900 | ✅ | untested | untested | untested |
+| Intel i9-9900K, Gigabyte Z390 AORUS PRO WIFI | ✅ | untested | ✅ | ✅ |
+| Dell XPS 8700 | ✅ | untested | ✅ | untested |
+| Ryzen 3 4100, A520 board, Radeon 550 | ✅ | untested | ✅ | ✅ |
+| Ryzen 5 5500, B550 board, GeForce RTX 3050 | ✅ | untested | untested | untested |
+| HP laptop from 2017 | ✅ | ✅ | untested | untested |
+| Lenovo ThinkPad T14s Gen 2, AMD | ✅ | ✅ | untested | untested |
+| MacBook Pro 16 inch, 2019 | 🟡 changed loader | untested | untested | untested |
+| PCs with an Intel Core Ultra processor | ❌ | untested | untested | untested |
+| Lenovo Legion Pro 7, Ryzen 9 9955HX3D | ❌ | untested | untested | untested |
+| PC with an Intel Pentium N3710 | ❌ | untested | untested | untested |
+
+- Gigabyte B550 board: the built-in 2.5 Gbit Ethernet worked only with a test driver that is not in the download yet.
+- Dell XPS 8700: the picture stays at 800 by 600.
+- Ryzen 3 4100: needs Resize BAR and Above 4G Decoding off.
+- Ryzen 5 5500 with RTX 3050: Safari's Adaptive Dark Mode froze the picture.
+- HP laptop from 2017 and ThinkPad T14s: the built-in keyboard and touchpad don't work, USB ones do.
+- MacBook Pro 2019: needs a changed loader, the download as it is does not do it.
+
 ## Other parts
 
-These were in the status table before. They have been tried in QEMU and on the first four machines only.
+These were in the status table before. They have been tried in QEMU and on the machines in the first table only.
 
 | | QEMU | Dell OptiPlex 9020 | HP ProDesk 400 G5 | Ryzen 5 5500 (A520MHP) |
 |---|---|---|---|---|
