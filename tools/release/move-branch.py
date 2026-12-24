@@ -114,7 +114,7 @@ def with_tree(commit, pin):
     """the commit's tree with the folder replaced by the submodule at pin (None: taken out)"""
     env = {"GIT_INDEX_FILE": index}
     git("read-tree", commit, env=env)
-    git("rm", "-r", "-q", "--cached", FOLDER, env=env, ok=True)
+    git("rm", "-r", "-q", "-f", "--cached", FOLDER, env=env, ok=True)
     if pin:
         git("update-index", "--add", "--cacheinfo", f"160000,{pin},{FOLDER}", env=env)
         git("update-index", "--add", "--cacheinfo", f"100644,{gitmodules},.gitmodules", env=env)
@@ -223,9 +223,9 @@ if other or kext_conflicts:
     final_main = tip_main
 else:
     git("read-tree", tree, env=env)
-    git("rm", "-r", "-q", "--cached", FOLDER, env=env, ok=True)
+    git("rm", "-r", "-q", "-f", "--cached", FOLDER, env=env, ok=True)
     for extra in git("ls-files", f"{FOLDER}~*", env=env).split():
-        git("rm", "-q", "--cached", extra, env=env)
+        git("rm", "-q", "-f", "--cached", extra, env=env)
     git("update-index", "--add", "--cacheinfo", f"160000,{final_kext},{FOLDER}", env=env)
     final_main = git("commit-tree", git("write-tree", env=env), "-p", new, "-p", tip_main, data=f"merge {a.branch.split('/')[-1]} with the new main, and pin its drivers\n".encode())
 
