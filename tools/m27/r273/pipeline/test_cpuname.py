@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the bytes of cpuname.bin, as they go into the cache, with the two imports replaced. x86_64 only."""
-import ctypes, mmap, platform, struct, unittest
+import ctypes, mmap, os, platform, struct, unittest
 
 import cpuname
 
@@ -21,6 +21,20 @@ CASES = [
     ('x' * 47, 'x' * 47),
     ('', None),
 ]
+
+
+class InTheCache(unittest.TestCase):
+    """gen_cache.py's and payload.rs's bytes are cpuname.bin with the two calls pointed at 26C62's functions."""
+    FUNCTION, ROOM = 0x7ff916b65928, 549  # _CopyCPUKind and the distance to the next symbol
+    TARGETS = {'_sysctlbyname': 0x7ff916b6765a, '_CFStringCreateWithCString': 0x7ff916b67582}
+
+    def test_bytes(self):
+        linked = cpuname.link(cpuname.blob(), self.FUNCTION, self.TARGETS)
+        self.assertLessEqual(len(linked), self.ROOM)
+        with open(os.path.join(cpuname.HERE, 'cpuname.26C62.bin'), 'rb') as f:
+            self.assertEqual(f.read(), linked)
+        with open(os.path.join(cpuname.HERE, 'gen_cache.py')) as f:
+            self.assertIn(linked.hex(), f.read())
 
 
 @unittest.skipUnless(platform.machine() in ('x86_64', 'AMD64'), 'runs x86_64 code')
