@@ -107,6 +107,12 @@ pub fn parse_unread(text: &str) -> Option<Unread> {
     (!on.is_empty()).then(|| Unread { on, old: value("why") == Some("old"), macos: value("default") == Some("macos") })
 }
 
+/// Whether "started from here" is offered. It starts the other system another way than its own boot entry does, so
+/// only where a restart is known not to do it: no entry to ask for, or a restart that came back to the menu on this PC.
+pub fn offers_direct(has_entry: bool, came_back: bool) -> bool {
+    !has_entry || came_back
+}
+
 /// Whether the menu counts down: only to what was chosen. `readable`: the settings were understood (of either kind).
 /// `macos`: macOS is the choice, by default or asked for this once. `other_ready`: the other system is there, has its
 /// entry, and nothing is wrong with it. `stopped`: the loop guard.
@@ -392,6 +398,12 @@ mod tests {
         assert_eq!(find_entry(&[3, 4], &[4, 9], |n| n == 9), Some(9), "outside the order");
         assert_eq!(find_entry(&[9, 4], &[4, 9], |n| n == 9 || n == 4), Some(9), "the order first");
         assert_eq!(find_entry(&[3], &[3], |_| false), None);
+    }
+
+    #[test]
+    fn started_from_here_is_offered_only_where_the_restart_does_not_do_it() {
+        assert!(!offers_direct(true, false));
+        assert!(offers_direct(true, true) && offers_direct(false, false) && offers_direct(false, true));
     }
 
     #[test]

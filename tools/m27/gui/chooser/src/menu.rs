@@ -381,13 +381,8 @@ pub fn run() -> Status {
         items.push(Item::Other);
     }
     items.push(Item::MacOs);
-    // always there, for a PC on which the restart does not work: this way needs nothing from the firmware
-    if other.is_some() && direct_ok {
-        items.push(Item::Direct);
-    }
     let macos_first = macos_once() | settings.as_ref().is_some_and(|s| s.macos_first) | unread.as_ref().is_some_and(|u| u.macos);
     let place = |items: &[Item], i: Item| items.iter().position(|x| *x == i);
-    let mut at = if macos_first { place(&items, Item::MacOs) } else { place(&items, Item::Other).or(place(&items, Item::Direct)) }.unwrap_or(0);
     // did we come straight back from asking for the other system?
     let previous = last_attempt();
     let next = variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE).and_then(|v| Some(u16::from_le_bytes(v.get(..2)?.try_into().ok()?)));
@@ -404,6 +399,17 @@ pub fn run() -> Status {
     }
     // where macOS is the default the first return says it: a person asked for the other system a moment ago
     let stop = entry.is_some() && if macos_first { counts.0 > 0 } else { looping(counts, previous.map_or(0, |a| a.blind)) || quick >= QUICK_LIMIT };
+    // kept for good: a PC that did not restart into the other system once is one where the other way is needed
+    let came_back = stop || counts.0 > 0 || variable(cstr16!("AnathemaCameBack"), &OURS).is_some();
+    if came_back {
+        let _ = runtime::set_variable(cstr16!("AnathemaCameBack"), &OURS, KEPT, &[1]);
+    }
+    // this way needs nothing from the firmware
+    let direct = other.is_some() && direct_ok;
+    if direct && offers_direct(entry.is_some(), came_back) {
+        items.push(Item::Direct);
+    }
+    let mut at = if macos_first { place(&items, Item::MacOs) } else { place(&items, Item::Other).or(place(&items, Item::Direct)) }.unwrap_or(0);
     if stop {
         note = "This PC does not restart into the other system by itself.".into();
         at = place(&items, Item::Direct).unwrap_or(at);
@@ -510,6 +516,9 @@ pub fn run() -> Status {
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
                 }
                 note = "This PC did not take the request to restart.".into();
+                if direct && !items.contains(&Item::Direct) {
+                    items.push(Item::Direct);
+                }
             }
             Item::Direct => {
                 remember(None);
