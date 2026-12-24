@@ -221,6 +221,8 @@ cp -R "$M27T/kext/AnathemaAMFI" "$S/amfi_src"
 (cd "$S/amfi_src" && ANX_TRUST_CACHE=$TC bash ./build.sh) >"$S/amfi_build.log" 2>&1 || { tail -20 "$S/amfi_build.log" >&2; die "AnathemaAMFI build failed (log: $S/amfi_build.log)"; }
 cp -R "$S/amfi_src/AnathemaAMFI.kext" "$S/ext_ana/"
 
+# AppleKeyStore, as in anathema-core's kc.rs: the software key bag of a Mac without a Secure Enclave. Without it the
+# keychain cannot encrypt a data protection item (0xe00002bc), and routined ends and starts again every 10 s
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
@@ -237,7 +239,9 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
-  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel net.summyt.anathema.usbmap net.summyt.anathema.amfi $NET_ROOTS $FB_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel net.summyt.anathema.usbmap net.summyt.anathema.amfi com.apple.driver.AppleKeyStore $NET_ROOTS $FB_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+# AnathemaAMFI answers its entitlement question; bound to the stub it would refuse every caller (0xe00002c1)
+! grep -A200 '^UNRESOLVED' "$S/kcbuild.log" | grep -q AMFIEntitlementGetBoolEP5ucredPKcPb || die "AppleKeyStore's entitlement question is unresolved (log: $S/kcbuild.log)"
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())
