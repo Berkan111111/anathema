@@ -158,6 +158,23 @@ pub fn is_windows(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with("\\bootmgfw.efi")
 }
 
+/// Whether a partition with this first sector is encrypted by BitLocker (device encryption is the same thing).
+pub fn is_bitlocker(sector: &[u8]) -> bool {
+    sector.get(3..11) == Some(b"-FVE-FS-")
+}
+
+/// What is asked before an encrypted Windows is started without a restart. Its key is bound to what the firmware ran
+/// before Windows' own loader, and this way that is this menu too: Windows then asks for the recovery key. Once it
+/// is typed the key is bound to this way, and the usual way asks for it (seen with Windows 11 26300).
+pub const LOCKED: [&str; 5] = [
+    "This Windows is encrypted by BitLocker.",
+    "Started without restarting, it asks for",
+    "its 48-digit recovery key, and once more",
+    "when it next starts the usual way.",
+    "The PC's own boot menu needs no key.",
+];
+pub const LOCKED_ANSWERS: [&str; 2] = ["Go back", "I have the recovery key: start Windows"];
+
 /// The most characters a line of the picture may have: what fits a screen 640 pixels wide, with its margins.
 pub const LINE: usize = 41;
 
@@ -525,6 +542,16 @@ mod tests {
                 assert!(help(item, windows).iter().all(|l| !l.contains(" in ") && l.len() <= LINE), "{item:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_encrypted_windows_is_told_by_its_first_sector() {
+        // the first bytes of C: of a Windows 11 build 26300, before and after BitLocker was turned on
+        assert!(!is_bitlocker(b"\xeb\x52\x90NTFS    \0\x02\x08\0\0"));
+        assert!(is_bitlocker(b"\xeb\x58\x90-FVE-FS-\0\x02\x08\0\0"));
+        assert!(!is_bitlocker(b"") && !is_bitlocker(b"-FVE-FS-"));
+        assert!(LOCKED.iter().all(|l| l.len() <= LINE && !l.contains(" in ")), "one line each");
+        assert!(LOCKED_ANSWERS.iter().all(|l| l.len() + 3 <= LINE));
     }
 
     #[test]

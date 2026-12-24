@@ -12,6 +12,7 @@ use uefi::proto::console::gop::{BltOp, BltPixel, BltRegion, GraphicsOutput};
 use uefi::proto::console::text::{Key, ScanCode};
 use uefi::proto::device_path::{build, DevicePath, DeviceSubType, DeviceType};
 use uefi::proto::loaded_image::LoadedImage;
+use uefi::proto::media::block::BlockIO;
 use uefi::proto::media::file::{File, FileAttribute, FileMode};
 use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::runtime::{self, ResetType, VariableAttributes, VariableVendor};
@@ -55,6 +56,51 @@ fn partition_signature(path: &DevicePath) -> Option<[u8; 16]> {
 fn volume(partition: [u8; 16], path: &str) -> Option<Handle> {
     let all = boot::locate_handle_buffer(SearchType::from_proto::<SimpleFileSystem>()).ok()?;
     all.iter().copied().find(|h| boot::open_protocol_exclusive::<DevicePath>(*h).ok().and_then(|p| partition_signature(&p)) == Some(partition) && file_exists(*h, path))
+}
+
+/// Whether a partition in this PC is encrypted by BitLocker. Any of them: Windows can be on another drive than its boot
+/// partition, and a question too many costs less than a recovery key nobody has.
+fn bitlocker_here() -> bool {
+    let Ok(all) = boot::locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else { return false };
+    all.iter().any(|h| {
+        let params = OpenProtocolParams { handle: *h, agent: boot::image_handle(), controller: None };
+        // not exclusively: that would take the drive away from the file system on it. Only read
+        let Ok(mut b) = (unsafe { boot::open_protocol::<BlockIO>(params, OpenProtocolAttributes::GetProtocol) }) else { return false };
+        let m = b.media();
+        let (id, size) = (m.media_id(), m.block_size() as usize);
+        if !m.is_logical_partition() || !m.is_media_present() || !(512..=4096).contains(&size) {
+            return false;
+        }
+        // some firmware wants the buffer aligned
+        let mut buf = vec![0u8; size + 4096];
+        let skip = buf.as_ptr().align_offset(4096);
+        let sector = &mut buf[skip..skip + size];
+        b.read_blocks(id, 0, sector).is_ok() && is_bitlocker(sector)
+    })
+}
+
+/// Asked before an encrypted Windows is started without a restart. True only for the second line, chosen by hand.
+fn has_recovery_key(screen: &mut Screen) -> bool {
+    let mut at = 0;
+    loop {
+        let mut lines: Vec<(String, bool)> = LOCKED.iter().map(|l| ((*l).into(), false)).collect();
+        lines.push((String::new(), false));
+        lines.extend(LOCKED_ANSWERS.iter().enumerate().map(|(i, l)| (format!("{}  {l}", i + 1), i == at)));
+        screen.show(&lines);
+        let pressed = loop {
+            match key() {
+                Some(p) => break p,
+                None => boot::stall(Duration::from_millis(100)),
+            }
+        };
+        match pressed {
+            Pressed::Up => at = 0,
+            Pressed::Down => at = 1,
+            Pressed::Enter => return at == 1,
+            Pressed::Number(n) if n < 2 => return n == 1,
+            _ => {}
+        }
+    }
 }
 
 fn variable(name: &uefi::CStr16, vendor: &VariableVendor) -> Option<Vec<u8>> {
@@ -519,6 +565,9 @@ pub fn run() -> Status {
                 }
             }
             Item::Direct => {
+                if settings.as_ref().is_some_and(|s| is_windows(&s.path)) && bitlocker_here() && !has_recovery_key(&mut screen) {
+                    continue;
+                }
                 remember(None);
                 screen.show(&[(format!("Starting {}", short(&name)), false)]);
                 let path = settings.as_ref().map(|s| s.path.clone()).unwrap_or_default();
