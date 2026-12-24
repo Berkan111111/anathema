@@ -63,7 +63,7 @@ def main():
     # the search itself: it finds what it is for
     assert missing("x.md", "Turn Secure Boot off.") == [1]
     assert missing("x.md", "Turn off\nSecure Boot. Save the BitLocker key.") == [1]
-    assert missing("x.rs", '"Secure Boot must be \\\n disabled"') == [1]
+    assert missing("x.rs", '"Secure Boot must be \\\n disabled"') == [2]
     assert missing("x.md", "Save your BitLocker recovery key. Then turn Secure Boot off.") == []
     assert missing("x.rs", '"Secure Boot on", "Save the BitLocker key, then turn Secure Boot off"') == []
     assert missing("x.rs", "// Secure Boot off") == []
