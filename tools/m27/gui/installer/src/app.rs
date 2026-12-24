@@ -359,7 +359,7 @@ impl App {
             Act::AskErase => {
                 self.sync_place();
                 if let Some(d) = self.chosen_disk() {
-                    if matches!(self.snap.other, OtherSystem::Looking | OtherSystem::Named { .. } | OtherSystem::Several(_)) {
+                    if matches!(self.snap.other, OtherSystem::Looking | OtherSystem::Named { .. }) {
                         self.start_choice = Start::Other;
                         self.open(Dialog::Which(Box::new(d)), now);
                     } else {
@@ -1126,10 +1126,7 @@ impl App {
                         self.confirm(*disk, now);
                     }
                     other => {
-                        let several = matches!(other, OtherSystem::Several(_));
-                        let title = if several { "Which system do you use?" } else { "Which system should start when you turn on this PC?" };
-                        let mut picked = None;
-                        w::modal(ctx, "which", title, 640.0, |ui| {
+                        w::modal(ctx, "which", "Which system should start when you turn on this PC?", 640.0, |ui| {
                             match &other {
                                 OtherSystem::Named { name, .. } => {
                                     start_choice(ui, name, &mut self.start_choice);
@@ -1140,7 +1137,6 @@ impl App {
                                         w::para(ui, Type::Small, INK2, "OpenCore decides on this PC which system starts. Anathema does not appear in its menu: start macOS from the PC’s boot menu.");
                                     }
                                 }
-                                OtherSystem::Several(lines) => picked = pick_system(ui, lines),
                                 OtherSystem::Unclear { on, old } => {
                                     w::para(ui, Type::Body, INK2, unread_line(on, *old));
                                     ask_choice(ui, &mut self.start_choice);
@@ -1151,7 +1147,7 @@ impl App {
                                 }
                             }
                             buttons(ui, &mut |ui| {
-                                let r = w::button(ui, Btn::Primary, "Continue", !several);
+                                let r = w::button(ui, Btn::Primary, "Continue", true);
                                 if self.take_focus("Continue") {
                                     r.request_focus();
                                 }
@@ -1163,11 +1159,7 @@ impl App {
                                 }
                             });
                         });
-                        if let Some(i) = picked {
-                            let place = self.chosen_place();
-                            self.backend.sh.set(|s| s.other = OtherSystem::Looking);
-                            self.backend.send(Cmd::OtherPick((*disk).clone(), Some(place), i));
-                        } else if go {
+                        if go {
                             self.backend.send(Cmd::StartChoice(self.start_choice));
                             let now = ctx.input(|i| i.time);
                             self.confirm(*disk, now);
@@ -1181,7 +1173,6 @@ impl App {
                 let mut close = escape;
                 let mut go: Option<Option<Start>> = None;
                 let mut once = false;
-                let mut picked = None;
                 let state = self.snap.boot_move.clone();
                 w::modal(ctx, "putfirst", "Change which system starts first", 640.0, |ui| {
                     let done = |app: &mut App, ui: &mut Ui, close: &mut bool| {
@@ -1218,9 +1209,6 @@ impl App {
                             }
                             if !plan.list.is_empty() {
                                 w::para(ui, Type::Small, INK2, format!("The boot list now: {}", plan.list.join("   ")));
-                            }
-                            if !plan.several.is_empty() {
-                                picked = pick_system(ui, &plan.several);
                             }
                             if let Some(name) = &plan.other {
                                 w::para(ui, Type::Body, INK, "Which system should start when you turn on this PC?");
@@ -1259,10 +1247,7 @@ impl App {
                         }
                     }
                 });
-                if let Some(i) = picked {
-                    self.backend.sh.set(|s| s.boot_move = BootMove::Looking);
-                    self.backend.send(Cmd::OtherPick((*disk).clone(), None, i));
-                } else if once {
+                if once {
                     self.backend.sh.set(|s| s.boot_move = BootMove::Working);
                     self.backend.send(Cmd::StartMacos((*disk).clone()));
                 } else if let Some(start) = go {
@@ -1369,26 +1354,13 @@ impl App {
 /// The two choices, as they are on the page before installing and on the one that changes it later.
 fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
     let mut first = *start == Start::Other;
-    if w::tick(ui, &mut first, &format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within ten seconds.")).clicked() {
+    if w::tick(ui, &mut first, &format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within five seconds.")).clicked() {
         *start = Start::Other;
     }
     let mut mac = *start == Start::MacOs;
     if w::tick(ui, &mut mac, &format!("macOS. Pick {other} in the boot menu when you want it.")).clicked() {
         *start = Start::MacOs;
     }
-}
-
-/// Which of several systems is the one in use. Nothing is chosen beforehand.
-fn pick_system(ui: &mut Ui, lines: &[String]) -> Option<usize> {
-    w::para(ui, Type::Body, INK2, "We found more than one. Choose the one you use now. If you are not sure, you can change it later with this USB drive.");
-    let mut picked = None;
-    for (i, line) in lines.iter().enumerate() {
-        let mut on = false;
-        if w::tick(ui, &mut on, line).clicked() {
-            picked = Some(i);
-        }
-    }
-    picked
 }
 
 /// The choice where the menu has nothing of the other drive to start.
