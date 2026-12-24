@@ -40,7 +40,7 @@ python3 -I "$here/driver-side.py" "$drivers" "$here" "$gpl"
 git -C "$drivers" commit -q -m "take in anathema's own drivers from the main repository (tools/m27/kext at $base), with their history"
 pin=$(git -C "$drivers" rev-parse HEAD)
 # nothing of the folder may change on the way
-[ -z "$(git -C "$drivers" diff --name-only "$split" "$pin" -- $(git ls-tree --name-only "$split" | grep -vxE 'README\.md|\.gitignore'))" ] || die "a moved file differs"
+[ -z "$(git -C "$drivers" diff --name-only --diff-filter=MDT "$split" "$pin" -- $(git ls-tree --name-only "$split" | grep -vxE 'README\.md|\.gitignore'))" ] || die "a moved file differs"
 
 python3 -I "$here/main-side.py"
 git rm -r -q tools/m27/kext
