@@ -88,6 +88,14 @@ CASES = {
            "right-one-outside-the-order": dict(listed=["stale"], outside=["other"]),
            "only-stale-has-entry": dict(listed=["stale"]),
        }.items()},
+    # both are there: one on NTFS, one on ReFS. The order says which is in use, without a question
+    **{f"two-windows-refs-{where}": dict(quirks="by-drive", plan="a1d", want="OOO", drives=order, listed=["other"], behind={"other": "there", "stale": "there"})
+       for where, order in {"before": ["stale", "other"], "after": ["other", "stale"]}.items()},
+    # the one in use is on a partition that isn't recognised (encrypted by another program), and another Windows is
+    # there: it must not be passed over in silence, whatever the order says
+    **{f"two-windows-unrecognised-{where}-{name}": dict(quirks="by-drive", plan="a1d", want="OOO", drives=order, listed=listed, behind={"other": "unknown", "stale": "there"}, pick="other")
+       for where, order in {"before": ["stale", "other"], "after": ["other", "stale"]}.items()
+       for name, listed in {"listed-first": ["other", "stale"], "only-it-has-entry": ["other"], "no-entries": []}.items()},
     # a drive could not be read, so nothing says which Windows is gone: the installer has to ask, whatever the order says
     "two-windows-asked-right-one-listed-first": dict(quirks="by-drive", drives=["stale", "other"], listed=["other", "stale"], behind={}, pick="other", plan="a1d", want="OOO"),
     "two-windows-asked-stale-listed-first": dict(quirks="by-drive", drives=["stale", "other"], listed=["stale", "other"], behind={}, pick="other", plan="a1d", want="OOO"),
