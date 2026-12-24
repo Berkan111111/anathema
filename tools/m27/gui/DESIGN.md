@@ -92,7 +92,7 @@ product as the USB installer apps.
 |---|---|---|
 | UI | egui 0.34 (immediate mode; already used in this project) | MIT OR Apache-2.0 |
 | Drawing | egui_software_backend 0.0.3: CPU rasteriser into a pixel buffer, no GPU, no windowing system | MIT OR Apache-2.0 |
-| Faces | EB Garamond Cond, Pixelify Sans, Martian Mono: the files in `installers/linux/fonts`, plus a fixed 87 percent width instance of Martian Mono (`installer/assets/fonts/make-fonts.sh`) | SIL OFL 1.1, licence texts beside the files |
+| Faces | Piazzolla (everything people read), EB Garamond Cond (headlines), Pixelify Sans (window titles and step numbers only), Martian Mono: the files in `installers/linux/fonts`, plus a fixed 87 percent width instance of Martian Mono (`installer/assets/fonts/make-fonts.sh`) | SIL OFL 1.1, licence texts beside the files |
 | Art | `apps/shared/art/mark.json`, `welcome.json`, drawn cell by cell | the project's own |
 | Keyboard layouts | tables generated from xkeyboard-config (`assets/keymaps/make-keymaps.py`) | MIT/X11 |
 | Display | DRM dumb buffers through the `drm` crate; fbdev as fallback | MIT |

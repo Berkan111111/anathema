@@ -68,60 +68,78 @@ No other colours. No gradients (except the overflow fade of section 3), glows, b
 
 ### 2.2 Typefaces
 
+The rule, as on the website: **Piazzolla for everything people read** (text, lists, menus, buttons, labels, errors,
+warnings). Garamond only for big headlines (30 and up). Pixelify Sans only as decoration at 19 and up (window titles,
+the name beside the mark, step numbers), never for anything needed to understand or operate a page. Martian Mono for
+real machine text. People found the pixel font, and Garamond at text sizes, hard to read.
+
 | Role | Face | Where |
 |---|---|---|
-| System voice ("what the computer says") | Pixelify Sans, weights 400 and 600, ligatures off | titles, buttons, labels, chips, links, step names, numbers |
-| Our voice ("what we say") | EB Garamond Cond | headlines and all sentences |
+| What the computer says and what we say | Piazzolla, Regular and SemiBold, optical size 14 | dialog titles, subheadings, buttons, labels, chips, links, step names, sentences, the license |
+| Headlines | EB Garamond Cond | the headline above the panel, the welcome heading, the big state line |
+| Decoration | Pixelify Sans SemiBold, ligatures off | window titles, "Anathema" beside the mark, step numbers |
 | Machine text | Martian Mono (SemiExpanded) | ids, paths, build ids, Details, license build tag |
 
 Ligatures must be off for Pixelify Sans ("fi" renders as "A").
+
+**Piazzolla** is cut from release 2.005 by `tools/fonts/make-piazzolla.py`: `Piazzolla-Regular.ttf` and
+`Piazzolla-SemiBold.ttf`, with Latin (all extensions), Greek, Cyrillic, punctuation, arrows and shapes. Run the script
+again to remake them; it checks the download and writes the same bytes into every app's font folder.
 
 **EB Garamond Cond** is EB Garamond squeezed horizontally to 80 percent with the outlines unchanged (a width scale of
 0.8, same as the website's `.cond`). Windows and Linux ship it as the file `EBGaramondCond.ttf`. macOS applies the
 0.8 matrix at run time to `EBGaramond.ttf`. Both give the same shapes. Keep the Greek file beside it on macOS
 (U+0370 to U+03FF).
 
-Licences. All three faces are SIL Open Font License 1.1. Each app ships the licence text next to the fonts, and its
+Licences. All four faces are SIL Open Font License 1.1. Each app ships the licence text next to the fonts, and its
 third-party notice names them:
 
 | Face | Copyright line | Source | File in the repo |
 |---|---|---|---|
+| Piazzolla | Copyright 2018 The Piazzolla Project Authors | github.com/huertatipografica/piazzolla | `OFL-piazzolla.txt` |
 | EB Garamond | Copyright 2017 The EB Garamond Project Authors | github.com/octaviopardo/EBGaramond12 | `OFL-eb-garamond.txt` |
 | Pixelify Sans | Copyright 2021 The Pixelify Sans Project Authors | github.com/eifetx/Pixelify-Sans | `OFL-pixelify-sans.txt` |
 | Martian Mono | Copyright 2020 The Martian Mono Project Authors | github.com/evilmartians/mono | `OFL-martian-mono.txt` |
 
 The OFL allows the 0.8 width scale as a modified version only if the modified file is not sold alone and does not
 use a Reserved Font Name. `EBGaramondCond.ttf` is renamed "EB Garamond Cond" for that reason. Do not rename it back.
+Piazzolla has no Reserved Font Name.
 
 ### 2.3 Type scale
 
 A deliberately short scale. Do not add sizes. Sizes are in points on macOS, DIPs on Windows and logical px on Linux.
 
-**Pixelify Sans (system voice)**
+**Piazzolla, short texts**
 
 | Token | Size / weight | Use |
 |---|---|---|
-| `sys-brand` | 21 / 600 | "Anathema" beside the mark, dialog titles |
-| `sys-caption` | 18 / 600 | title bar caption, "Before you begin", subheadings |
+| `sys-brand` | 21 / 600 | dialog titles (the name beside the mark is Pixelify at this size) |
+| `sys-caption` | 18 / 600 | "Before you begin", subheadings |
 | `sys-button` | 17 / 600 | buttons |
 | `sys-body` | 16 / 400 or 600 | step names, machine name, titles inside lists |
 | `sys-label` | 15 / 400 or 600 | links, chips, row labels, helper lines, checklist |
 | `sys-small` | 14 / 400 | sidebar footer |
 
-**EB Garamond Cond (our voice)**, line height is `round(size x 1.17)`. For text that falls back to a non-Latin font
-use 1.4 (section 9.7).
+**"What we say"**. Headlines are EB Garamond Cond with line height `round(size x 1.17)`. Sentences are Piazzolla with
+line height `round(size x 1.35)` (more where a platform needs it). Text that falls back to a non-Latin font uses 1.4
+(section 9.7).
 
-| Token | Size | Use |
-|---|---|---|
-| `voice-headline` | 52 (38 when window height is under 610) | headline above the panel |
-| `voice-lead` | 34 | welcome heading |
-| `voice-state` | 30 | big state line ("Building…", "Something went wrong") |
-| `voice-item` | 24 | drive name, loading line |
-| `voice-title` | 22 | first paragraph of a screen, part names |
-| `voice-body` | 20 | body, list items, notices, tick text |
-| `voice-small` | 18 | helper and secondary lines, license text |
+| Token | Size | Face | Use |
+|---|---|---|---|
+| `voice-headline` | 52 (38 when window height is under 610) | Garamond | headline above the panel |
+| `voice-lead` | 34 | Garamond | welcome heading |
+| `voice-state` | 30 | Garamond | big state line ("Building…", "Something went wrong") |
+| `voice-item` | 19 | Piazzolla | drive name, loading line |
+| `voice-title` | 18 | Piazzolla | first paragraph of a screen, part names |
+| `voice-body` | 16 | Piazzolla | body, list items, notices, tick text |
+| `voice-small` | 15 | Piazzolla | helper and secondary lines, license text |
+
+**Pixelify Sans**: 19 (window titles, step numbers) and 21 (the name).
 
 **Martian Mono**: 12, one size only.
+
+No text people read is smaller than the platform's own text size (macOS 13, Windows 14, Linux 14). The Companion
+app's bigger text setting and Windows' text size setting scale all of it.
 
 ### 2.4 Spacing, borders, shadow
 
@@ -834,7 +852,7 @@ sidebar may collapse to the 176 width.
 
 ### 9.7 Non-Latin text
 
-Our three faces cover Latin (Garamond also Greek). Drive names, volume names and hardware names can be in any
+Piazzolla covers Latin, Greek and Cyrillic (Garamond Latin and Greek). Drive names, volume names and hardware names can be in any
 script. Rules: the fallback font is the OS's choice (9.1 to 9.3), at the same nominal size, line height 1.4 for those
 runs so tall scripts are not clipped, never synthesised bold. User names are ASCII only (CONTRACT.md). The UI text
 itself is English in this edition. Strings are looked up through one table per app so they can be translated later

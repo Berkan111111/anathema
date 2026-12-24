@@ -14,7 +14,7 @@ The interface uses SwiftUI and AppKit. It queries hardware through IOKit and `sy
 
 ## Screens
 
-Same look and rules as the installer: brand kit edition 3 (grey desk, white windows, Pixelify for the system voice, condensed Garamond for ours), plain words, one obvious action per screen, details behind a "Details" disclosure.
+Same look and rules as the installer: brand kit edition 3 (grey desk, white windows, Piazzolla for everything people read, condensed Garamond for headlines, Pixelify only as decoration), plain words, one obvious action per screen, details behind a "Details" disclosure.
 
 1. **This Mac.** The dashboard. Top: "Anathema 1.2.3, macOS 27.3 (build)". Then a short list of versions: loader, driver set, core files. Below it the hardware, one row per part with the verdict chip and note from the hardware database ("Works", "Partly works", "Untested", "Not yet"), using the same code as the installer's check screen (`AnathemaKit` compat and hwdb). Technical ids sit under each row's Details.
 2. **What works.** Each part as macOS drives it right now: "Working", "Working without acceleration" or "Not supported yet". This is observed, not predicted: graphics count as accelerated only with an `IOAccelerator` under the card (not `AnathemaAccel`, which accelerates nothing) and a Metal device, network needs a network interface, sound needs an audio engine.
