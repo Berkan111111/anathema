@@ -4,6 +4,10 @@
 #
 #   tools/release/move-drivers.sh DRIVERS_CLONE            from a clean main checkout that still has the folder
 #
+#   tools/release/move-drivers.sh DRIVERS_CLONE --pin COMMIT
+#                                                          the drivers have it already (their pull request): only the
+#                                                          change here, pinned to COMMIT, which must hold the folder as is
+#
 # Makes the branch agent/move-drivers in DRIVERS_CLONE (from its origin/main) and one commit on top of this checkout.
 # Pushes nothing. The drivers' pull request has to be merged with a merge commit, never squashed. After that:
 #   git -C tools/m27/kext fetch && git -C tools/m27/kext checkout <the merge commit>
@@ -28,18 +32,23 @@ split=$(git subtree split --prefix=tools/m27/kext HEAD 2>/dev/null)
 git branch -q -f move-drivers-split "$split"
 [ "$(git rev-parse "$split^{tree}")" = "$(git rev-parse HEAD:tools/m27/kext)" ] || die "the split does not hold the folder as it is"
 
-git -C "$drivers" fetch -q origin
-git -C "$drivers" fetch -q "$main" move-drivers-split
-git -C "$drivers" checkout -q -B agent/move-drivers origin/main
-if ! git -C "$drivers" merge -q --no-commit --no-ff --allow-unrelated-histories FETCH_HEAD >/dev/null 2>&1; then
-    # the first time both have a README.md and a .gitignore: driver-side.py settles those, anything else stops here
-    other=$(git -C "$drivers" diff --name-only --diff-filter=U | grep -vxE 'README\.md|\.gitignore' || true)
-    [ -z "$other" ] || die "conflicts in $drivers: $other"
+if [ "${2:-}" = --pin ]; then
+    pin=$(git -C "$drivers" rev-parse "${3:?--pin needs a commit}^{commit}")
+    git -C "$drivers" fetch -q "$main" move-drivers-split
+else
+    git -C "$drivers" fetch -q origin
+    git -C "$drivers" fetch -q "$main" move-drivers-split
+    git -C "$drivers" checkout -q -B agent/move-drivers origin/main
+    if ! git -C "$drivers" merge -q --no-commit --no-ff --allow-unrelated-histories FETCH_HEAD >/dev/null 2>&1; then
+        # the first time both have a README.md and a .gitignore: driver-side.py settles those, anything else stops here
+        other=$(git -C "$drivers" diff --name-only --diff-filter=U | grep -vxE 'README\.md|\.gitignore' || true)
+        [ -z "$other" ] || die "conflicts in $drivers: $other"
+    fi
+    python3 -I "$here/driver-side.py" "$drivers" "$here" "$gpl"
+    [ -z "$(git -C "$drivers" diff --name-only --diff-filter=U)" ] || die "conflicts left in $drivers"
+    git -C "$drivers" commit -q -m "take in anathema's own drivers from the main repository (tools/m27/kext at $base), with their history"
+    pin=$(git -C "$drivers" rev-parse HEAD)
 fi
-python3 -I "$here/driver-side.py" "$drivers" "$here" "$gpl"
-[ -z "$(git -C "$drivers" diff --name-only --diff-filter=U)" ] || die "conflicts left in $drivers"
-git -C "$drivers" commit -q -m "take in anathema's own drivers from the main repository (tools/m27/kext at $base), with their history"
-pin=$(git -C "$drivers" rev-parse HEAD)
 # nothing of the folder may change on the way
 [ -z "$(git -C "$drivers" diff --name-only --diff-filter=MDT "$split" "$pin" -- $(git ls-tree --name-only "$split" | grep -vxE 'README\.md|\.gitignore'))" ] || die "a moved file differs"
 
@@ -53,5 +62,5 @@ git update-index --add --cacheinfo "160000,$pin,tools/m27/kext"
 git commit -q -m "drivers: tools/m27/kext is now the anathema-drivers submodule"
 git branch -q -D move-drivers-split
 mkdir -p tools/m27/kext # empty, as a clone without the submodule has it
-echo "drivers: $drivers branch agent/move-drivers at $pin"
+echo "drivers: $drivers, pinned at $pin"
 echo "main:    $(git rev-parse HEAD)"
