@@ -186,7 +186,7 @@ unsafe fn whole(base: *mut u8, linux: (usize, usize, usize), initrd: Option<(usi
     }
 }
 
-/// A page that stays until it has been read: what happened and what to do, then a key restarts the PC.
+/// A page that stays until it has been read: what happened and what to do, then Enter restarts the PC.
 fn page(text: &str) -> ! {
     uefi::system::with_stdout(|out| {
         let _ = out.clear();
@@ -201,7 +201,8 @@ fn page(text: &str) -> ! {
         while matches!(input.read_key(), Ok(Some(_))) {}
     });
     loop {
-        if uefi::system::with_stdin(|input| input.read_key().ok().flatten()).is_some() {
+        let key = uefi::system::with_stdin(|input| input.read_key().ok().flatten());
+        if matches!(key, Some(uefi::proto::console::text::Key::Printable(c)) if matches!(char::from(c), '\r' | '\n')) {
             uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
         }
         boot::stall(core::time::Duration::from_millis(50));
@@ -223,13 +224,17 @@ const NOT_STARTED: &str = "The installer could not start on this PC.\n\n\
     2. If that does not help, write the installer to a USB stick again.\n\n\
     Nothing on this PC has been changed.";
 const SECURE_BOOT: &str = "Secure Boot is on, so the installer cannot start.\n\n\
-    1. Restart and open the PC's firmware settings (often F2 or Delete).\n\
-    2. Turn Secure Boot off.\n\
-    3. Start from the USB stick again.\n\n\
+    1. If Windows on this PC uses BitLocker, save its recovery key first.\n   \
+    Windows can ask for it afterwards.\n\
+    2. Restart and open the PC's firmware settings (often F2 or Delete).\n\
+    3. Turn Secure Boot off.\n\
+    4. Start from the USB stick again.\n\n\
     Nothing on this PC has been changed.";
 
 #[entry]
 fn main() -> Status {
+    // the firmware gives a program five minutes and then resets the PC, in the middle of a page somebody is reading
+    let _ = boot::set_watchdog_timer(0, 0x10000, None);
     let me = boot::image_handle();
     let (base, size, device, options) = {
         let Ok(li) = boot::open_protocol_exclusive::<LoadedImage>(me) else {
