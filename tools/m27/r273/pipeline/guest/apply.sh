@@ -246,7 +246,7 @@ for j in com.apple.softwareupdated com.apple.mobile.softwareupdated com.apple.so
 done
 /usr/sbin/chown 0:0 "$DP"; /bin/chmod 644 "$DP"
 # With nobody behind softwareupdated's name, Safari and System Settings ask about 10 times a second how far the scan is, and
-# log every try. The stub (../../sustub) answers "no updates"; it can't start one.
+# log every try. The stub (../../sustub) answers in its place; it can't start an update.
 inst $W/anathema-sustub $MP/usr/local/sbin/anathema-sustub 755 0:0
 inst $W/com.anathema.sustub.plist $LD/com.anathema.sustub.plist 644 0:0
 say "updates blocked"

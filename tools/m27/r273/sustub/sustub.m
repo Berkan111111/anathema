@@ -5,8 +5,8 @@
 // is, for as long as the program is open: from Safari's first window on, and from System Settings > Software Update,
 // which never gets past "Checking for updates". An empty reply (as ../btstub sends) doesn't end that, because the
 // framework reads it as an error; it stops on a proper answer. A program asks first whether it should look for updates
-// at all: Safari is told no, as on a Mac that has looked before; System Settings is told yes, and its scan ends at once
-// with an error. "No updates" would have the page say "Your Mac is up to date", which isn't known here. With the error it
+// at all: Safari is told no, as on a Mac that has looked before; System Settings is told yes, and its scan ends with
+// an error. "No updates" would have the page say "Your Mac is up to date", which isn't known here. With the error it
 // shows the two lines the installer puts there (software_update_strings in anathema-rootapply): updates come with Anathema.
 //
 // This program can't start an update: it knows the calls below and nothing else, downloads nothing, opens no files,
@@ -48,6 +48,9 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 - (void)resume;
 @end
 void dispatch_main(void) __attribute__((noreturn));
+unsigned long long dispatch_time(unsigned long long when, long long ns);
+struct dispatch_queue_s *dispatch_get_global_queue(long priority, unsigned long flags);
+void dispatch_after(unsigned long long when, struct dispatch_queue_s *q, void (^b)(void));
 
 @protocol NSCoding
 - (id)initWithCoder:(id)c;
@@ -137,7 +140,10 @@ static NSError *not_from_apple(void) { // `softwareupdate -l` prints the text
 
 - (void)shouldClientScanOnLaunchForClientType:(NSUInteger)t completion:(void (^)(BOOL))r { r(t == SYSTEM_SETTINGS); }
 - (void)updateTelemetryOverridesWithMetrics:(NSDictionary *)m {}
-- (void)scanForMobileSoftwareUpdateDescriptorsWithOptions:(SUOSUScanOptions *)o completion:(void (^)(NSArray *, NSError *))r { r([NSArray array], not_from_apple()); }
+- (void)scanForMobileSoftwareUpdateDescriptorsWithOptions:(SUOSUScanOptions *)o completion:(void (^)(NSArray *, NSError *))r {
+	// Not at once: the page hears of a scan's end before its beginning then, and stays at "Checking for updates".
+	dispatch_after(dispatch_time(0, 3000000000), dispatch_get_global_queue(0, 0), ^{ r([NSArray array], not_from_apple()); });
+}
 - (void)availableMobileSoftwareUpdateDescriptors:(void (^)(NSArray *))r { r([NSArray array]); }
 - (void)ddmDescriptorToUpdateWithCompletion:(void (^)(SUMacControllerDescriptor *))r { r(nil); }
 - (void)cacheDeletePurgeableSpaceRemovingCriticalData:(BOOL)c completion:(void (^)(NSUInteger))r { r(0); }

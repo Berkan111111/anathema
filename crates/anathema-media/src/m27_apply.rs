@@ -697,7 +697,7 @@ pub fn bluetooth_off(t: &mut Tree) -> Result<()> {
     t.put(&format!("{LD}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
-/// Answers "no updates" while softwareupdated is off, so that Safari and System Settings don't ask 10 times a second how
+/// Answers in softwareupdated's place while that is off, so that Safari and System Settings don't ask 10 times a second how
 /// far the scan is. It can't start an update. Source and build: tools/m27/r273/sustub.
 pub const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
 
