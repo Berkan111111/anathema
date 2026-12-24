@@ -99,7 +99,10 @@ fn boot_name(n: u16) -> CString16 {
 /// the entries the order does not list.
 fn entry_for(s: &Settings) -> Option<u16> {
     let order = words(&variable(cstr16!("BootOrder"), &VariableVendor::GLOBAL_VARIABLE).unwrap_or_default());
-    find_entry(&order, &entry_numbers(), |n| variable(&boot_name(n), &VariableVendor::GLOBAL_VARIABLE).is_some_and(|v| entry_starts(&v, &s.partition, &s.path)))
+    let all = entry_numbers();
+    let starts = |n: u16| variable(&boot_name(n), &VariableVendor::GLOBAL_VARIABLE).filter(|v| entry_starts(v, &s.partition, &s.path));
+    // one that is switched off only when there is no other: some firmware will not start it
+    find_entry(&order, &all, |n| starts(n).is_some_and(|v| entry_active(&v))).or_else(|| find_entry(&order, &all, |n| starts(n).is_some()))
 }
 
 fn entry_numbers() -> Vec<u16> {
@@ -495,7 +498,11 @@ pub fn run() -> Status {
                 let quick = if stop || by_hand { 0 } else { quick };
                 let asked = entry.map(|n| Attempt { returns: counts.0, unsure: counts.1, entry: n, blind, quick, boot: boot_count(), at });
                 if asked.is_some_and(|a| remember(Some(a)) && runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, KEPT, &a.entry.to_le_bytes()).is_ok()) {
-                    screen.show(&[(format!("Starting {name}"), false)]);
+                    screen.show(&[(format!("Starting {name}"), false), (String::new(), false), ("Your PC restarts once first. That is normal.".into(), false)]);
+                    // long enough to be read by somebody who has just pressed a key
+                    if by_hand {
+                        boot::stall(Duration::from_secs(3));
+                    }
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
                 }
                 note = "This PC did not take the request to restart.".into();

@@ -7,7 +7,7 @@ use alloc::string::String;
 
 /// The installer finds this in the built program to know the file is ours.
 pub const MARKER: &str = "anathema-start-menu 1";
-pub const SECONDS: u32 = 5;
+pub const SECONDS: u32 = 10;
 /// Two returns within this many seconds: the firmware does not do what BootNext asks.
 pub const WINDOW: u64 = 90;
 /// Sooner than this, nothing else has run; longer than the second, something has.
@@ -112,6 +112,11 @@ pub fn parse_unread(text: &str) -> Option<Unread> {
 /// entry, and nothing is wrong with it. `stopped`: the loop guard.
 pub fn counts_down(readable: bool, macos: bool, other_ready: bool, stopped: bool) -> bool {
     readable && !stopped && (macos || other_ready)
+}
+
+/// Whether a boot entry is switched on (the first bit of its attributes).
+pub fn entry_active(value: &[u8]) -> bool {
+    value.first().is_some_and(|a| a & 1 != 0)
 }
 
 /// Whether a boot entry (`value`: the variable without its attributes' four bytes, preceded by them) starts exactly
@@ -364,6 +369,7 @@ mod tests {
         v[4..6].copy_from_slice(&(list.len() as u16).to_le_bytes());
         v.extend(list);
         assert!(entry_starts(&v, &[7; 16], "\\efi\\ms\\A.EFI"));
+        assert!(entry_active(&v) && !entry_active(&[0; 8]) && !entry_active(&[]));
         assert!(!entry_starts(&v, &[8; 16], "\\EFI\\MS\\a.efi"));
         assert_eq!(find_entry(&[3, 4], &[4, 9], |n| n == 9), Some(9), "outside the order");
         assert_eq!(find_entry(&[9, 4], &[4, 9], |n| n == 9 || n == 4), Some(9), "the order first");
