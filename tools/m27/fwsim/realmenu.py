@@ -327,7 +327,8 @@ def main():
         want = [{"W": "W"}.get(w, w) for w in c["want"]]
         ok = [x[0] for x in out] == want and not re.search(r"system: ([2-9]|\d\d)", str(out[-1][2]))
         # where ours is started first, the other system can only come up through a restart by our menu, or not at all
-        unused = "by-drive" in c["quirks"] and any(w in "OS" and not n and l in "ae" for (w, n, _), l in zip(out, c["plan"]))
+        # (keep-next: after one pick that board goes there by itself for good)
+        unused = "by-drive" in c["quirks"] and "keep-next" not in c["quirks"] and any(w in "OS" and not n and l in "ae" for (w, n, _), l in zip(out, c["plan"]))
         ok = ok and not unused
         bad += not ok
         print(f"{'ok   ' if ok else 'WRONG'} {name}: plan {c['plan']}, wanted {' '.join(want)}, got {' '.join(w + (f'+{n}' if n else '') for w, n, _ in out)}", flush=True)
