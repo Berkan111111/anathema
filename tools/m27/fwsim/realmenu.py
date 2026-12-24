@@ -20,7 +20,7 @@ ASUS = "uefi-last+own-anew+clean-dead+capitals"
 # One letter a start: a nobody touches anything; w ours from the firmware's boot menu, then nobody touches anything;
 # 2 like w, and macOS is picked in our menu; 1 our menu comes up by itself and the other system is picked in it;
 # e like a, and somebody presses Enter once our menu waits; d like 1, but "started from here" is picked; o the other system from the firmware's boot menu.
-# want: what has to start each time. O the other system, A macOS, W our menu waiting for a person
+# want: what has to start each time. O the other system, S the left-over one, A macOS, W our menu waiting for a person
 CASES = {
     # our two PCs, as measured
     "asus": dict(quirks=ASUS, plan="aaaw2aoa", want="OOOOAOOO"),
@@ -72,6 +72,19 @@ CASES = {
            "right-one-switched-off": dict(listed=["other"], off=["other"]),
            "no-entries": dict(listed=[]),
        }.items()},
+    # 0.1.2 was installed on such a PC and put the left-over one first; then the next look at it
+    **{f"two-windows-repair-{where}-{name}": dict(quirks="by-drive", plan="a1d", want="OOO", drives=order, before=["stale"], **more)
+       for where, order in {"before": ["stale", "other"], "after": ["other", "stale"]}.items()
+       for name, more in {
+           "stale-listed-first": dict(listed=["stale", "other"]),
+           "right-one-outside-the-order": dict(listed=["stale"], outside=["other"]),
+           "only-stale-has-entry": dict(listed=["stale"]),
+       }.items()},
+    # a drive could not be read, so nothing says which Windows is gone: the installer has to ask, whatever the order says
+    "two-windows-asked-right-one-listed-first": dict(quirks="by-drive", drives=["stale", "other"], listed=["other", "stale"], behind={}, pick="other", plan="a1d", want="OOO"),
+    "two-windows-asked-stale-listed-first": dict(quirks="by-drive", drives=["stale", "other"], listed=["stale", "other"], behind={}, pick="other", plan="a1d", want="OOO"),
+    "two-windows-asked-only-stale-has-entry": dict(quirks="by-drive", drives=["other", "stale"], listed=["stale"], behind={}, pick="other", plan="a1d", want="OOO"),
+    "two-windows-asked-no-entries": dict(quirks="by-drive", drives=["other", "stale"], listed=[], behind={}, pick="other", plan="a1d", want="OOO"),
 }
 # by-drive goes by port when it sees a PC for the first time: ours has to be there first, or the menu never runs
 for c in CASES.values():
@@ -211,7 +224,7 @@ class Pc:
             n = int(p.split()[0])
             m = re.search(r"@@ RUN (\S+)", p)
             if n == len(self.out) and m and (done or p is not parts[-1]):
-                self.out.append(({"other": "O", "ours": "A"}.get(m[1], m[1].upper()), p.count("@@ RESTART"), self.notes(p)))
+                self.out.append(({"other": "O", "ours": "A", "stale": "S"}.get(m[1], m[1].upper()), p.count("@@ RESTART"), self.notes(p)))
         return done
 
     def notes(self, p):
@@ -266,7 +279,14 @@ def play(name):
             run.edit(v, how, entry_of(v, who))
     if "drives" in c and not c["listed"]:  # a boot order has to be there: the firmware's own setup program
         run.edit(v, "setup")
-    settings = run.edit(v, c.get("first", "other"), *run.place("ours", layout), *(x for who in found for x in (label, path, *run.place(who, layout)))) + "\n"
+    spec = lambda who: (x for w in who for x in (label, path, *run.place(w, layout)))
+    if "before" in c:  # 0.1.2 was installed first, and took this one
+        run.edit(v, "other", *run.place("ours", layout), *spec(c["before"]))
+    os.environ["FWSIM_BEHIND"] = ",".join(c.get("behind", {"other": "there", "stale": "gone"}).get(who, "unknown") for who in found)
+    os.environ.pop("FWSIM_PICK", None)
+    if "pick" in c:
+        os.environ["FWSIM_PICK"] = str(found.index(c["pick"]))
+    settings = run.edit(v, c.get("first", "other"), *run.place("ours", layout), *spec(found)) + "\n"
     # with by-drive the PC has seen both drives, ours last: that one goes first
     if c.get("spoil") in ("entry", "unlist", "large"):
         spoil(c["spoil"], v)

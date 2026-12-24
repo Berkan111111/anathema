@@ -16,6 +16,7 @@
 //! entry for it) ahead of the other system's opens macOS from the second start on. Seen in OVMF with two drives, the
 //! other system behind the target and starting only through the removable path. The screens say so.
 
+use crate::bcd::Behind;
 use crate::gpt::SECTOR;
 use crate::model::BootEntry;
 use std::fs;
@@ -94,10 +95,53 @@ pub fn started_first(vars: &Path, loaders: &[Loader]) -> Option<usize> {
     })
 }
 
-/// Which of the loaders found, best known first and then in the order of the drives, is the other system of this PC: the
-/// one it starts now. Only when the boot order leads to none of them does it matter which one we know best.
-pub fn choose(vars: &Path, loaders: &[Loader]) -> usize {
-    started_first(vars, loaders).unwrap_or(0)
+/// Windows' place in the list of loaders we know, where a lower number is known better.
+pub const WINDOWS: usize = 1;
+
+/// What tells one found system from another.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub rank: usize,
+    /// for Windows, where there is more than one: whether the partition it starts from is still in this PC
+    pub behind: Behind,
+    /// the boot order leads to it
+    pub listed: bool,
+}
+
+/// The loaders found with what the boot order says of each, and the one it comes to first.
+pub fn seen(vars: &Path, loaders: &[Loader], ranks: &[usize], behind: &[Behind]) -> (Vec<Seen>, Option<usize>) {
+    let listed = |l: &Loader| started_first(vars, std::slice::from_ref(l)).is_some();
+    let all = loaders.iter().zip(ranks).zip(behind).map(|((l, rank), behind)| Seen { rank: *rank, behind: *behind, listed: listed(l) }).collect();
+    (all, started_first(vars, loaders))
+}
+
+/// An old Windows boot partition: its BCD names nothing that is there, while another Windows one does.
+pub fn left_over(all: &[Seen], i: usize) -> bool {
+    all[i].rank == WINDOWS && all[i].behind == Behind::Gone && all.iter().any(|s| s.rank == WINDOWS && s.behind == Behind::There)
+}
+
+/// Which of the found systems is the one this PC uses (`first`: the one its boot order comes to first), or those the
+/// person has to choose from. Never a guess: the order has to lead to it, and to no second one of its kind; and of two
+/// Windows the order alone proves nothing, because 0.1.2 could put a left-over one first. Systems whose rank is not
+/// below `known` are files we do not know.
+pub fn the_one(all: &[Seen], first: Option<usize>, known: usize) -> Result<usize, Vec<usize>> {
+    let kept: Vec<usize> = (0..all.len()).filter(|i| !left_over(all, *i)).collect();
+    let listed: Vec<usize> = kept.iter().copied().filter(|i| all[*i].listed).collect();
+    let candidate = match first.filter(|f| kept.contains(f)) {
+        Some(f) => (listed.iter().filter(|i| all[**i].rank == all[f].rank).count() <= 1).then_some(f),
+        None => <[usize; 1]>::try_from(&listed[..]).ok().map(|[one]| one),
+    };
+    let another_windows = |c: usize| kept.iter().any(|i| *i != c && all[*i].rank == WINDOWS);
+    if let Some(c) = candidate.filter(|c| all[*c].rank != WINDOWS || all[*c].behind == Behind::There || !another_windows(*c)) {
+        return Ok(c);
+    }
+    // files we do not know are only offered when nothing we know is there
+    let better: Vec<usize> = kept.iter().copied().filter(|i| all[*i].rank < known).collect();
+    let pool = if better.is_empty() { kept } else { better };
+    match pool[..] {
+        [one] => Ok(one),
+        _ => Err(pool),
+    }
 }
 
 /// An EFI_LOAD_OPTION for a file on a GPT partition: active, the label, then a hard drive device path (the partition
@@ -894,6 +938,69 @@ mod tests {
         let a = arrange(&d, &own(), OURS, &windows_loader(), false).unwrap();
         assert_eq!((a.other, a.first), (4, Some(4)));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn with_more_than_one_windows_the_person_is_asked_unless_the_pc_says_which() {
+        use Behind::*;
+        let one = |all: &[Seen], first| the_one(all, first, 9);
+        let s = |rank, behind, listed| Seen { rank, behind, listed };
+        let w = |behind, listed| s(WINDOWS, behind, listed);
+        // one system: it is that one, listed or not
+        assert_eq!(one(&[w(Unknown, false)], None), Ok(0));
+        // two Windows, both there, and the order leads to one of them
+        assert_eq!(one(&[w(There, false), w(There, true)], Some(1)), Ok(1));
+        // to neither, or to both: never a guess
+        assert_eq!(one(&[w(There, false), w(There, false)], None), Err(vec![0, 1]));
+        assert_eq!(one(&[w(There, true), w(There, true)], Some(0)), Err(vec![0, 1]));
+        // a left-over one is skipped, also where it is first in the order (an earlier installation of ours put it there)
+        assert_eq!(one(&[w(Gone, true), w(There, true)], Some(0)), Ok(1));
+        assert_eq!(one(&[w(Gone, true), w(There, false)], Some(0)), Ok(1));
+        assert_eq!(one(&[w(Gone, false), w(There, false)], None), Ok(1));
+        // nothing is skipped when no other is shown to be good, and then the order is no proof either
+        for (a, b) in [(Unknown, Unknown), (Gone, Unknown), (Gone, Gone), (Unknown, There)] {
+            for listed in [(true, false), (true, true), (false, false)] {
+                assert_eq!(one(&[w(a, listed.0), w(b, listed.1)], listed.0.then_some(0)), Err(vec![0, 1]), "{a:?} {b:?} {listed:?}");
+            }
+        }
+        // the one that is certainly there is what the order leads to: a second one that can't be read changes nothing
+        assert_eq!(one(&[w(Unknown, false), w(There, true)], Some(1)), Ok(1));
+        // Windows and Linux: the order says which, and without it the person does
+        assert_eq!(one(&[w(Unknown, true), s(2, Unknown, true)], Some(1)), Ok(1));
+        assert_eq!(one(&[w(Unknown, true), s(2, Unknown, true)], Some(0)), Ok(0));
+        assert_eq!(one(&[w(Unknown, false), s(2, Unknown, false)], None), Err(vec![0, 1]));
+        // a maker's own tool beside Windows is not a second choice
+        assert_eq!(one(&[w(Unknown, false), s(9, Unknown, false)], None), Ok(0));
+    }
+
+    /// 0.1.2 on a PC with two Windows boot partitions: it took the left-over one and put its entry first. The next look
+    /// ("Change which system starts first") has to find the right one, and put that first.
+    #[test]
+    fn a_pc_where_an_earlier_installation_put_the_left_over_windows_first_is_repaired() {
+        let right = windows_loader();
+        let stale = Loader { unique: [0x55; 16], ..windows_loader() };
+        for (right_has_an_entry, stale_is_first_drive) in [(true, true), (true, false), (false, true), (false, false)] {
+            let d = folder("repair");
+            put(&d, &entry_file(0), &load_option("Windows Boot Manager", 1, 2048, 204_800, stale.unique, &stale.path));
+            if right_has_an_entry {
+                put(&d, &entry_file(1), &windows());
+            }
+            // what 0.1.2 did
+            let before = arrange(&d, &own(), OURS, &stale, false).unwrap();
+            assert_eq!((before.other, before.first), (0, Some(0)));
+            let (loaders, behind, r) = if stale_is_first_drive { ([stale.clone(), right.clone()], [Behind::Gone, Behind::There], 1) } else { ([right.clone(), stale.clone()], [Behind::There, Behind::Gone], 0) };
+            let (all, first) = seen(&d, &loaders, &[WINDOWS, WINDOWS], &behind);
+            assert_eq!(first, Some(1 - r), "the order leads to the left-over one");
+            assert_eq!(the_one(&all, first, 9), Ok(r));
+            let after = arrange(&d, &own(), OURS, &loaders[r], false).unwrap();
+            assert!(after.kept && after.other != 0 && after.first == Some(after.other), "{after:?}");
+            assert!(right.is_started_by(&fs::read(d.join(entry_file(after.other))).unwrap()[4..]));
+            assert_eq!(after.ours, before.ours, "no second entry of ours");
+            // a drive that can't be read: then the person is asked, whatever the order says
+            let (all, first) = seen(&d, &loaders, &[WINDOWS, WINDOWS], &[Behind::Unknown; 2]);
+            assert_eq!(the_one(&all, first, 9), Err(vec![0, 1]));
+            let _ = fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! area, the finished volume and boot files. Each step checks what it is about to write to.
 
 use super::disks::{self, part_name};
+use crate::bcd::{self, Behind};
 use crate::efi;
 use crate::gpt::{self, *};
 use crate::model::*;
@@ -1148,7 +1149,7 @@ fn scan(target: &Disk, place: &Place) -> Scan {
             let before = found.len();
             let mut add = |rank: usize, system: &str, label: &str, path: String| {
                 let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
-                let windows = rank == WINDOWS && !e.mbr;
+                let windows = rank == efi::WINDOWS && !e.mbr;
                 let bcd = windows.then(|| fs::read(at.join("EFI/Microsoft/Boot/BCD")).ok()).flatten();
                 found.push(Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader, rank, bcd, files_on: None });
             };
@@ -1171,28 +1172,37 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     found.sort_by_key(|f| f.rank);
     let mut notes = vec![];
     // Windows installations that are there: asked only when there is more than one Windows to tell apart
-    let alive: Vec<Option<bool>> = if found.iter().filter(|f| f.rank == WINDOWS).count() > 1 {
-        let volumes = windows_volumes(target, place);
+    let behind: Vec<Behind> = if found.iter().filter(|f| f.rank == efi::WINDOWS).count() > 1 {
+        let (volumes, all_read) = windows_volumes(target, place);
+        if !all_read {
+            notes.push("a drive could not be read: no Windows is called gone".to_string());
+        }
+        let present: Vec<[u8; 16]> = volumes.iter().map(|(id, _)| *id).collect();
         found
             .iter_mut()
             .map(|f| {
-                let bcd = f.bcd.take()?;
-                f.files_on = volumes.iter().find(|(id, _)| bcd_names(&bcd, id)).map(|(_, drive)| drive.clone());
-                Some(f.files_on.is_some())
+                let Some(bcd) = f.bcd.take() else { return Behind::Unknown };
+                let named = bcd::partitions(&bcd);
+                f.files_on = volumes.iter().find(|(id, _)| named.contains(id)).map(|(_, drive)| drive.clone());
+                match bcd::behind(&bcd, &present) {
+                    // it could be on the drive that was not read
+                    Behind::Gone if !all_read => Behind::Unknown,
+                    known => known,
+                }
             })
             .collect()
     } else {
-        vec![None; found.len()]
+        vec![Behind::Unknown; found.len()]
     };
     // the one this PC starts now stays the one it starts
     let loaders: Vec<efi::Loader> = found.iter().map(|f| f.loader.clone()).collect();
-    let (first, listed) = with_efivars(|vars| (efi::started_first(vars, &loaders), loaders.iter().map(|l| efi::started_first(vars, std::slice::from_ref(l)).is_some()).collect::<Vec<_>>())).unwrap_or((None, vec![false; loaders.len()]));
-    let seen: Vec<Seen> = found.iter().enumerate().map(|(i, f)| Seen { rank: f.rank, alive: alive[i], listed: listed[i] }).collect();
+    let ranks: Vec<usize> = found.iter().map(|f| f.rank).collect();
+    let (seen, first) = with_efivars(|vars| efi::seen(vars, &loaders, &ranks, &behind)).unwrap_or_else(|| (ranks.iter().zip(&behind).map(|(r, b)| efi::Seen { rank: *r, behind: *b, listed: false }).collect(), None));
     for (i, f) in found.iter().enumerate() {
-        notes.push(format!("found {} (partition {}, {}), in the boot order: {}{}", f.name, f.loader.partition, f.loader.path, listed[i], if left_over(&seen, i) { "; left over from a Windows that is gone, not offered" } else { "" }));
+        notes.push(format!("found {} (partition {}, {}), in the boot order: {}, its Windows: {:?}{}", f.name, f.loader.partition, f.loader.path, seen[i].listed, behind[i], if efi::left_over(&seen, i) { "; left over from a Windows that is gone, not offered" } else { "" }));
     }
     let picked = PICKED.lock().unwrap().clone();
-    let result = match the_one(&seen, first) {
+    let result = match efi::the_one(&seen, first, KNOWN.len()) {
         _ if found.is_empty() => unclear.map_or(Scan::None, |(on, old)| Scan::Unclear(on, old)),
         Ok(i) => Scan::Named(Box::new(found.swap_remove(i))),
         Err(which) => {
@@ -1219,68 +1229,44 @@ pub fn pick_other(index: Option<usize>) {
     *PICKED.lock().unwrap() = index.and_then(|i| OFFERED.lock().unwrap().get(i).cloned());
 }
 
-const WINDOWS: usize = 1;
-
-/// What tells one found system from another, apart from the firmware and the drives.
-struct Seen {
-    rank: usize,
-    /// for Windows: whether its BCD names a Windows volume that is there. None: it could not be told
-    alive: Option<bool>,
-    /// the boot order leads to it
-    listed: bool,
-}
-
-/// An old Windows boot partition: its BCD names nothing that is there, while another Windows one does.
-fn left_over(all: &[Seen], i: usize) -> bool {
-    all[i].rank == WINDOWS && all[i].alive == Some(false) && all.iter().any(|s| s.rank == WINDOWS && s.alive == Some(true))
-}
-
-/// Which of the found systems is the one this PC uses (`first`: the one its boot order comes to first), or those the
-/// person has to choose from. Never a guess: the order has to lead to it, and to no second one of its kind.
-fn the_one(all: &[Seen], first: Option<usize>) -> Result<usize, Vec<usize>> {
-    let kept: Vec<usize> = (0..all.len()).filter(|i| !left_over(all, *i)).collect();
-    let listed: Vec<usize> = kept.iter().copied().filter(|i| all[*i].listed).collect();
-    if let Some(f) = first.filter(|f| kept.contains(f)) {
-        if listed.iter().filter(|i| all[**i].rank == all[f].rank).count() <= 1 {
-            return Ok(f);
-        }
-    } else if let [one] = listed[..] {
-        return Ok(one);
-    }
-    // files we do not know are only offered when nothing we know is there
-    let known: Vec<usize> = kept.iter().copied().filter(|i| all[*i].rank < KNOWN.len()).collect();
-    let pool = if known.is_empty() { kept } else { known };
-    match pool[..] {
-        [one] => Ok(one),
-        _ => Err(pool),
-    }
-}
-
 /// Every partition with Windows on it that will still be there, with its drive's name. A recovery partition does not
 /// count: a left-over BCD can still name one.
-fn windows_volumes(target: &Disk, place: &Place) -> Vec<([u8; 16], String)> {
+fn windows_volumes(target: &Disk, place: &Place) -> (Vec<([u8; 16], String)>, bool) {
     const RECOVERY: &str = "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC";
-    let mut found = vec![];
+    let (mut found, mut all_read) = (vec![], true);
     for d in disks::list().iter().filter(|d| !(d.id == target.id && matches!(place, Place::Whole))) {
-        let Ok(dev) = File::open(dev_of_disk(&d.id)) else { continue };
-        for e in gpt::entries_to_look_at(&dev, d.size / SECTOR).into_iter().filter(|e| e.kind != ESP_GUID && e.kind != RECOVERY) {
+        let Ok(dev) = File::open(dev_of_disk(&d.id)) else {
+            all_read = false;
+            continue;
+        };
+        let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
+        let mut first = [0u8; 512];
+        let first = dev.read_exact_at(&mut first, 0).is_ok().then_some(first);
+        all_read &= table_was_read(first.as_ref(), !entries.is_empty(), gpt::has_4k_table(&dev), !d.parts.is_empty() || d.unrecognised);
+        for e in entries.into_iter().filter(|e| e.kind != ESP_GUID && e.kind != RECOVERY) {
             let mut s = [0u8; 512];
-            if dev.read_exact_at(&mut s, e.first * SECTOR).is_ok() && is_windows_volume(&s) {
-                found.push((e.unique, d.friendly()));
+            match dev.read_exact_at(&mut s, e.first * SECTOR) {
+                Ok(()) if is_windows_volume(&s) => found.push((e.unique, d.friendly())),
+                Ok(()) => {}
+                Err(_) => all_read = false,
             }
         }
     }
-    found
+    (found, all_read)
+}
+
+/// Whether every partition of a drive that a BCD could name is known. A drive with an old MBR table has none with such
+/// ids; any other one with something on it and no table that was read could have the one that seems to be missing.
+fn table_was_read(first_sector: Option<&[u8; 512]>, gpt: bool, large_sectors: bool, something: bool) -> bool {
+    let Some(first) = first_sector else { return false };
+    let kinds = [446 + 4, 462 + 4, 478 + 4, 494 + 4].map(|at| first[at]);
+    let old_table = first[510..] == [0x55, 0xaa] && kinds.iter().any(|k| *k != 0) && !kinds.contains(&0xee);
+    !large_sectors && (gpt || old_table || !something)
 }
 
 /// NTFS, or NTFS locked by BitLocker.
 fn is_windows_volume(first_sector: &[u8; 512]) -> bool {
     matches!(&first_sector[3..11], b"NTFS    " | b"-FVE-FS-")
-}
-
-/// A BCD names a GPT partition by its unique id, in the 16 bytes the partition table holds.
-fn bcd_names(bcd: &[u8], partition: &[u8; 16]) -> bool {
-    bcd.windows(16).any(|w| w == partition)
 }
 
 fn number_the_same_names(several: &mut [Found]) {
@@ -1521,43 +1507,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn with_more_than_one_windows_the_person_is_asked_unless_the_pc_says_which() {
-        let s = |rank, alive, listed| Seen { rank, alive, listed };
-        let w = |alive, listed| s(WINDOWS, alive, listed);
-        // one system: it is that one, listed or not
-        assert_eq!(the_one(&[w(None, false)], None), Ok(0));
-        // two Windows, the order leads to one of them
-        assert_eq!(the_one(&[w(None, false), w(None, true)], Some(1)), Ok(1));
-        // to neither, or to both: never a guess
-        assert_eq!(the_one(&[w(None, false), w(None, false)], None), Err(vec![0, 1]));
-        assert_eq!(the_one(&[w(None, true), w(None, true)], Some(0)), Err(vec![0, 1]));
-        assert_eq!(the_one(&[w(Some(true), true), w(Some(true), true)], Some(0)), Err(vec![0, 1]));
-        // a left-over one is skipped, also where it is first in the order (an earlier installation of ours put it there)
-        assert_eq!(the_one(&[w(Some(false), true), w(Some(true), true)], Some(0)), Ok(1));
-        assert_eq!(the_one(&[w(Some(false), false), w(Some(true), false)], None), Ok(1));
-        // nothing is skipped when no other is shown to be good
-        assert_eq!(the_one(&[w(Some(false), false), w(None, false)], None), Err(vec![0, 1]));
-        assert_eq!(the_one(&[w(Some(false), false), w(Some(false), false)], None), Err(vec![0, 1]));
-        // Windows and Linux: the order says which, and without it the person does
-        assert_eq!(the_one(&[w(None, true), s(2, None, true)], Some(1)), Ok(1));
-        assert_eq!(the_one(&[w(None, false), s(2, None, false)], None), Err(vec![0, 1]));
-        // a maker's own tool beside Windows is not a second choice
-        assert_eq!(the_one(&[w(None, false), s(KNOWN.len(), None, false)], None), Ok(0));
-    }
-
-    #[test]
-    fn a_bcd_is_left_over_when_it_names_no_windows_volume() {
-        let id = [0x5a; 16];
-        let mut bcd = b"regf....".to_vec();
-        bcd.extend([0; 32]);
-        bcd.extend(id);
-        assert!(bcd_names(&bcd, &id) && !bcd_names(&bcd, &[1; 16]) && !bcd_names(&[], &id));
+    fn a_windows_volume_is_known_by_its_first_sector() {
         let mut sector = [0u8; 512];
         assert!(!is_windows_volume(&sector));
         for mark in [b"NTFS    ", b"-FVE-FS-"] {
             sector[3..11].copy_from_slice(mark);
             assert!(is_windows_volume(&sector));
         }
+    }
+
+    #[test]
+    fn a_drive_whose_table_was_not_read_could_hold_the_missing_windows() {
+        let mbr = |kinds: [u8; 4]| {
+            let mut s = [0u8; 512];
+            s[510..].copy_from_slice(&[0x55, 0xaa]);
+            (0..4).for_each(|i| s[446 + 16 * i + 4] = kinds[i]);
+            s
+        };
+        assert!(table_was_read(Some(&mbr([0xee, 0, 0, 0])), true, false, true), "a GPT");
+        assert!(table_was_read(Some(&mbr([7, 0, 0, 0])), false, false, true), "an old table has no such ids");
+        assert!(table_was_read(Some(&[0; 512]), false, false, false), "an empty drive");
+        assert!(!table_was_read(Some(&mbr([0xee, 0, 0, 0])), false, false, true), "a GPT that is damaged");
+        assert!(!table_was_read(Some(&[7; 512]), false, false, true), "something else");
+        assert!(!table_was_read(Some(&mbr([0xee, 0, 0, 0])), false, true, true), "large sectors");
+        assert!(!table_was_read(None, false, false, false), "the drive did not answer");
     }
 
     #[test]
