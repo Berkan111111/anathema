@@ -777,7 +777,14 @@ impl App {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             // what a person calls it first; the model as the maker wrote it in the small print
                             w::text(ui, Type::Item, if ok { INK } else { MUTED }, d.friendly());
-                            w::text(ui, Type::SysLabel, if ok { INK2 } else { MUTED }, format!("{}{SEP}{}{SEP}{}", d.model, bus_name(d), contents(d)));
+                            let small = format!("{}{SEP}{}{SEP}{}", d.model, bus_name(d), contents(d));
+                            let tone = if ok { INK2 } else { MUTED };
+                            // on the smallest screens one line, cut: wrapped, the card's middle falls under the fold
+                            if room < WRAP_FROM {
+                                w::text_nowrap(ui, Type::SysLabel, tone, small);
+                            } else {
+                                w::text(ui, Type::SysLabel, tone, small);
+                            }
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             w::text_nowrap(ui, Type::SysBodyBold, if ok { INK } else { MUTED }, word);
@@ -1412,6 +1419,9 @@ impl App {
 }
 
 const RESIZE_BAR_WHERE: &str = "It is in the PC’s setup screen (BIOS), and may also be called Re-Size BAR or Smart Access Memory. If macOS still stops, turn off Above 4G Decoding too.";
+/// A drive card narrower than this (a 640 by 480 screen) keeps the model on one line.
+const WRAP_FROM: f32 = 320.0;
+
 pub const SCREENS_TIP: &str = "Tip: some PCs only start with one screen. If more than one is connected, leave only one plugged in.";
 pub const LAPTOP_TIP: &str = "A laptop’s own keyboard and touchpad may not work in macOS. Have a USB keyboard and mouse ready.";
 
