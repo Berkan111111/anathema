@@ -481,7 +481,7 @@ workspace's `Cargo.lock`; the notices are collected for release bundles as for t
 | ab_glyph, ttf-parser and their dependencies | Apache-2.0 / MIT | font rendering inside egui |
 | png, serde, serde_json, sha2, libc | MIT OR Apache-2.0 | screenshots, the core's JSON events, the licence digest |
 | drm (Linux only) | MIT | the firmware framebuffer through DRM dumb buffers |
-| EB Garamond Cond, Pixelify Sans, Martian Mono | SIL OFL 1.1 | the faces `installers/linux/fonts` ships, with their licence texts there |
+| Piazzolla, EB Garamond Cond, Pixelify Sans, Martian Mono | SIL OFL 1.1 | the faces `installers/linux/fonts` ships, with their licence texts there |
 | Martian Mono 87 (`tools/m27/gui/installer/assets/fonts/MartianMono87.ttf`) | SIL OFL 1.1 | Martian Mono fixed at 87 percent width, renamed as the licence asks of a modified version; licence text beside it |
 | Keyboard layout tables (`tools/m27/gui/installer/assets/keymaps/keymaps.txt`) | MIT/X11 (xkeyboard-config) | generated from xkeyboard-config with libxkbcommon on the build host; neither is linked or shipped |
 

@@ -33,10 +33,9 @@ button.pbtn {
   min-width: 0;
   margin: 0;
   outline: none;
-  font-family: "Pixelify Sans", monospace;
+  font-family: "Piazzolla", serif;
   font-weight: 600;
   font-size: 17px;
-  font-variant-ligatures: none;
   text-shadow: none;
 }
 button.pbtn:hover { background-color: #EFEFF0; }
@@ -61,8 +60,8 @@ button.plain-link, button.plain-link:hover, button.plain-link:active, button.pla
   padding: 2px 4px; min-height: 0; min-width: 0;
 }
 button.plain-link:focus-visible { outline: 2px solid #D7191F; outline-offset: 1px; }
-label.linklabel { font-family: "Pixelify Sans", monospace; font-size: 15px; font-weight: 600; font-variant-ligatures: none; color: #3A3A3C; text-decoration: underline; }
-label.linktri { font-family: "Pixelify Sans", monospace; font-size: 15px; font-weight: 600; color: #3A3A3C; }
+label.linklabel { font-family: "Piazzolla", serif; font-size: 15px; font-weight: 600; color: #3A3A3C; text-decoration: underline; }
+label.linktri { font-family: "Piazzolla", serif; font-size: 15px; font-weight: 600; color: #3A3A3C; }
 button.plain-link:hover label.linklabel, button.plain-link:hover label.linktri { color: #111111; }
 button.plain-link:active label.linklabel, button.plain-link:active label.linktri { color: #D7191F; }
 
@@ -71,7 +70,7 @@ entry.pfield {
   background-color: #FFFFFF; background-image: none; color: #111111;
   border: 2px solid #111111; border-radius: 0; box-shadow: none; outline: none;
   padding: 8px 10px; min-height: 18px; margin: 0;
-  font-family: "Pixelify Sans", monospace; font-size: 16px; font-variant-ligatures: none;
+  font-family: "Piazzolla", serif; font-size: 16px;
   caret-color: #111111;
 }
 entry.pfield text { background-color: transparent; color: #111111; }
@@ -112,7 +111,7 @@ button.card:hover { background-color: #EFEFF0; }
 .licbox { border: 1px solid #111111; background-color: #FFFFFF; }
 textview.license, textview.license text {
   background-color: #FFFFFF; color: #3A3A3C;
-  font-family: "EB Garamond Cond", serif; font-size: 18px; line-height: 1.17;
+  font-family: "Piazzolla", serif; font-size: 15px; line-height: 1.4;
 }
 textview.license { padding: 14px; }
 textview.license text selection { background-color: #111111; color: #FFFFFF; }

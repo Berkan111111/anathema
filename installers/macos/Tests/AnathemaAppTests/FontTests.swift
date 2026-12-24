@@ -41,17 +41,43 @@ final class FontTests: XCTestCase {
     }
 
     func testPixelifyHasLigaturesOff() throws {
-        let off = try XCTUnwrap(AppFonts.sysCT(30))
+        let off = try XCTUnwrap(AppFonts.pixelCT(30))
         XCTAssertEqual(glyphCount("fi fl ffi", off), 9, "one glyph per character")
         XCTAssertEqual(CTFontCopyFamilyName(off) as String, "Pixelify Sans")
-        let on = try XCTUnwrap(AppFonts.make("PixelifySans-400", 30))
+        let on = try XCTUnwrap(AppFonts.make("PixelifySans-600", 30))
         XCTAssertLessThan(glyphCount("fi fl ffi", on), 9, "control: the font does ligate when left alone")
     }
 
-    func testAllFivePostScriptFontsLoad() {
-        for f in ["PixelifySans-400", "PixelifySans-600", "EBGaramond", "EBGaramond-Greek", "MartianMono"] {
+    func testAllSixFontsLoad() {
+        for f in ["Piazzolla-Regular", "Piazzolla-SemiBold", "PixelifySans-600", "EBGaramond", "EBGaramond-Greek", "MartianMono"] {
             XCTAssertNotNil(AppFonts.make(f, 12), f)
         }
-        XCTAssertTrue((CTFontCopyFullName(AppFonts.sysCT(12, bold: true)!) as String).contains("SemiBold"))
+        XCTAssertTrue(AppFonts.allLoaded)
+    }
+
+    func testPeopleReadPiazzolla() throws {
+        let regular = try XCTUnwrap(AppFonts.textCT(16))
+        let bold = try XCTUnwrap(AppFonts.textCT(16, bold: true))
+        XCTAssertEqual(CTFontCopyFamilyName(regular) as String, "Piazzolla")
+        XCTAssertEqual(CTFontCopyPostScriptName(regular) as String, "Piazzolla-Regular")
+        XCTAssertEqual(CTFontCopyPostScriptName(bold) as String, "Piazzolla-SemiBold")
+        // Latin Extended, Greek and Cyrillic names render in our face, not in a fallback
+        for text in ["\u{141}\u{F3}d\u{17A}", "\u{3B1}\u{3B2}", "\u{414}\u{438}"] {
+            var chars = Array(text.utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+            XCTAssertTrue(CTFontGetGlyphsForCharacters(regular, &chars, &glyphs, chars.count), text)
+        }
+    }
+
+    func testOnlyHeadlinesAreGaramondAndNothingIsSmallerThanTheSystemText() {
+        XCTAssertEqual(AppFonts.headlineSize, 30)
+        XCTAssertGreaterThanOrEqual(VoiceStyle.state.size, AppFonts.headlineSize)
+        for style in [VoiceStyle.item, .title, .body, .small] {
+            XCTAssertLessThan(style.size, AppFonts.headlineSize)
+            XCTAssertGreaterThanOrEqual(style.size, AppFonts.smallest)
+        }
+        for size in [14, 16, 18, 19, 21, 23] as [CGFloat] {
+            XCTAssertGreaterThanOrEqual(AppFonts.readingSize(size), AppFonts.smallest)
+        }
     }
 }

@@ -94,7 +94,7 @@
                                         Padding="13,0,13,0"
                                         HorizontalAlignment="Center"
                                         VerticalAlignment="Center">
-                                    <TextBlock x:Name="CaptionText" Style="{StaticResource SysCaption}" TextWrapping="NoWrap" />
+                                    <TextBlock x:Name="CaptionText" Style="{StaticResource PixelCaption}" TextWrapping="NoWrap" />
                                 </Border>
                             </Grid>
 

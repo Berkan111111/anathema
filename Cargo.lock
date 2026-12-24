@@ -211,6 +211,7 @@ dependencies = [
  "base64 0.22.1",
  "core-foundation",
  "ed25519-dalek",
+ "fancy-regex",
  "fatfs",
  "libc",
  "plist",

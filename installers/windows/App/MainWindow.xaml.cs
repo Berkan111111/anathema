@@ -631,8 +631,7 @@ public sealed partial class MainWindow : Window
             var num = new TextBlock
             {
                 Text = n.ToString("00"),
-                Style = (Style)Application.Current.Resources["SysBodyBold"],
-                Foreground = Res("MutedBrush"),
+                Style = (Style)Application.Current.Resources["PixelNumber"],
             };
             var text = new TextBlock
             {

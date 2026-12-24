@@ -1,5 +1,5 @@
 //! The screens, in the order the user meets them. Each says one thing and asks for at most one decision.
-//! Sentences are ours and set in Garamond; names, numbers and chrome are the system's, in Pixelify; wording
+//! Everything people read is set in Piazzolla, headlines in Garamond (theme.rs); wording
 //! follows apps/shared/DESIGN.md sections 6 and 7 wherever it has the words ("drive", never "disk" or "stick").
 
 use crate::app::{bullet, Act, App, Dialog, Foot, NetView, Screen};
@@ -768,14 +768,26 @@ impl App {
                 let (r, _) = w::card(ui, ("disk", &d.id), &name, selected, ok, |ui| {
                     ui.spacing_mut().item_spacing.y = S4;
                     ui.horizontal(|ui| {
+                        let word = if !ok { "Unavailable" } else if selected { "Selected" } else { "Select" };
+                        // room for the word at the right: a long name wraps before it reaches the word
+                        let word_width = ui.painter().layout_no_wrap(word.to_owned(), font(Type::SysBodyBold), INK).size().x;
+                        let room = ui.available_width() - word_width - S24;
                         ui.vertical(|ui| {
+                            ui.set_max_width(room);
                             ui.spacing_mut().item_spacing.y = 0.0;
                             // what a person calls it first; the model as the maker wrote it in the small print
-                            w::text_nowrap(ui, Type::Item, if ok { INK } else { MUTED }, d.friendly());
-                            w::text(ui, Type::SysLabel, if ok { INK2 } else { MUTED }, format!("{}{SEP}{}{SEP}{}", d.model, bus_name(d), contents(d)));
+                            w::text(ui, Type::Item, if ok { INK } else { MUTED }, d.friendly());
+                            let small = format!("{}{SEP}{}{SEP}{}", d.model, bus_name(d), contents(d));
+                            let tone = if ok { INK2 } else { MUTED };
+                            // on the smallest screens one line, cut: wrapped, the card's middle falls under the fold
+                            if room < WRAP_FROM {
+                                w::text_nowrap(ui, Type::SysLabel, tone, small);
+                            } else {
+                                w::text(ui, Type::SysLabel, tone, small);
+                            }
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            w::text_nowrap(ui, Type::SysBodyBold, if ok { INK } else { MUTED }, if !ok { "Unavailable" } else if selected { "Selected" } else { "Select" });
+                            w::text_nowrap(ui, Type::SysBodyBold, if ok { INK } else { MUTED }, word);
                         });
                     });
                     // on a line of its own, so that a narrow screen never cuts it off
@@ -1407,6 +1419,9 @@ impl App {
 }
 
 const RESIZE_BAR_WHERE: &str = "It is in the PC’s setup screen (BIOS), and may also be called Re-Size BAR or Smart Access Memory. If macOS still stops, turn off Above 4G Decoding too.";
+/// A drive card narrower than this (a 640 by 480 screen) keeps the model on one line.
+const WRAP_FROM: f32 = 320.0;
+
 pub const SCREENS_TIP: &str = "Tip: some PCs only start with one screen. If more than one is connected, leave only one plugged in.";
 pub const LAPTOP_TIP: &str = "A laptop’s own keyboard and touchpad may not work in macOS. Have a USB keyboard and mouse ready.";
 
