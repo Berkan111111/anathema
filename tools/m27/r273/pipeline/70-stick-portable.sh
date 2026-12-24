@@ -402,7 +402,7 @@ esac
 # comes through on AMD laptops (kext/AnathemaAMDGPIO). They look for their devices in ACPI and touch nothing without them.
 # M27_LAPTOP=1 (experimental, off by default; as in 70-stick.sh) adds ACPI battery, AC, lid, backlight and embedded
 # controller (kext/AnathemaPlatform), and boot-arg anacpi_events=1, which gives it the firmware's ACPI events (Notify());
-# without it it polls.
+# without it it polls. It also adds AMD's hardware P-states (kext/AnathemaCPPC, boot-arg anxcppc=0 turns it off).
 LAPTOP_ROOTS=; LAPTOP_ARGS=
 if [ -n "$KEXT_BUILD" ] && [ "${M27_INPUT:-1}" = 1 ]; then
   for k in AnathemaPS2 AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
@@ -410,8 +410,8 @@ if [ -n "$KEXT_BUILD" ] && [ "${M27_INPUT:-1}" = 1 ]; then
 fi
 if [ "${M27_LAPTOP:-0}" = 1 ]; then
   [ -n "$KEXT_BUILD" ] || die "M27_LAPTOP=1 builds its drivers from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
-  log "AnathemaPlatform ($KEXT_BUILD build)"; kext_build AnathemaPlatform
-  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.platform"; LAPTOP_ARGS=" anacpi_events=1"
+  for k in AnathemaPlatform AnathemaCPPC; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
+  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.platform net.summyt.anathema.cppc"; LAPTOP_ARGS=" anacpi_events=1"
 fi
 
 # ---- 4. kext collection (+ the IONDRV timing patch)
