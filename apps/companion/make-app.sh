@@ -56,10 +56,20 @@ printf '{"installer":"%s","core":"%s","assets":"%s","loader":"%s"}\n' \
   "$VERSION" "$(read_version core.version)" "$(read_version assets.version)" "$(read_version loader.version)" \
   > "$APP/Contents/Resources/bundle.json"
 
+# The icon: the mark from the shared art, drawn by the installer app's script, so there is one source.
+ICONSET="$SCRATCH/AppIcon.iconset"
+rm -rf "$ICONSET"
+python3 ../../installers/macos/make-icon.py "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+
 # Ad hoc signature: enough to run locally. Release signing comes later.
 if [ "$WITH_HELPER" = 1 ]; then codesign --force --sign - "$APP/Contents/MacOS/anathema-update-helper"; fi
 codesign --force --sign - "$APP"
 codesign --verify --verbose=1 "$APP"
+
+# The Dock shows a blank tile for an app without an icon.
+icon="$(plutil -extract CFBundleIconFile raw "$APP/Contents/Info.plist")" && [ -s "$APP/Contents/Resources/$icon.icns" ] ||
+  { echo "the app names no icon, or the file is not in it" >&2; exit 1; }
 
 # It must be a 27.0 arm64 binary and nothing else.
 BIN="$APP/Contents/MacOS/Anathema"
