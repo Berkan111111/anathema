@@ -118,17 +118,23 @@ fn an_older_collection_still_starts() {
     }
 }
 
+/// A file of the pinned drivers (the submodule at tools/m27/kext).
+fn kext(rel: &str) -> String {
+    let path = format!("{}/../../tools/m27/kext/{rel}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init (no {path})"))
+}
+
 /// The loader tells by this text whether AnathemaAMFI reads a list, and by the word before the slot how large the slot
 /// is: both come from AnathemaAMFI's sources.
 #[test]
 fn the_kext_has_what_the_loader_looks_for() {
     let text = std::str::from_utf8(SLOT_READER_TEXT).unwrap().trim_end_matches('\0');
-    let c = include_str!("../../../tools/m27/kext/AnathemaAMFI/trustcache.c");
-    assert!(c.contains(&format!("case ANX_TC_SLOT: return \"{text}\";")));
-    let h = include_str!("../../../tools/m27/kext/AnathemaAMFI/trustcache.h");
-    assert!(h.contains("struct anx_tc_room {\n    uint32_t size, zero[3];\n    uint8_t slot[];\n};"));
-    let build = include_str!("../../../tools/m27/kext/AnathemaAMFI/build.sh");
-    assert!(build.contains("struct { unsigned int size, zero[3]; unsigned char slot[$((24 + ROOM))]; } anx_tc_room"));
+    let c = kext("AnathemaAMFI/trustcache.c");
+    assert!(c.contains(&format!("case ANX_TC_SLOT: return \"{text}\";")), "the pinned drivers (tools/m27/kext) do not match the loader: trustcache.c lacks the text the loader looks for");
+    let h = kext("AnathemaAMFI/trustcache.h");
+    assert!(h.contains("struct anx_tc_room {\n    uint32_t size, zero[3];\n    uint8_t slot[];\n};"), "the pinned drivers (tools/m27/kext) do not match the loader: the slot's layout in trustcache.h");
+    let build = kext("AnathemaAMFI/build.sh");
+    assert!(build.contains("struct { unsigned int size, zero[3]; unsigned char slot[$((24 + ROOM))]; } anx_tc_room"), "the pinned drivers (tools/m27/kext) do not match the loader: the slot's room in AnathemaAMFI/build.sh");
 }
 
 #[derive(Default)]

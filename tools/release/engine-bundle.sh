@@ -13,6 +13,7 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 t=x86_64-unknown-linux-musl
 [ -z "$(git -C "$repo" status --porcelain)" ] || { echo "engine-bundle.sh: the checkout has changes" >&2; exit 1; }
 commit=$(git -C "$repo" rev-parse HEAD)
+[ -f "$repo/tools/m27/kext/README.md" ] || { echo "The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init" >&2; exit 1; }
 rm -rf "$out/old" "$out/new"
 mkdir -p "$out/old" "$out/new"
 tar -xzf "$old" -C "$out/old" --no-same-owner

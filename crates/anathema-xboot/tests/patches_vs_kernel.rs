@@ -397,13 +397,13 @@ fn interface_slots_are_the_offsets_the_kernel_calls() {
     let filled: Vec<u32> = (0..256u32).filter(|&i| rd64(&page, i as usize * 8) != 0x800).map(|i| i * 8).collect();
     assert_eq!(filled, [0x1a8, 0x1c8, 0x1d8, 0x1e8]);
     let iface = format!("{}/../../tools/m27/kext/AnathemaAMFI/amfi_iface.c", env!("CARGO_MANIFEST_DIR"));
-    let iface = std::fs::read_to_string(&iface).unwrap_or_else(|e| panic!("cannot read {iface}: {e}"));
+    let iface = std::fs::read_to_string(&iface).unwrap_or_else(|e| panic!("The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init (cannot read {iface}: {e})"));
     for d in ["SLOT_ADJUST_CONTEXT 0x1a8", "SLOT_ENT_BOOL 0x1c8", "SLOT_ENT_STRING 0x1d8", "SLOT_ENT_OBJECT 0x1e8"] {
-        assert!(iface.contains(&format!("#define {d}")), "{d}");
+        assert!(iface.contains(&format!("#define {d}")), "the pinned drivers (tools/m27/kext) do not match the loader: amfi_iface.c has no {d}");
     }
     let policy = format!("{}/../../tools/m27/kext/AnathemaAMFI/policy.c", env!("CARGO_MANIFEST_DIR"));
     let policy = std::fs::read_to_string(&policy).unwrap_or_else(|e| panic!("cannot read {policy}: {e}"));
-    assert!(policy.contains("#define ANX_SLOT_POLICY_SYSCALL (0x3a8 / 8)"));
+    assert!(policy.contains("#define ANX_SLOT_POLICY_SYSCALL (0x3a8 / 8)"), "the pinned drivers (tools/m27/kext) do not match the loader: policy.c's slot");
 
     let Some(path) = env_path("ANATHEMA_KERNEL") else {
         eprintln!("ANATHEMA_KERNEL not set, skipping");

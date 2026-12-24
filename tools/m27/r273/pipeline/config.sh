@@ -32,6 +32,9 @@ die() { log "ERROR: $*"; exit 1; }
 : "${M27_AUTOLOGIN:=0}"
 case $M27_AUTOLOGIN in 0|1) ;; *) die "M27_AUTOLOGIN=$M27_AUTOLOGIN (0 or 1)";; esac
 export M27_AUTOLOGIN
+# the drivers are a submodule (summythq/anathema-drivers) mounted at tools/m27/kext
+need_kexts() { [ -f "$M27T/kext/README.md" ] || die "The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init"; }
+
 # The build-time trust cache (tools/m27/kext/README.md): step 81 lists this build's m27aot outputs and Apple binaries,
 # step 70 compiles the list into AnathemaAMFI. It RELAXES A SECURITY CHECK (those binaries pass `anchor apple`).
 # The installs on Linux make one: INSTALL=host in step 81, INSTALL=guest in step 83 (DEB=local). Then m27aot also copies

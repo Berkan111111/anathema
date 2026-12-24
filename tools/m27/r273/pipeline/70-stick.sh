@@ -7,6 +7,7 @@
 # Rerunnable: every product is rebuilt (the loader and AnathemaAccel builds are incremental).
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
+need_kexts
 
 S=$WORK/stick
 ASSETS=$REPO/crates/anathema-setup/assets

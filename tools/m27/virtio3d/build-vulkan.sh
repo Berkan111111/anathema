@@ -29,6 +29,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
+[ -f "$repo/tools/m27/kext/README.md" ] || { echo "The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init" >&2; exit 1; }
 W=${WORK:-$HOME/m27}
 SDK=${SDK:-$W/sdk/MacOSX.sdk}
 OUT=${OUT:-$W/vulkan}

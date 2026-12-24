@@ -136,6 +136,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
@@ -319,6 +321,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
       - run: tools/ci/kext-host-tests.sh
 
   scripts:
@@ -326,6 +330,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
       - name: shell scripts
         run: |
           fail=0
@@ -339,7 +345,7 @@ jobs:
               sudo apt-get update && sudo apt-get install -y zsh
             fi
             "$shell" -n "$f" || fail=1
-          done < <(git ls-files -z '*.sh')
+          done < <(git ls-files --recurse-submodules -z '*.sh')
           exit "$fail"
       - name: Target KDK preflight
         run: bash tools/m27/r273/pipeline/test-kdk.sh
@@ -349,6 +355,8 @@ jobs:
         run: python3 -B tools/test_boot_compare.py
       - name: Which parts the Mac workflow runs
         run: tools/ci/test-changes.sh
+      - name: The source archive holds the drivers
+        run: tools/release/test-source-tarball.sh
       - name: Startup partition check
         run: tools/m27/r273/usb/test-esp-check.sh
       - name: Boot logger utility selection
@@ -357,7 +365,7 @@ jobs:
         shell: python
         run: |
           import subprocess, sys
-          names = subprocess.check_output(["git", "ls-files", "-z", "*.py"]).split(b"\0")
+          names = subprocess.check_output(["git", "ls-files", "--recurse-submodules", "-z", "*.py"]).split(b"\0")
           failed = False
           for name in filter(None, names):
               path = name.decode()
