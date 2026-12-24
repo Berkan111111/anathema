@@ -118,6 +118,7 @@ got=$(GITHUB_OUTPUT= bash "$H/changes.sh" | grep -c''')
 # ---- workflows -------------------------------------------------------------------------------------------------------
 for job in ("test", "kext-tests", "scripts"):
     submodules(".github/workflows/ci.yml", job)
+edit(".github/workflows/ci.yml", "      - name: Startup partition check\n", "      - name: The source archive holds the drivers\n        run: tools/release/test-source-tarball.sh\n      - name: Startup partition check\n")
 edit(".github/workflows/ci.yml", "git ls-files -z '*.sh'", "git ls-files --recurse-submodules -z '*.sh'")
 edit(".github/workflows/ci.yml", '["git", "ls-files", "-z", "*.py"]', '["git", "ls-files", "--recurse-submodules", "-z", "*.py"]')
 edit("tools/test_secure_boot_texts.py", '"ls-files", "-z"]', '"ls-files", "--recurse-submodules", "-z"]')

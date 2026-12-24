@@ -20,7 +20,8 @@ cd "$main"
 [ -z "$(git status --porcelain)" ] || die "this checkout has changes"
 [ -z "$(git -C "$drivers" status --porcelain)" ] || die "$drivers has changes"
 [ "$(git cat-file -t HEAD:tools/m27/kext)" = tree ] || die "tools/m27/kext has been moved already"
-base=$(git rev-parse --short HEAD)
+# the last commit that changed the folder: the same on every branch that holds these files
+base=$(git log -1 --format=%h HEAD -- tools/m27/kext)
 
 echo "splitting the history of tools/m27/kext (a minute or two)"
 split=$(git subtree split --prefix=tools/m27/kext HEAD 2>/dev/null)
