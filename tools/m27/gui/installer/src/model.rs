@@ -385,6 +385,8 @@ pub enum OtherSystem {
     None,
     /// "Windows on Samsung SSD 870"
     Named { name: String, on: String },
+    /// more than one could be the one this PC uses, each as it is offered
+    Several(Vec<String>),
     /// something that may be a system, and nothing that says what it is
     Unclear { on: String, old: bool },
 }
@@ -491,6 +493,8 @@ pub struct BootMovePlan {
     pub can_go_back: bool,
     /// the other system, when there is one to choose against
     pub other: Option<String>,
+    /// more than one could be the one this PC uses: chosen from before anything else
+    pub several: Vec<String>,
     /// a drive the menu has nothing to start on, and whether it was read
     pub unclear: Option<(String, bool)>,
     pub found: Vec<String>,

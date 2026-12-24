@@ -1296,6 +1296,24 @@ fn another_system_is_named_and_the_person_chooses_which_one_starts() {
 }
 
 #[test]
+fn with_two_windows_that_cannot_be_told_apart_the_person_says_which() {
+    use anathema_installer::model::OtherSystem;
+    let mut st = stage("speed=900,room,twowindows");
+    to_disk_screen(&mut st);
+    assert!(st.click("500 GB Samsung drive"));
+    st.wait("the look for other systems", |s| matches!(s.other, OtherSystem::Several(_))).unwrap();
+    st.settle();
+    assert!(st.click("Install…"));
+    st.click("Continue");
+    assert!(matches!(st.app.dialog, Dialog::Which(_)), "no going on without a choice: {:?}", st.app.dialog);
+    assert!(st.click("Windows on 1 TB Samsung drive"));
+    st.wait("the chosen one", |s| matches!(s.other, OtherSystem::Named { .. })).unwrap();
+    st.settle();
+    assert!(st.click("Continue"));
+    assert!(matches!(st.app.dialog, Dialog::Beside(..)), "{:?}", st.app.dialog);
+}
+
+#[test]
 fn a_copy_of_the_chosen_drive_is_pointed_out() {
     use anathema_installer::screens::copy_note;
     let mut st = stage("speed=900");
