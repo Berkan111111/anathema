@@ -72,15 +72,16 @@ pub struct Scenario {
     pub media: bool,
     /// the second drive is the same model as the first
     pub twins: bool,
-    /// Resize BAR is on
     /// Resize BAR is on, and the PC is a laptop
     pub rebar: bool,
     pub laptop: bool,
+    /// the time zone another system on the PC is set to
+    pub zone: Option<String>,
 }
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, twins: false, rebar: false, laptop: false }
+        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false }
     }
 }
 
@@ -130,6 +131,7 @@ impl Scenario {
                 "twins" => sc.twins = true,
                 "rebar" => sc.rebar = true,
                 "laptop" => sc.laptop = true,
+                "zone" => sc.zone = Some(v.to_string()),
                 _ => return Err(format!("unknown scenario key {k}")),
             }
         }
@@ -578,6 +580,9 @@ impl Platform for Sim {
         }
         progress(used, used);
         Ok(())
+    }
+    fn other_time_zone(&self, _disks: &[Disk]) -> Option<String> {
+        self.sc.zone.clone()
     }
     fn other_system(&self, _disk: &Disk, _place: &Place) -> crate::model::OtherSystem {
         if self.sc.other && self.sc.twins {
