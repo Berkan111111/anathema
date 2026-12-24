@@ -70,9 +70,9 @@ PATCHES = [
     # Here the software surface is made 4 (BGRA8) instead. The same 30 bytes set the same arguments as before, with one
     # store shorter, to make room. The second patch gives the IOSurface the format the surface remembers.
     (SL, SW_CAPTURE, 0x4e, '31c04889442428c7442420000000004889df4489f64589fe4489ea4489f9',
-     '31c0488944242889442420' '4889df4489f64489ea4489f9' '80f9077502b104',
+     '31c04889442428894424204889df4489f64489ea4489f980f9077502b104',
      'fix273hf SkyLight software screen capture has no half float: ask for BGRA8'),
-    (SL, SW_CAPTURE, 0xd0, '4489f2', '8b5350', 'fix273hf SkyLight software capture IOSurface takes the surface\'s format'),
+    (SL, SW_CAPTURE, 0xd0, '4489f2', '8b5350', 'fix273hf SkyLight software capture IOSurface takes the format the surface holds'),
     # x86_64 CoreSpotlight has no -[CSSearchQueryContext compiledRankingFactsConfiguration] (arm64 does): skip the one send
     (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
      '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),
