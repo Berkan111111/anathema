@@ -449,6 +449,16 @@ final class MockAndDashboardTests: XCTestCase {
         XCTAssertNil(ats["NSAllowsArbitraryLoads"])
     }
 
+    /// The app is pinned in the Dock of new accounts: without an icon its tile is blank. make-app.sh checks the bundle it
+    /// built; this holds the two files to one name.
+    func testThePackagedAppNamesAnIconAndGetsTheFile() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let d = try XCTUnwrap(NSDictionary(contentsOf: app.appendingPathComponent("Info.plist")))
+        let name = try XCTUnwrap(d["CFBundleIconFile"] as? String)
+        let script = try String(contentsOf: app.appendingPathComponent("make-app.sh"), encoding: .utf8)
+        XCTAssertTrue(script.contains(#"-o "$APP/Contents/Resources/\#(name).icns""#))
+    }
+
     func testTheLaunchDaemonPlistIsWhatTheHelperExpects() throws {
         let plist = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("LaunchDaemons/net.summyt.anathema.updater.plist")

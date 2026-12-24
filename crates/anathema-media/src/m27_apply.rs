@@ -814,6 +814,42 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
 const DAS_PREFS: &str = "private/var/root/Library/Preferences/com.apple.duetactivityscheduler.plist";
 const DA_PREFS: &str = "Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist";
 
+/// A new account's Dock comes from Dock.app's default.plist: Anathema.app goes first there, right after Finder, when
+/// the app is in the tree. Accounts that have a Dock keep it. Breaks the resource seal of Dock.app. See guest/apply.sh.
+pub fn dock_pin(t: &mut Tree) -> Result<()> {
+    const APP: &str = "/Applications/Anathema.app";
+    if !t.p(APP).is_dir() {
+        return Ok(());
+    }
+    t.say("== Anathema.app in the Dock of new accounts");
+    let p = format!("{CS}/Dock.app/Contents/Resources/default.plist");
+    if !t.p(&p).is_file() {
+        t.say("no Dock default.plist: the Dock stays as it is");
+        return Ok(());
+    }
+    let Ok((mut v, bin)) = t.read_plist(&p) else {
+        t.say("the Dock default.plist is not a plist: the Dock stays as it is");
+        return Ok(());
+    };
+    let apps = match &mut v {
+        Value::Dict(d) => d.iter_mut().find(|(k, _)| k == "persistent-apps"),
+        _ => None,
+    };
+    let Some((_, Value::Array(apps))) = apps else {
+        t.say("the Dock default.plist has no persistent-apps list: the Dock stays as it is");
+        return Ok(());
+    };
+    if apps.iter().any(|e| e.path(&["tile-data", "file-data", "_CFURLString"]).and_then(Value::as_str) == Some(APP)) {
+        return Ok(());
+    }
+    let file = Value::Dict(vec![("_CFURLString".into(), Value::Str(APP.into())), ("_CFURLStringType".into(), Value::Int(0))]);
+    let tile = Value::Dict(vec![("file-data".into(), file)]);
+    apps.insert(0, Value::Dict(vec![("tile-data".into(), tile)]));
+    t.write_plist(&p, &v, bin, 0o644)?;
+    t.say("pinned Anathema.app");
+    Ok(())
+}
+
 /// launchd daemons of Apple silicon hardware a PC does not have (see apply), mirrored in guest/apply.sh.
 pub const AS_HW_DAEMONS: [&str; 6] = ["centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"];
 
@@ -973,6 +1009,8 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     t.put("Library/LaunchDaemons/com.anathema.necp.plist", NECP.as_bytes(), 0o644)?;
     t.put("Library/LaunchDaemons/com.anathema.netdetect.plist", NETDETECT.as_bytes(), 0o644)?;
     menu_bar(t)?;
+    // Anathema.app is unpacked before this program runs (81-install-host.sh)
+    dock_pin(t)?;
     if pay("anathema-bootlog").is_file() {
         t.install(&pay("anathema-bootlog"), "usr/local/bin/anathema-bootlog", 0o755)?;
         t.install(&pay("com.anathema.bootlog.plist"), "Library/LaunchDaemons/com.anathema.bootlog.plist", 0o644)?;
@@ -1378,6 +1416,43 @@ mod tests {
         let Some(Value::Dict(e)) = v.get("EnvironmentVariables") else { panic!() };
         assert_eq!(e.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["CA_DISABLE_OCCLUSION_CULLING"]);
         assert!(v.get("Label").is_some());
+    }
+
+    #[test]
+    fn anathema_app_is_first_in_a_new_dock() {
+        let tmp = Tmp::new("dock");
+        let mut t = Tree::new(&tmp.0);
+        let plist = format!("{CS}/Dock.app/Contents/Resources/default.plist");
+        let tile = |p: &str| Value::Dict(vec![("tile-data".into(), Value::Dict(vec![("file-data".into(), Value::Dict(vec![("_CFURLString".into(), Value::Str(p.into())), ("_CFURLStringType".into(), Value::Int(0))]))]))]);
+        let apps = |t: &Tree| -> Vec<String> {
+            let (v, _) = t.read_plist(&plist).unwrap();
+            v.get("persistent-apps").and_then(Value::as_array).unwrap().iter().map(|e| e.path(&["tile-data", "file-data", "_CFURLString"]).and_then(Value::as_str).unwrap().to_string()).collect()
+        };
+        let stock = Value::Dict(vec![("persistent-apps".into(), Value::Array(vec![tile("/a.app"), tile("/b.app")])), ("other".into(), Value::Int(1))]);
+        for binary in [false, true] {
+            t.put(&plist, &crate::plist_io::write_any(&stock, binary).unwrap(), 0o644).unwrap();
+            // no app, no entry
+            t.remove("Applications").unwrap();
+            dock_pin(&mut t).unwrap();
+            assert_eq!(apps(&t), ["/a.app", "/b.app"]);
+            t.put("Applications/Anathema.app/Contents/Info.plist", b"x", 0o644).unwrap();
+            dock_pin(&mut t).unwrap();
+            assert_eq!(apps(&t), ["/Applications/Anathema.app", "/a.app", "/b.app"]);
+            let (v, bin) = t.read_plist(&plist).unwrap();
+            assert_eq!(bin, binary);
+            assert!(matches!(v.get("other"), Some(Value::Int(1))));
+            assert_eq!(t.mode_of(&plist).unwrap(), 0o644);
+            let once = fs::read(t.p(&plist)).unwrap();
+            dock_pin(&mut t).unwrap();
+            assert_eq!(fs::read(t.p(&plist)).unwrap(), once);
+        }
+        // another shape stays as it is, a missing file is no error
+        t.put(&plist, b"not a plist", 0o644).unwrap();
+        dock_pin(&mut t).unwrap();
+        assert_eq!(fs::read(t.p(&plist)).unwrap(), b"not a plist");
+        t.remove(&plist).unwrap();
+        dock_pin(&mut t).unwrap();
+        assert!(!t.exists(&plist));
     }
 
     #[test]
