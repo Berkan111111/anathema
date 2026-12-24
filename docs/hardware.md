@@ -22,7 +22,7 @@ These are reports from testers, mostly not repeated by us. They used different b
 | Intel i9-10900, RTX 2070 Super, beside Windows | Desktop, installed in 12 minutes | One screen. Disk images don't open. |
 | Intel i9-9900K, Gigabyte AORUS Pro Wifi, UHD 630 | Desktop | 0.1.1. Sound and wired network worked. |
 | Intel NUC8 | Desktop | With 0.1.0 the PC then started Anathema instead of the other system. |
-| Dell XPS 8700, beside Linux | Desktop | 0.1.2 install. Needed a fix for a black screen after the start menu, which is in the released 0.1.2. |
+| Dell XPS 8700, beside Linux | Desktop | Installed with a candidate of 0.1.2. Needed a fix for a black screen after the start menu, which is in the released 0.1.2. The picture stays at 800 by 600. |
 | HP laptop from 2017, beside Windows | Desktop | 0.1.1. Built-in keyboard and touchpad dead, USB keyboard works. White wallpaper. |
 | ASUS Vivobook M513UA, Ryzen 5 5500U | Booted | No keyboard or touchpad. |
 | Lenovo ThinkPad T14s Gen 2 AMD, Ryzen 7 PRO 5850U | Desktop | Keyboard and trackpad dead. |
@@ -52,7 +52,7 @@ Each machine is judged in three stages. A later stage only counts if the earlier
 
 On top of that, each device class (storage, USB, network, graphics, audio, Wi-Fi) gets its own row in the [device section](#devices), because a machine can boot and still have no network.
 
-## Earlier test machines
+## Tested machines
 
 | Test | What the tester saw | What remains open |
 | --- | --- | --- |
