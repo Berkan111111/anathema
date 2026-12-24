@@ -850,6 +850,10 @@ fn real_main() -> Result<(), String> {
         p.resolved.len(),
         p.tiny.len()
     );
+    let lost = p.unresolved_tables();
+    if !lost.is_empty() {
+        eprintln!("m27aot: warning: {} jump tables are not followed (first {:x?}): the program stops there", lost.len(), &lost[..lost.len().min(6)]);
+    }
 
     // Which entries get a jump to their translation, and where code takes the address of one that cannot.
     let patch: Vec<(u64, u64)> = p
