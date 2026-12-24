@@ -845,6 +845,12 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     for j in ["AirPlayXPCHelper", "analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "mobileassetd", "security.cryptexd", "watchdogd", "wifianalyticsd"] {
         t.off(&ld(&format!("com.apple.{j}.plist")))?;
     }
+    t.say("== no EndpointSecurity kext: endpointsecurityd and xprotectd only fail to start");
+    // both end when they don't find its driver, and launchd started them again every 30 and 10 seconds for good. On again
+    // once the kext collection has EndpointSecurity.kext
+    for j in ["endpointsecurity.endpointsecurityd", "security.xprotectd"] {
+        t.off(&ld(&format!("com.apple.{j}.plist")))?;
+    }
     system_fixes(t, cfg.autologin)?;
     t.say("== no SMC: PerfPowerServices spins");
     // with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;
