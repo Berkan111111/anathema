@@ -1,7 +1,8 @@
 //! The look: the project's own design system, not one of this installer's making.
 //!
-//! The authority is the brand kit (edition 3, "The Screen"): a grey desk with white windows on it; what we say
-//! is set in condensed Garamond, what the machine says in Pixelify Sans, machine text in Martian Mono; ink
+//! The authority is the brand kit (edition 3, "The Screen"): a grey desk with white windows on it; everything
+//! people read is set in Piazzolla, headlines in condensed Garamond, machine text in Martian Mono, and Pixelify
+//! Sans only decorates (window titles, step numbers); ink
 //! borders, hard shadows, one red. `apps/shared/DESIGN.md` applies it to the installer apps, and this file
 //! follows it token for token. Where the two differ the kit wins; each such place is marked "kit:" here and
 //! listed in tools/m27/gui/DESIGN-GAPS-PROPOSAL.md.
@@ -68,7 +69,7 @@ pub const TEXT_W: f32 = 640.0;
 // ---- type (2.2, 2.3): a deliberately short scale -----------------------------------------------------------------
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Type {
-    // the system voice: Pixelify Sans, for chrome only, never for a sentence we say (kit)
+    // the system voice: Piazzolla, for chrome only (buttons, labels, chips)
     /// 21 / 600: dialog titles
     SysBrand,
     /// kit: 16 / 600 in title bars and the menu bar (DESIGN.md: 18)
@@ -85,7 +86,9 @@ pub enum Type {
     SysLabelBold,
     /// 14
     SysSmall,
-    // our voice: EB Garamond Cond
+    /// Pixelify Sans, decoration only: window titles and step numbers
+    Pixel,
+    // our voice: EB Garamond Cond down to `State`, Piazzolla below it
     /// 52 on the bare desk (38 when it does not fit)
     Headline,
     HeadlineSmall,
@@ -93,13 +96,13 @@ pub enum Type {
     Lead,
     /// 30: the big state line
     State,
-    /// 24: a drive's name, a loading line
+    /// 19: a drive's name, a loading line
     Item,
-    /// 22: the first paragraph of a screen
+    /// 18: the first paragraph of a screen
     Title,
-    /// 20: sentences
+    /// 16: sentences
     Body,
-    /// 20: helper lines, the license (18 read as too thin in the condensed face)
+    /// 15: helper lines, the license
     Small,
     /// machine text: Martian Mono 12 at 87 percent width (kit)
     Mono,
@@ -117,24 +120,26 @@ pub fn font(t: Type) -> FontId {
         Type::SysLabel => FontId::new(15.0, fam("sys")),
         Type::SysLabelBold => FontId::new(15.0, fam("sys-bold")),
         Type::SysSmall => FontId::new(15.0, fam("sys")),
-        Type::Headline => FontId::new(52.0, FontFamily::Proportional),
-        Type::HeadlineSmall => FontId::new(38.0, FontFamily::Proportional),
-        Type::Lead => FontId::new(34.0, FontFamily::Proportional),
-        Type::State => FontId::new(30.0, FontFamily::Proportional),
-        Type::Item => FontId::new(24.0, FontFamily::Proportional),
-        Type::Title => FontId::new(22.0, FontFamily::Proportional),
-        Type::Body => FontId::new(20.0, FontFamily::Proportional),
-        Type::Small => FontId::new(20.0, FontFamily::Proportional),
+        Type::Pixel => FontId::new(19.0, fam("pixel")),
+        Type::Headline => FontId::new(52.0, fam("headline")),
+        Type::HeadlineSmall => FontId::new(38.0, fam("headline")),
+        Type::Lead => FontId::new(34.0, fam("headline")),
+        Type::State => FontId::new(30.0, fam("headline")),
+        Type::Item => FontId::new(19.0, FontFamily::Proportional),
+        Type::Title => FontId::new(18.0, FontFamily::Proportional),
+        Type::Body => FontId::new(16.0, FontFamily::Proportional),
+        Type::Small => FontId::new(15.0, FontFamily::Proportional),
         Type::Mono => FontId::new(13.0, FontFamily::Monospace),
     }
 }
 
-/// Line height. Garamond headings: size x 1.17 (DESIGN.md). Running sentences: 1.5 (kit; DESIGN.md has 1.17).
+/// Line height. Garamond headlines: size x 1.17 (DESIGN.md). Piazzolla: 1.35 for names, 1.5 for running sentences (kit).
 pub fn leading(t: Type) -> f32 {
     let size = font(t).size;
     match t {
         Type::Headline | Type::HeadlineSmall => size,
-        Type::Lead | Type::State | Type::Item | Type::Title => (size * 1.17).round(),
+        Type::Lead | Type::State => (size * 1.17).round(),
+        Type::Item | Type::Title => (size * 1.35).round(),
         Type::Body | Type::Small => (size * 1.5).round(),
         Type::Mono => 18.0,
         _ => (size * 1.3).round(),
@@ -148,7 +153,8 @@ pub fn install(ctx: &egui::Context) {
     };
     // the faces the Linux installer ships, from its folder: one copy in the repository (all SIL OFL 1.1)
     add("garamond", include_bytes!("../../../../../installers/linux/fonts/EBGaramondCond.ttf"));
-    add("pixelify", include_bytes!("../../../../../installers/linux/fonts/PixelifySans.ttf"));
+    add("piazzolla", include_bytes!("../../../../../installers/linux/fonts/Piazzolla-Regular.ttf"));
+    add("piazzolla-600", include_bytes!("../../../../../installers/linux/fonts/Piazzolla-SemiBold.ttf"));
     add("pixelify-600", include_bytes!("../../../../../installers/linux/fonts/PixelifySans-600.ttf"));
     add("martian", include_bytes!("../assets/fonts/MartianMono87.ttf"));
     // egui's own faces stay only as the fallback for scripts ours lack (a Wi-Fi network named in Greek or Cyrillic)
@@ -158,9 +164,11 @@ pub fn install(ctx: &egui::Context) {
         v.extend(fallback.iter().cloned());
         v
     };
-    f.families.insert(FontFamily::Proportional, with("garamond"));
-    f.families.insert(FontFamily::Name("sys".into()), with("pixelify"));
-    f.families.insert(FontFamily::Name("sys-bold".into()), with("pixelify-600"));
+    f.families.insert(FontFamily::Proportional, with("piazzolla"));
+    f.families.insert(FontFamily::Name("headline".into()), with("garamond"));
+    f.families.insert(FontFamily::Name("sys".into()), with("piazzolla"));
+    f.families.insert(FontFamily::Name("sys-bold".into()), with("piazzolla-600"));
+    f.families.insert(FontFamily::Name("pixel".into()), with("pixelify-600"));
     f.families.insert(FontFamily::Monospace, with("martian"));
     ctx.set_fonts(f);
 

@@ -555,7 +555,7 @@ pub fn numbered(ui: &mut Ui, n: usize, title: &str, body: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let (col, _) = ui.allocate_exact_size(vec2(32.0, leading(Type::Body)), Sense::hover());
-        ui.painter().text(pos2(col.min.x, col.center().y), egui::Align2::LEFT_CENTER, format!("{n:02}"), font(Type::SysBodyBold), MUTED);
+        ui.painter().text(pos2(col.min.x, col.center().y), egui::Align2::LEFT_CENTER, format!("{n:02}"), font(Type::Pixel), MUTED);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if !title.is_empty() {
@@ -599,7 +599,7 @@ pub fn title_bar(ui: &Ui, rect: Rect, caption: &str) {
         let y = snap(ui, rect.min.y + 6.0 + k as f32 * 5.0);
         p.rect_filled(Rect::from_min_max(pos2(rect.min.x + 6.0, y), pos2(rect.max.x - 6.0, y + one)), 0, INK);
     }
-    let galley = p.layout_no_wrap(caption.to_string(), font(Type::SysCaption), INK);
+    let galley = p.layout_no_wrap(caption.to_string(), font(Type::Pixel), INK);
     let plate = Rect::from_center_size(rect.center(), vec2(galley.size().x + 2.0 * S12, rect.height()));
     p.rect_filled(snap_rect(ui, plate), 0, PAPER);
     p.galley(pos2(snap(ui, plate.center().x - galley.size().x / 2.0), snap(ui, rect.center().y - galley.size().y / 2.0 - 1.0)), galley, INK);
