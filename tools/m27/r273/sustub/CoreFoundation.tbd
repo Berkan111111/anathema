@@ -6,5 +6,5 @@ current-version: 1
 exports:
   - targets: [ x86_64-macos ]
     symbols: [ ___CFConstantStringClassReference ]
-    objc-classes: [ NSArray ]
+    objc-classes: [ NSArray, NSDictionary ]
 ...

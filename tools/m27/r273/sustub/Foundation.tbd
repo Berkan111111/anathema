@@ -5,5 +5,5 @@ install-name: '/System/Library/Frameworks/Foundation.framework/Versions/C/Founda
 current-version: 1
 exports:
   - targets: [ x86_64-macos ]
-    objc-classes: [ NSXPCInterface, NSXPCConnection, NSXPCListener ]
+    objc-classes: [ NSError, NSXPCInterface, NSXPCConnection, NSXPCListener ]
 ...
