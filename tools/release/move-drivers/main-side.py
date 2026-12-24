@@ -165,7 +165,7 @@ back to a branch from before the move: `git submodule deinit -f tools/m27/kext`,
 
 To change a driver, commit inside `tools/m27/kext` on a branch and open the pull request in anathema-drivers. After it is merged, the new pin is committed here with `git add tools/m27/kext`.
 
-If your branch is from before the drivers moved, `tools/release/move-branch.sh` splits it for you.
+If your branch is from before the drivers moved, `tools/release/move-branch.py` splits it for you.
 ''')
 p = Path("THIRD_PARTY.md")
 head, sep, rest = p.read_text(encoding="utf-8").partition("\n## ")

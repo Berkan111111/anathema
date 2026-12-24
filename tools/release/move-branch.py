@@ -71,7 +71,8 @@ gitmodules = rev(f"{new}:.gitmodules")
 new_pin = rev(f"{new}:{FOLDER}")
 drivers = os.path.abspath(a.drivers)
 if git("cat-file", "-e", f"{new_pin}^{{commit}}", ok=True).returncode:
-    git("fetch", "-q", drivers, new_pin)
+    if git("fetch", "-q", drivers, new_pin, ok=True).returncode:
+        fail(f"{drivers} does not have {new_pin}, the drivers the new main pins. Fetch them there first.")
 
 splits = {}
 # one split of the old main's history, then each commit of the branch's fork points is looked up in it
