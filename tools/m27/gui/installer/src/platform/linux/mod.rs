@@ -92,6 +92,9 @@ impl Platform for Linux {
         // itself off (heat) never asks first
         self.arm_wake(iface);
     }
+    fn phone(&self) -> bool {
+        net::android_phone(Path::new("/sys/bus/usb/devices"))
+    }
     fn dhcp(&self, iface: &str, wait: Duration) -> Result<Ipv4, String> {
         self.net.dhcp(iface, wait)
     }
@@ -268,6 +271,9 @@ impl Platform for Linux {
     fn erase_unfinished(&self, disk: &Disk, note: Note) -> Result<(), DriveError> {
         target::erase_unfinished(disk, note)
     }
+    fn save_running_log(&self, text: &str) -> Result<(), String> {
+        target::save_running_log(text)
+    }
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
         target::save_log(reason, text)
     }
@@ -291,6 +297,9 @@ impl Platform for Linux {
     }
     fn vendor(&self) -> String {
         ["sys_vendor", "board_vendor"].iter().filter_map(|f| std::fs::read_to_string(format!("/sys/class/dmi/id/{f}")).ok()).map(|v| v.trim().to_string()).find(|v| !v.is_empty() && crate::model::boot_menu_key(v).is_some()).unwrap_or_default()
+    }
+    fn pick_other(&self, index: Option<usize>) {
+        target::pick_other(index)
     }
     fn choose_start(&self, start: Start) {
         target::choose_start(start)
@@ -339,6 +348,12 @@ impl Platform for Linux {
             lines.push(format!("[{:5}.{:06}] {}", usec / 1_000_000, usec % 1_000_000, text.lines().next().unwrap_or_default()));
         }
         (lines, next)
+    }
+    fn resize_bar_on(&self) -> bool {
+        sensors::resize_bar_on(std::path::Path::new("/sys/bus/pci/devices"))
+    }
+    fn laptop(&self) -> bool {
+        std::fs::read_to_string("/sys/class/dmi/id/chassis_type").is_ok_and(|t| sensors::laptop_chassis(&t))
     }
     fn cpu_id(&self) -> Option<(u32, u32)> {
         let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();

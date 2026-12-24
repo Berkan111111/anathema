@@ -4,11 +4,11 @@ use anathema_xboot::acpi::{
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, commpage_enter_blob_fits, loadkexts_blob_fits,
-    patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
+    patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
     EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
-    vm_patches, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES, VM_TIMEOUT_SHIFT, WORK_INTERVAL_PATCHES,
+    qtn_wait_ms, write_qtn_mailbox, QTN_SIGNAL_TEXT, vm_patches, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES, VM_TIMEOUT_SHIFT, WORK_INTERVAL_PATCHES,
 };
 
 #[test]
@@ -343,14 +343,31 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     let xcp3_real = include_bytes!("../../anathema-setup/assets/xcp3.bin");
     assert!(commpage_enter_blob_fits(xcp2_real.len(), 1));
     assert!(loadkexts_blob_fits(xcp3_real.len(), 1));
-    // xcp3 names its table base in three places (policy registration, recording sandboxed processes, answering
-    // sandbox_check); one left unrelocated would write through 0xaabbccddeeff1122
+    // xcp3 names its table base in two places (policy registration, finding the process table); one left
+    // unrelocated would write through 0xaabbccddeeff1122
     let ph = LOADKEXTS_PLACEHOLDER.to_le_bytes();
-    assert_eq!(xcp3_real.windows(8).filter(|w| *w == ph).count(), 3);
+    assert_eq!(xcp3_real.windows(8).filter(|w| *w == ph).count(), 2);
     let mut real = xcp3_real.to_vec();
     relocate_placeholder(&mut real, LOADKEXTS_PLACEHOLDER, KBASE + 0x207_e000);
     assert!(!real.windows(8).any(|w| w == ph));
-    assert_eq!(real.windows(8).filter(|w| *w == (KBASE + 0x207_e000).to_le_bytes()).count(), 3);
+    assert_eq!(real.windows(8).filter(|w| *w == (KBASE + 0x207_e000).to_le_bytes()).count(), 2);
+
+    // launchd waits for AnathemaAMFI's policies only if the collection's kext says when they are in
+    let mut kc = vec![0u8; 0x400];
+    assert_eq!(qtn_wait_ms(&kc, "-v anx_qtn_wait=60"), 0);
+    kc[0x155..0x155 + QTN_SIGNAL_TEXT.len()].copy_from_slice(QTN_SIGNAL_TEXT);
+    for (args, ms) in [("", 30_000), ("-v anx_qtn_wait=0", 0), ("anx_qtn_wait=5 -v", 5_000), ("anx_qtn_wait=x", 30_000), ("anx_qtn_wait=99999999", 120_000)] {
+        assert_eq!(qtn_wait_ms(&kc, args), ms, "{args}");
+    }
+    // the same text, offset and magic on the other two sides
+    let kext = include_str!("../../../tools/m27/kext/AnathemaAMFI/quarantine.c");
+    assert!(kext.contains(core::str::from_utf8(QTN_SIGNAL_TEXT).unwrap()) && kext.contains("\"ANXQTNMB\"") && kext.contains("#define ANX_NOTE_OFF 0xff0"));
+    assert!(include_str!("../../../tools/xcp/loadkexts.c").contains("#define QTN_MAILBOX 0x1880"));
+    let (mut tables, mut page) = (vec![0u8; 0x2000], vec![0u8; 0x1000]);
+    write_qtn_mailbox(&mut tables, KBASE + 0x207_e000, &mut page, 30_000);
+    assert_eq!(tables[0x1880..0x1884], 30_000i32.to_le_bytes());
+    assert_eq!(&page[0xff0..0xff8], b"ANXQTNMB");
+    assert_eq!(page[0xff8..0x1000], (KBASE + 0x207_f880).to_le_bytes());
 
     // AMD CPUID Haswell spoof cave
     let mut site = [0x80u8, 0x3d, 0, 0, 0, 0, 0x06];
@@ -432,6 +449,21 @@ fn xhci_intx_patch_skips_the_msi_branch_once() {
     half[20..30].copy_from_slice(&site);
     assert_ne!(patch_xhci_intx(&mut half), 1);
     assert_eq!(&half[24..26], &[0x75, 0x2a]);
+}
+
+#[test]
+fn analytics_hub_stays_closed_when_the_site_is_unique() {
+    let site = [0xc6, 0x83, 0x40, 0x01, 0x00, 0x00, 0x01, 0x48, 0x8d, 0x3d];
+    let mut one = vec![0u8; 64];
+    one[20..30].copy_from_slice(&site);
+    assert_eq!(patch_analytics_hub(&mut one), 1);
+    assert_eq!(&one[20..30], &[0xc6, 0x83, 0x40, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x3d]);
+    let mut two = vec![0u8; 64];
+    two[10..20].copy_from_slice(&site);
+    two[40..50].copy_from_slice(&site);
+    let before = two.clone();
+    assert_eq!(patch_analytics_hub(&mut two), 2);
+    assert_eq!(two, before);
 }
 
 #[test]

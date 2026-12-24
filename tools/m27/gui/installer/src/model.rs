@@ -35,6 +35,22 @@ pub fn unfinished_triple(parts: &[Part], table: &str) -> Option<Vec<usize>> {
 }
 
 pub const UNFINISHED: &str = "An unfinished Anathema installation";
+
+/// What partition `i` of the drive is called when it is one of ours from an installation that never finished. None for
+/// anything that is not surely ours. It goes by the names we give our partitions in the table: our present names on a
+/// partition that still has its not-yet-final type, and the earlier ones ("macOS", "EFI System Partition", which others
+/// use too) only when the whole set of an unfinished installation is there. Never by size or by what is on it.
+pub fn half_made(d: &Disk, i: usize) -> Option<&'static str> {
+    let p = d.parts.get(i)?;
+    let in_the_set = d.is_unfinished() && d.table == "GPT" || d.unfinished_parts().is_some_and(|set| set.contains(&i));
+    let new_names = [crate::gpt::NAME_ESP, crate::gpt::NAME_MACOS, crate::gpt::NAME_BUILD];
+    let not_final = d.table == "GPT" && matches!(p.kind.as_str(), "Linux filesystem" | "Encrypted Linux");
+    if !in_the_set && !(not_final && new_names.contains(&p.name.as_str())) {
+        return None;
+    }
+    let which = new_names.iter().position(|n| *n == p.name).or_else(|| crate::gpt::OLD_NAMES.iter().position(|n| *n == p.name))?;
+    Some(["Anathema start-up files, unfinished", "Anathema macOS, unfinished", "Anathema work space, unfinished"][which])
+}
 pub const MACOS: &str = "macOS 27.3";
 /// Apple's build the core pins.
 pub const BUILD: &str = "26C62";
@@ -57,6 +73,20 @@ pub struct Iface {
     /// A cable is plugged in (wired) or the adapter is associated (Wi-Fi).
     pub carrier: bool,
     pub driver: String,
+    /// The interface is switched on. One that has just appeared is not, and shows no link until it is.
+    pub up: bool,
+    /// The kernel's number for it. A phone that is unplugged and plugged in again comes back under the same name, but
+    /// as another interface, without an address.
+    pub index: u32,
+}
+
+/// What this PC is connected through, or was when the connection went away.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum Lost {
+    Iphone,
+    Phone,
+    Cable,
+    Wifi(Option<String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -160,11 +190,18 @@ pub struct NetState {
     /// why the last attempt failed, in plain words
     pub problem: Option<String>,
     pub wifi: WifiState,
+    /// the number of the interface in use (`Iface::index`)
+    pub active_index: u32,
+    /// what the connection in use goes through, and the one that went away and is not back yet
+    pub via: Option<Lost>,
+    pub lost: Option<Lost>,
+    /// an Android phone is on a USB cable (it may not share its connection)
+    pub phone: bool,
 }
 
 impl Default for NetState {
     fn default() -> Self {
-        NetState { phase: NetPhase::Auto, ifaces: vec![], active: None, ip: Ipv4::default(), manual: false, apple: Reach::Unknown, problem: None, wifi: WifiState::default() }
+        NetState { phase: NetPhase::Auto, ifaces: vec![], active: None, ip: Ipv4::default(), manual: false, apple: Reach::Unknown, problem: None, wifi: WifiState::default(), active_index: 0, via: None, lost: None, phone: false }
     }
 }
 
@@ -184,6 +221,34 @@ impl NetState {
             Some((IfKind::Tether, _)) => "via tethered device",
             _ => "by Ethernet",
         }
+    }
+    /// Why there is no connection and what to do about it, as a headline and a text. `downloading`: macOS is being
+    /// downloaded, and waits. None when nothing more is known than that there is none.
+    pub fn missing_words(&self, downloading: bool) -> Option<(&'static str, String)> {
+        let goes = if downloading { "The download goes on by itself." } else { "It is used again by itself." };
+        let tether = |iphone: bool| self.ifaces.iter().any(|i| i.kind == IfKind::Tether && (i.driver == "ipheth") == iphone);
+        match &self.phase {
+            NetPhase::Connecting(_) => return Some(("Connecting again…", format!("This takes a few seconds. {goes}"))),
+            NetPhase::Online if self.active_kind() == Some(IfKind::Tether) => return Some(("Nothing comes through the phone’s connection.", format!("Check that the phone has a signal and mobile data. {goes}"))),
+            NetPhase::Offline => {}
+            _ => return None,
+        }
+        if self.ifaces.iter().any(|i| i.carrier) {
+            return Some(("Connected, but without an address yet.", format!("This PC keeps asking the network for one. {goes}")));
+        }
+        if tether(true) {
+            return Some(("The iPhone is plugged in, but isn’t sharing its connection.", format!("Unlock it, tap Trust if it asks, and switch on Personal Hotspot in its Settings. {goes}")));
+        }
+        // most Android phones switch it off whenever the cable is pulled out
+        if self.phone && !tether(false) {
+            return Some(("The phone is plugged in, but isn’t sharing its connection.", format!("Unlock it and switch on USB tethering in its settings, under Hotspot. Most phones switch it off when they are unplugged. {goes}")));
+        }
+        Some(match self.lost.as_ref()? {
+            Lost::Iphone => ("Phone disconnected.", format!("Plug it back in and unlock it. {goes}")),
+            Lost::Phone => ("Phone disconnected.", format!("Plug it back in and switch on USB tethering on the phone again. {goes}")),
+            Lost::Cable => ("The network cable has no connection.", format!("Check that it is plugged in at both ends, and that the router is on. {goes}")),
+            Lost::Wifi(name) => ("The Wi-Fi connection was lost.", format!("This PC looks for {} by itself. {goes}", name.as_ref().map_or("the network".to_string(), |n| format!("“{n}”")))),
+        })
     }
     pub fn active_kind(&self) -> Option<IfKind> {
         let a = self.active.as_ref()?;
@@ -218,6 +283,9 @@ pub struct HwCheck {
     pub ram_mib: u64,
     pub cpus: usize,
     pub on_battery: Option<bool>,
+    /// a graphics card's memory window is larger than it is without Resize BAR: macOS stops while starting then
+    pub resize_bar: bool,
+    pub laptop: bool,
     /// the processor as the kernel's model table sees it (CPUID family and model), for a report
     pub cpu_family: Option<u32>,
     pub cpu_model: Option<u32>,
@@ -318,6 +386,34 @@ pub fn copies<'a>(all: &'a [Disk], d: &Disk) -> Vec<&'a Disk> {
     all.iter().filter(|o| o.id != d.id && !d.guid.is_empty() && o.guid == d.guid).collect()
 }
 
+/// Other drives here that a person would call the same as `d`: the same make and size, or the same model.
+fn alike<'a>(all: &'a [Disk], d: &'a Disk) -> impl Iterator<Item = &'a Disk> {
+    all.iter().filter(move |o| o.id != d.id && o.refusal != Some(Refusal::BootMedium) && (o.model == d.model || o.friendly() == d.friendly()))
+}
+
+/// The end of the serial number: six characters, as the loader and the text installer show, and more where six do not
+/// tell two of them apart.
+pub fn serial_end(all: &[Disk], d: &Disk) -> String {
+    let end = |d: &Disk, n: usize| {
+        let s: Vec<char> = d.serial.trim().chars().collect();
+        s[s.len().saturating_sub(n)..].iter().collect::<String>()
+    };
+    let mut n = 6;
+    while n < d.serial.trim().chars().count() && alike(all, d).any(|o| end(o, n) == end(d, n)) {
+        n += 1;
+    }
+    end(d, n)
+}
+
+/// What a drive is called in a list or a sentence: with the end of its serial number where it could be taken for another.
+pub fn drive_name(all: &[Disk], d: &Disk) -> String {
+    if alike(all, d).next().is_some() && !d.serial.trim().is_empty() {
+        format!("{} (serial ending {})", d.friendly(), serial_end(all, d))
+    } else {
+        d.friendly()
+    }
+}
+
 /// What the PC's firmware was told about the new system when the installation ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum BootEntry {
@@ -354,6 +450,8 @@ pub enum OtherSystem {
     None,
     /// "Windows on Samsung SSD 870"
     Named { name: String, on: String },
+    /// more than one could be the one this PC uses, each as it is offered
+    Several(Vec<String>),
     /// something that may be a system, and nothing that says what it is
     Unclear { on: String, old: bool },
 }
@@ -411,8 +509,19 @@ pub fn unread_line(on: &str, old: bool) -> String {
     }
 }
 
+/// The line a system is offered with where there are several. `files_on`: the drive its files are on, if that is another
+/// one. `unread`: what is there isn't recognised, so nobody but the person knows whether this system still works.
+pub fn system_line(name: &str, files_on: Option<&str>, unread: bool) -> String {
+    match (files_on, unread) {
+        (Some(files), false) => format!("{name}. Its files are on the {files}."),
+        (Some(files), true) => format!("{name}. Its files should be on the {files}, but we can’t read them. Choose it only if you still use it."),
+        (None, true) => format!("{name}. We can’t read its files. Choose it only if you still use it."),
+        (None, false) => name.to_string(),
+    }
+}
+
 /// The Done screen, where the other system keeps starting first: said before what the first start of macOS is like.
-/// Picking “Anathema” in the boot menu opens our start menu, which goes on to the other system after five seconds.
+/// Picking “Anathema” in the boot menu opens our start menu, which goes on to the other system after ten seconds.
 /// None in every other case, where `start_text` is what is said.
 pub fn installed_other_first(o: &Outcome, vendor: &str) -> Option<String> {
     if o.unread || !o.kept || o.asked != Start::Other {
@@ -422,7 +531,7 @@ pub fn installed_other_first(o: &Outcome, vendor: &str) -> Option<String> {
         Some(k) => format!("press {k}"),
         None => "press the boot-menu key (F12 on most PCs; F8, F9, F11 or Esc on others)".into(),
     };
-    Some(format!("When you restart, this PC starts {}, as before. To start macOS: turn on the PC, {key}, choose Anathema, and then choose macOS before the five seconds are over. {FROM_FILE} If macOS starts by itself all the same, start this installer again and choose “Change which system starts first”.", o.other))
+    Some(format!("When you restart, this PC starts {}, as before. To start macOS: turn on the PC, {key}, choose Anathema, and then choose macOS before the ten seconds are over. {FROM_FILE} If macOS starts by itself all the same, start this installer again and choose “Change which system starts first”.", o.other))
 }
 
 /// What the Done screen says about starting the two systems: only what the PC kept.
@@ -443,6 +552,16 @@ pub fn start_text(o: &Outcome, vendor: &str) -> String {
     }
 }
 
+/// Said beside another system where a partition here is encrypted by BitLocker (device encryption is the same). Windows
+/// asks for the recovery key when anything but its own boot entry starts it, as the start menu's last line does; it was
+/// seen to start without it by its own entry afterwards, unless the key had been typed: then it is bound to that way, and
+/// its own entry asks (Windows 11 26300 with a TPM, in a VM).
+pub fn locked_windows(disks: &[Disk]) -> Option<&'static str> {
+    disks.iter().flat_map(|d| &d.parts).any(|p| p.fs == "BitLocker").then_some(
+        "Windows on this PC is encrypted with BitLocker. If it asks for its recovery key, don’t type it: switch the PC off, start it again and choose the first line with Windows in the start menu, or Windows in the boot menu. Type the key only if it asks there too. Save the key in any case: aka.ms/myrecoverykey.",
+    )
+}
+
 /// "Change which system starts first", or the way back: what was found and can be done.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BootMovePlan {
@@ -450,6 +569,8 @@ pub struct BootMovePlan {
     pub can_go_back: bool,
     /// the other system, when there is one to choose against
     pub other: Option<String>,
+    /// more than one could be the one this PC uses: chosen from before anything else
+    pub several: Vec<String>,
     /// a drive the menu has nothing to start on, and whether it was read
     pub unclear: Option<(String, bool)>,
     pub found: Vec<String>,
@@ -754,7 +875,14 @@ impl Versions {
     }
     /// For the screens: no commit ids outside the About window.
     pub fn plain_line(&self) -> String {
-        format!("Anathema {}, {} ({})", self.release_words(), self.macos, self.macos_build)
+        format!("Anathema {}, {} ({})", self.version_words(), self.macos, self.macos_build)
+    }
+    /// "beta 1, version 0.1.2": the release's name stays the same over several versions, so both are shown.
+    pub fn version_words(&self) -> String {
+        match self.release_words() {
+            r if r.is_empty() => format!("version {}", self.installer),
+            r => format!("{r}, version {}", self.installer),
+        }
     }
     /// "beta1" as people write it: "beta 1".
     pub fn release_words(&self) -> String {
@@ -944,6 +1072,9 @@ pub struct State {
     /// could write, and goes out again only when it is known that nothing was written. Every sentence about whether a
     /// drive was erased asks this list.
     pub written: Vec<DriveKey>,
+    /// "Change which system starts first" was used: Some(true) when it was done, Some(false) when it stopped with a
+    /// problem and may have changed a part
+    pub boot_changed: Option<bool>,
     pub net: NetState,
     pub hw: HwCheck,
     pub licence: Licence,
@@ -964,7 +1095,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
+        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], boot_changed: None, net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 
@@ -1247,6 +1378,13 @@ mod place_tests {
         assert_eq!(layout_beside(REGION_MIN, Some(MACOS_MIN)).map(|l| l.macos), Some(MACOS_MIN));
         assert!(layout_beside(REGION_MIN, Some(MACOS_MIN + 5 * GIB)).is_none(), "more than fits");
         assert_eq!(macos_room_beside(REGION_MIN), Some(41 * GIB));
+    }
+
+    #[test]
+    fn an_encrypted_windows_is_named_and_a_plain_one_is_not() {
+        let with = |fs: &str| [gpt_disk(vec![], 64 * GIB), gpt_disk(vec![part(1, 0, 1, "EFI system", "", "FAT32"), part(3, 1, 200, "Microsoft basic data", "", fs)], 256 * GIB)];
+        assert_eq!(locked_windows(&with("NTFS")), None);
+        assert!(locked_windows(&with("BitLocker")).unwrap().contains("recovery key"));
     }
 
     #[test]

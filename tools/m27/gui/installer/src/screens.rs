@@ -245,6 +245,10 @@ impl App {
             }
             (NetPhase::Offline, _) => {
                 match &n.problem {
+                    _ if n.missing_words(false).is_some() => {
+                        let (title, text) = n.missing_words(false).unwrap_or_default();
+                        w::notice(ui, Tone::Warn, title, &text, |_| {});
+                    }
                     Some(p) => {
                         w::notice(ui, Tone::Warn, "Not connected yet.", p, |_| {});
                     }
@@ -270,7 +274,7 @@ impl App {
         };
         w::para(ui, Type::Body, INK2, line);
         // an iPhone on the USB cable that is not sharing yet: it waits for an answer on its own screen
-        if wired.iter().any(|i| i.driver == "ipheth" && !i.carrier) {
+        if n.phase != NetPhase::Offline && wired.iter().any(|i| i.driver == "ipheth" && !i.carrier) {
             w::notice(ui, Tone::Note, "An iPhone is connected by USB.", "Unlock it and tap Trust on its screen, then switch on Personal Hotspot in its Settings. Its connection is used as soon as it shares it.", |_| {});
         }
         if !wired.is_empty() {
@@ -603,6 +607,14 @@ impl App {
         if hw.ram_mib > 0 && hw.ram_mib < 7_000 {
             w::notice(ui, Tone::Note, "", &format!("This PC has {:.0} GB of memory. Installing works but takes longer, and macOS itself will feel slow with less than 8 GB.", (hw.ram_mib as f64 / 1024.0).round()), |_| {});
         }
+        // what has stopped real PCs, said before the list of parts
+        if hw.resize_bar {
+            told(ui, Tone::Note, "Resize BAR is on.", "Anathema is made to start macOS with it on. If macOS stops while starting, turning it off in the PC’s setup screen (BIOS) is the first thing to try. It may also be called Re-Size BAR or Smart Access Memory.");
+        }
+        told(ui, Tone::Note, "", SCREENS_TIP);
+        if hw.laptop {
+            told(ui, Tone::Note, "", LAPTOP_TIP);
+        }
         // rows of parts: a hairline above each; label, what it is and how it fares, the verdict as a chip
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
@@ -752,7 +764,8 @@ impl App {
                 let ok = offered(d);
                 let selected = self.disk_choice.as_deref() == Some(&d.id) && ok;
                 let regions = d.regions();
-                let (r, _) = w::card(ui, ("disk", &d.id), &d.friendly(), selected, ok, |ui| {
+                let name = drive_name(&disks, d);
+                let (r, _) = w::card(ui, ("disk", &d.id), &name, selected, ok, |ui| {
                     ui.spacing_mut().item_spacing.y = S4;
                     ui.horizontal(|ui| {
                         let word = if !ok { "Unavailable" } else if selected { "Selected" } else { "Select" };
@@ -770,6 +783,10 @@ impl App {
                             w::text_nowrap(ui, Type::SysBodyBold, if ok { INK } else { MUTED }, word);
                         });
                     });
+                    // on a line of its own, so that a narrow screen never cuts it off
+                    if name != d.friendly() {
+                        w::text(ui, Type::SysBodyBold, if ok { INK } else { MUTED }, format!("Serial number ending {}", serial_end(&disks, d)));
+                    }
                     if let Some(why) = d.refusal.as_ref().filter(|_| !ok) {
                         w::text(ui, Type::Small, MUTED, refusal_text(why));
                     } else {
@@ -779,10 +796,12 @@ impl App {
                         disk_map(ui, d, selected);
                         if let (true, Some(l)) = (selected, layout_now) {
                             let left = match &place_now {
-                                Place::Beside(reg) => reg.size - l.esp - l.macos,
-                                Place::Whole => d.size - l.esp - l.macos,
+                                Place::Beside(reg) => Some(reg.size - l.esp - l.macos),
+                                // erasing: no word of free room, which reads as if what is there stayed
+                                Place::Whole => (!erasing_destroys(d)).then(|| d.size - l.esp - l.macos),
                             };
-                            w::text_nowrap(ui, Type::SysLabel, INK2, format!("After installing: macOS {}{SEP}free {}", human_size(l.macos), human_size(left)));
+                            let left = left.map(|b| format!("{SEP}free {}", human_size(b))).unwrap_or_default();
+                            w::text_nowrap(ui, Type::SysLabel, INK2, format!("After installing: macOS {}{left}", human_size(l.macos)));
                         }
                         if selected && d.bus == Bus::Usb {
                             w::text(ui, Type::Small, INK2, "This is a USB drive. Keep it plugged in until the installation is done. Afterwards, start the PC from it through the boot menu (F12 on most PCs).");
@@ -822,7 +841,26 @@ impl App {
                         });
                     });
                 }
-                if (d.is_unfinished() || d.stopped_beside()) && matches!(d.refusal, None | Some(Refusal::InUse)) && w::link(ui, "Start over…").clicked() {
+                let mut offered_above = false;
+                let mut start_over_button = |ui: &mut Ui| {
+                    offered_above = can_start_over(d);
+                    if offered_above && w::button(ui, Btn::Plain, "Start over…", true).clicked() {
+                        start_over = Some(d.clone());
+                    }
+                };
+                if selected && place_now == Place::Whole && erasing_destroys(d) {
+                    let (title, body) = erase_warning(d);
+                    let rect = ui.scope(|ui| w::notice(ui, Tone::Warn, &title, &body, &mut start_over_button)).response.rect;
+                    // once, when it first stands there: on a small screen it would be under the fold, and "Install…" is
+                    // not. After that the page is the person's to scroll
+                    if self.warned_for.as_ref() != Some(&d.key()) {
+                        self.warned_for = Some(d.key());
+                        ui.scroll_to_rect(rect, None);
+                    }
+                } else if selected && d.unfinished_parts().is_some() && can_start_over(d) {
+                    w::notice(ui, Tone::Note, "", "The unfinished installation stays on the drive. “Start over…” removes it first.", &mut start_over_button);
+                }
+                if !offered_above && can_start_over(d) && w::link(ui, "Start over…").clicked() {
                     start_over = Some(d.clone());
                 }
                 // an installation that is there already: which system the PC starts can be changed without installing
@@ -857,10 +895,19 @@ impl App {
                 };
                 let free = total - l.esp - l.macos;
                 let all = Some(l.macos) == room;
-                let (where_, rest) = if matches!(place, Place::Beside(_)) { ("the free space", "stays free") } else { ("this drive", "stays free") };
+                let beside = matches!(place, Place::Beside(_));
+                let erases = !beside && self.chosen_disk().is_some_and(|d| erasing_destroys(&d));
+                let where_ = if beside { "the free space" } else { "this drive" };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = S8;
-                    w::text(ui, Type::Small, INK2, if all { format!("macOS gets {}, as much as fits in {where_}.", human_size(l.macos)) } else { format!("macOS gets {} of {where_}, and {} {rest}.", human_size(l.macos), human_size(free)) });
+                    let said = if all {
+                        format!("macOS gets {}, as much as fits in {where_}.", human_size(l.macos))
+                    } else if erases {
+                        format!("macOS gets {} of {where_}.", human_size(l.macos))
+                    } else {
+                        format!("macOS gets {} of {where_}, and {} stays free.", human_size(l.macos), human_size(free))
+                    };
+                    w::text(ui, Type::Small, INK2, said);
                     if w::link(ui, "Change").clicked() {
                         self.size_text = format!("{:.0}", l.macos as f64 / 1e9);
                         self.dialog = Dialog::Size;
@@ -885,7 +932,8 @@ impl App {
         let typed: Option<u64> = self.size_text.trim().parse::<u64>().ok().filter(|v| (min_gb..=max_gb).contains(v));
         let mut close = escape;
         w::modal(ctx, "size", "macOS size", 520.0, |ui| {
-            w::para(ui, Type::Body, INK2, format!("Choose how much of your {} macOS gets. What is left stays free for another system or for later.", d.friendly()));
+            let rest = if self.chosen_place() == Place::Whole && erasing_destroys(&d) { "The drive is erased first, and what macOS doesn’t get is left empty." } else { "What is left stays free for another system or for later." };
+            w::para(ui, Type::Body, INK2, format!("Choose how much of your {} macOS gets. {rest}", drive_name(&self.snap.disks, &d)));
             let mut on = self.macos_size.is_none();
             if w::tick(ui, &mut on, &format!("Recommended: {}", human_size(def))).clicked() {
                 self.macos_size = None;
@@ -955,7 +1003,7 @@ impl App {
             (Some(StageState::Active), _) if st.is_some_and(|s| s.total > 0) => running(&stage_detail(st.unwrap())),
             _ => before.clone(),
         };
-        w::notice_reserved(ui, &line, &[&failed, &done, &before, &running("000.0 GB of 000.0 GB")]);
+        w::notice_reserved(ui, &line, &[&failed, &done, &before, &running(&format!("000.0 GB of 000.0 GB{SEP}000.0 MB/s"))]);
     }
 
     // ---- region ----------------------------------------------------------------------------------------------
@@ -1207,7 +1255,10 @@ impl App {
                 w::text(ui, Type::State, INK, line);
             }
         }
-        let no_net = i.phase == Phase::Running && i.active().is_some_and(|s| s.note == crate::backend::NO_NET);
+        // the connection is seen to be gone long before the download gives up on it
+        let away = self.snap.net.phase != NetPhase::Online && self.snap.media.is_none();
+        let waits = |s: &crate::model::Stage| s.note == crate::backend::NO_NET || (away && s.id == "download");
+        let no_net = i.phase == Phase::Running && (i.active().is_some_and(waits) || i.step_time.as_deref() == Some(crate::backend::STANDS_STILL));
         if i.phase != Phase::Stopped {
             w::progress(ui, Some(i.fraction), failed);
             // Step {n} of {m}  /  {done} of {total}  /  {percent}%: the parts that are not known are left out
@@ -1242,7 +1293,8 @@ impl App {
             w::notice(ui, Tone::Warn, "This PC is running on its battery.", "Plug in the power adapter. If the battery runs out, the installation has to start again.", |_| {});
         }
         if no_net {
-            w::notice(ui, Tone::Note, "Waiting for the internet connection.", "It goes on by itself as soon as the connection is back. Everything done so far is kept.", |_| {});
+            let (title, text) = self.snap.net.missing_words(true).unwrap_or(("Waiting for the internet connection.", "It goes on by itself as soon as the connection is back.".into()));
+            w::notice(ui, Tone::Note, title, &format!("{text} Everything downloaded so far is kept. A cable or Wi-Fi works too."), |_| {});
         }
         if (no_net || (failed && i.failure.as_ref().is_some_and(|f| matches!(f.code.as_str(), "fetch" | "network")))) && w::link(ui, "Network settings").clicked() {
             self.go(Screen::Network);
@@ -1308,10 +1360,14 @@ impl App {
         let i = self.snap.install.clone();
         let user = if i.user.is_empty() { self.user.clone() } else { i.user.clone() };
         w::text(ui, Type::State, INK, format!("{MACOS} is installed."));
-        let on = i.disk.as_ref().map(|d| format!(" It is on your {}.", d.friendly())).unwrap_or_default();
+        let on = i.disk.as_ref().map(|d| format!(" It is on your {}.", drive_name(&self.snap.disks, d))).unwrap_or_default();
         w::para(ui, Type::Title, INK2, format!("It took {}.{on} Your login on the new system is “{user}”.", spoken_duration(i.elapsed)));
-        w::text_nowrap(ui, Type::SysLabel, MUTED, self.snap.versions.plain_line());
+        w::text(ui, Type::SysLabel, MUTED, self.snap.versions.plain_line());
         w::rule(ui);
+        // above the steps: whoever restarts without scrolling down has to have seen it
+        if let Some(t) = i.outcome.as_ref().and_then(|_| locked_windows(&self.snap.disks)) {
+            w::notice(ui, Tone::Note, "", t, |_| {});
+        }
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
             if i.disk.as_ref().is_some_and(|d| d.bus == Bus::Usb) {
@@ -1337,7 +1393,10 @@ impl App {
         // What to do if the PC does not start macOS, what may start from now on, and where help is: high enough to be
         // read without scrolling. Beside another system the text above has already said what may start.
         let after = if i.outcome.is_some() || matches!(i.place, Place::Beside(_)) { "" } else { " No other system was found on this PC." };
-        let reminder = format!("If macOS doesn’t start: switch the PC on again and press its boot-menu key as it starts (F12 on most PCs; F8, F9, F11 or Esc on others), then choose this drive.{after} Still stuck? Take a photo of the screen and ask in the Anathema Discord: discord.gg/ZSQxYC8RT7.");
+        let first = format!("If macOS doesn’t start, try this first: turn off Resize BAR. {RESIZE_BAR_WHERE}");
+        let laptop = if self.snap.hw.laptop { format!(" {LAPTOP_TIP}") } else { String::new() };
+        told(ui, Tone::Note, "", &format!("{first} {SCREENS_TIP}{laptop}"));
+        let reminder = format!("If that isn’t it: switch the PC on again and press its boot-menu key as it starts (F12 on most PCs; F8, F9, F11 or Esc on others), then choose this drive.{after} Still stuck? Take a photo of the screen and ask in the Anathema Discord: discord.gg/ZSQxYC8RT7.");
         w::notice(ui, Tone::Note, "", &reminder, |_| {});
         if let Some(Ok(_)) = &i.log_copy {
             w::para(ui, Type::Small, INK2, "A copy of the log is on the installer’s USB drive, in the folder called logs. It has no passwords in it.");
@@ -1352,10 +1411,20 @@ impl App {
     }
 }
 
+const RESIZE_BAR_WHERE: &str = "It is in the PC’s setup screen (BIOS), and may also be called Re-Size BAR or Smart Access Memory. If macOS still stops, turn off Above 4G Decoding too.";
+pub const SCREENS_TIP: &str = "Tip: some PCs only start with one screen. If more than one is connected, leave only one plugged in.";
+pub const LAPTOP_TIP: &str = "A laptop’s own keyboard and touchpad may not work in macOS. Have a USB keyboard and mouse ready.";
+
 /// The network screen's sentence when the USB drive has macOS.
 pub const OFFLINE_OK: &str = "This USB drive has a copy of macOS, so you can go on without a connection.";
 
 // ---- helpers ---------------------------------------------------------------------------------------------
+
+/// A notice whose words tests and the debug port can read, like every control.
+fn told(ui: &mut Ui, tone: Tone, title: &str, body: &str) {
+    let rect = ui.scope(|ui| w::notice(ui, tone, title, body, |_| {})).response.rect;
+    w::status(ui, &format!("{title} {body}"), rect);
+}
 
 /// Machine text in a box: 1 px `line` border, 8 padding, Martian Mono (5.9).
 fn mono_box(ui: &mut Ui, s: &str, min_h: f32) {
@@ -1426,10 +1495,20 @@ pub fn stage_detail(st: &Stage) -> String {
         "bytes" if st.id == "translate" => format!("{:.0} % of the programs", st.done as f64 * 100.0 / st.total as f64),
         "bytes" => {
             let f = |b: u64| if st.total >= 1_000_000_000 { format!("{:.1} GB", b as f64 / 1e9) } else { format!("{:.0} MB", b as f64 / 1e6) };
-            format!("{} of {}", f(st.done), f(st.total))
+            let speed = st.rate.filter(|_| st.id == "download" && st.state == StageState::Active && st.note.is_empty()).map(|r| format!("{SEP}{}", speed(r))).unwrap_or_default();
+            format!("{} of {}{speed}", f(st.done), f(st.total))
         }
         "binaries" => format!("{} of {} programs", thousands(st.done), thousands(st.total)),
         unit => format!("{} of {} {unit}", thousands(st.done), thousands(st.total)),
+    }
+}
+
+/// How fast it comes, as people read it off a download.
+fn speed(bytes_a_second: f64) -> String {
+    match bytes_a_second / 1e6 {
+        m if m >= 10.0 => format!("{m:.0} MB/s"),
+        m if m >= 0.1 => format!("{m:.1} MB/s"),
+        m => format!("{:.0} KB/s", m * 1e3),
     }
 }
 
@@ -1522,7 +1601,9 @@ pub const UNRECOGNISED: &str = "contains data we don’t recognise, may be encry
 
 pub fn contents(d: &Disk) -> String {
     if !d.systems.is_empty() {
-        return d.systems.join(" and ");
+        // behind another name it is in the middle of a sentence
+        let said = |(i, s): (usize, &String)| if i > 0 && s == UNFINISHED { "an unfinished Anathema installation".to_string() } else { s.clone() };
+        return d.systems.iter().enumerate().map(said).collect::<Vec<_>>().join(" and ");
     }
     match d.parts.len() {
         0 if d.unrecognised => UNRECOGNISED.into(),
@@ -1562,13 +1643,54 @@ pub fn part_label(p: &Part) -> String {
     format!("{what}, {}", human_size(p.size))
 }
 
+/// A partition as the drive page calls it: ours from an unfinished installation by name, everything else as before.
+fn page_part_label(d: &Disk, p: &Part) -> String {
+    match d.parts.iter().position(|x| x.number == p.number && x.start == p.start).and_then(|i| half_made(d, i)) {
+        Some(name) => format!("{name}, {}", human_size(p.size)),
+        None => part_label(p),
+    }
+}
+
+/// "Start over…" can be used on this drive: it takes off our own partitions and nothing else.
+fn can_start_over(d: &Disk) -> bool {
+    (d.is_unfinished() || d.stopped_beside()) && matches!(d.refusal, None | Some(Refusal::InUse))
+}
+
+/// Erasing this drive would destroy something.
+fn erasing_destroys(d: &Disk) -> bool {
+    !d.is_empty() || d.unrecognised
+}
+
+/// What the page says, before "Install…" is pressed, when installing means erasing a drive that holds something: the
+/// title and the sentences under it.
+fn erase_warning(d: &Disk) -> (String, String) {
+    let others: Vec<&str> = d.systems.iter().map(String::as_str).filter(|s| *s != UNFINISHED).collect();
+    let ours = d.systems.iter().any(|s| s == UNFINISHED);
+    let included = match (others.is_empty(), ours) {
+        (false, _) => format!(", {} included", join_and(&others)),
+        (true, true) => ", the unfinished installation included".to_string(),
+        (true, false) => String::new(),
+    };
+    let keep = if others.is_empty() { "the rest of the drive".to_string() } else { join_and(&others) };
+    let body = if !d.regions().is_empty() {
+        format!("To keep {keep}, use the free space instead.")
+    } else if can_start_over(d) && d.stopped_beside() {
+        format!("To keep {keep}, choose “Start over…” first. It removes only what Anathema added.")
+    } else if !others.is_empty() {
+        format!("To keep {keep}, choose another drive.")
+    } else {
+        String::new()
+    };
+    (format!("Installing now erases everything on this drive{included}."), body)
+}
+
 /// What installing into `region` leaves alone, in the user's terms: every section but the empty one that is replaced.
 pub fn what_is_kept(d: &Disk, region: &Region) -> Vec<String> {
     let mut parts = d.kept(region);
     parts.sort_by(|a, b| b.size.cmp(&a.size));
     let mut v: Vec<String> = vec![];
     for p in parts.iter().take(5) {
-        v.push(format!("{}.", part_label(p)));
+        v.push(format!("{}.", page_part_label(d, p)));
     }
     if parts.len() > 5 {
         v.push(format!("{} more sections of the drive.", parts.len() - 5));
@@ -1618,7 +1740,7 @@ fn disk_map(ui: &mut Ui, d: &Disk, legend: bool) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(S4, 0.0);
         for (k, p) in d.parts.iter().enumerate() {
-            let galley = ui.painter().layout_no_wrap(part_label(p), font(Type::SysLabel), INK2);
+            let galley = ui.painter().layout_no_wrap(page_part_label(d, p), font(Type::SysLabel), INK2);
             let (r, _) = ui.allocate_exact_size(vec2(14.0 + galley.size().x + S12, 22.0), Sense::hover());
             let sq = w::snap_rect(ui, Rect::from_min_size(pos2(r.min.x, r.center().y - 4.0), vec2(8.0, 8.0)));
             ui.painter().rect_filled(sq, 0, TONES[k % TONES.len()]);
@@ -1732,8 +1854,8 @@ pub fn describe(i: &CheckItem) -> Row {
         ("firmware", Supported, _) => "",
         ("firmware", _, _) => "This PC was started the old way (BIOS or “legacy” mode). macOS needs UEFI: choose it in the PC’s setup screen and start the installer again.",
         ("secure-boot", Supported, _) => "",
-        ("secure-boot", Unsupported | Partial, _) => "Turn Secure Boot off in the PC’s setup screen (BIOS) before starting macOS. If this PC has Windows, save its BitLocker recovery key first: Windows can ask for it afterwards.",
-        ("secure-boot", Unknown, _) => "We couldn’t tell whether Secure Boot is on. If macOS doesn’t start, turn it off in the PC’s setup screen (BIOS).",
+        ("secure-boot", Unsupported | Partial, _) => "If this PC has Windows with BitLocker, save its recovery key first: Windows can ask for it afterwards. Then turn Secure Boot off in the PC’s setup screen (BIOS), before starting macOS.",
+        ("secure-boot", Unknown, _) => "We couldn’t tell whether Secure Boot is on. If macOS doesn’t start: if Windows uses BitLocker, save its recovery key first, then turn Secure Boot off in the PC’s setup screen (BIOS).",
         ("storage", Supported, _) => "Your drives can be used.",
         ("storage", Partial, _) => "Your drives should work. This kind hasn’t been tried on many PCs yet.",
         ("storage", Unknown, _) => "We don’t know yet whether macOS can use these drives.",

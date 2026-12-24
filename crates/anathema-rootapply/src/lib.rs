@@ -24,6 +24,9 @@ const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest
 // Holds bluetoothd's service name while bluetoothd is off (tools/m27/r273/btstub has the source and the build).
 const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
 const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
+// Answers in softwareupdated's place while that is off (tools/m27/r273/sustub has the source and the build).
+const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
+const SUSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.sustub.plist");
 // a boot task is done before the first daemon starts, so it also mounts the Data volume: mds aborts without it
 const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /usr/local/sbin/anathema-datavol early\nexit 0\n";
 
@@ -52,13 +55,15 @@ const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 "#;
-/// Names the whole system; system-vX.Y.Z releases compare to it. 0.2.0: the first system whose kext collection's
-/// AnathemaAMFI takes over the AMFI interface (the trust cache, #269). Loaders from then on refuse a collection without
-/// that, so their updates must not be offered to 0.1.0 installs (beta1, which never relink xkc.bin): their manifests
-/// carry --min-from 0.2.0, and this number is how the updater tells the two apart.
-/// It is never older than the installer that ships these files, or a fresh install would be offered an older update (a
-/// test in anathema-flash compares the two).
-pub const SYSTEM_VERSION: &str = "0.2.0";
+/// The version of the whole system, written into every new installation. This is its only place: the pipeline
+/// (45-companion.sh), the companion app (generate-xcodeproj.py) and the release scripts read it here. A release is an
+/// installer with this very version (installer-release.yml, pack-from-bundle.sh). An older number would offer a fresh
+/// installation an older update; a newer one, and it would never be offered the next.
+pub const SYSTEM_VERSION: &str = "0.1.3";
+/// The first version whose kext collection has the list of system programs (#269). It stays when SYSTEM_VERSION goes on.
+/// Loaders from then on refuse a collection without the list, so updates with boot files are not for older
+/// installations: tools/release/system-update.sh takes its floor for --min-from from here.
+pub const FIRST_WITH_LIST: &str = "0.1.3";
 const LOADER_MANIFEST: &str = include_str!("../../anathema-xboot/Cargo.toml");
 
 /// YYYY-MM-DD (UTC) of a Unix time.
@@ -262,6 +267,31 @@ struct Applier {
 
 fn say(s: &str) {
     println!("{s}");
+}
+
+/// The strings table of System Settings' Software Update page.
+pub const SOFTWARE_UPDATE_STRINGS: &str = "System/Library/ExtensionKit/Extensions/SoftwareUpdateSettingsExtension.appex/Contents/Resources/Localizable.loctable";
+
+/// Apple's software updates are off, so the page said "Unable to check for updates" with a system error and a Retry link.
+/// These two strings say where updates come from instead, in every language of the table (in English: a wrong statement
+/// in the person's language is worse). The second one drops the error (`%@`) and the link. None: nothing to change.
+pub fn software_update_strings(table: &[u8]) -> Result<Option<Vec<u8>>> {
+    const TEXT: [(&str, &str); 2] = [
+        ("Unable to check for updates", "macOS updates come with Anathema."),
+        ("%@ [Retry…](https://support.apple.com/HT206996)", "Open the Anathema app to check for updates."),
+    ];
+    let (mut v, bin) = pl::load(table)?;
+    let mut changed = false;
+    for language in pl::dict_mut(&mut v).context("the strings table is not a dict")?.values_mut() {
+        let Some(strings) = language.as_dictionary_mut() else { continue };
+        for (key, text) in TEXT {
+            if strings.get(key).is_some_and(|have| have.as_string() != Some(text)) {
+                strings.insert(key.to_string(), Value::String(text.to_string()));
+                changed = true;
+            }
+        }
+    }
+    Ok(if changed { Some(pl::dump(&v, bin)?) } else { None })
 }
 
 fn rel(p: &str) -> &str {
@@ -550,11 +580,16 @@ impl Applier {
             "com.apple.audioanalyticsd",
             "com.apple.ecosystemanalyticsd",
             "com.apple.icloud.searchpartyd",
-            "com.apple.mobileassetd",
             "com.apple.security.cryptexd",
             "com.apple.watchdogd",
             "com.apple.wifianalyticsd",
         ] {
+            self.off(&format!("{ld}/{j}.plist"))?;
+        }
+
+        // both end when they don't find its driver, and launchd started them again every 30 and 10 seconds for good
+        say("== no EndpointSecurity kext: endpointsecurityd and xprotectd only fail to start");
+        for j in ["com.apple.endpointsecurity.endpointsecurityd", "com.apple.security.xprotectd"] {
             self.off(&format!("{ld}/{j}.plist"))?;
         }
 
@@ -824,6 +859,14 @@ impl Applier {
         }
         self.defaults(su, "CatalogURL", Value::String("http://127.0.0.1:9/m27-updates-disabled".to_string()))?;
         self.defaults("/Library/Preferences/com.apple.commerce", "AutoUpdate", Value::Boolean(false))?;
+        // the page says where updates come from. SECURITY: this breaks the appex's resource seal for this one file
+        let p = format!("/{SOFTWARE_UPDATE_STRINGS}");
+        if self.t.is_file(&p) {
+            if let Some(out) = software_update_strings(&self.t.read(&p)?).context("Software Update's strings")? {
+                self.t.rewrite(&p, &out)?;
+                say("Software Update page: says that updates come with Anathema");
+            }
+        }
         self.t.chmod(&format!("{su}.plist"), 0o644);
         self.t.chmod("/Library/Preferences/com.apple.commerce.plist", 0o644);
         let dp = "/private/var/db/com.apple.xpc.launchd/disabled.plist";
@@ -833,6 +876,15 @@ impl Applier {
         }
         self.t.chown(dp, 0, 0);
         self.t.chmod(dp, 0o644);
+        // With nobody behind its name, Safari and System Settings ask about 10 times a second how far the scan is, and
+        // log every try. The stub can't start an update: see its source.
+        for (p, b, mode) in [
+            ("/usr/local/sbin/anathema-sustub".to_string(), SUSTUB, 0o755),
+            (format!("{ld}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644),
+        ] {
+            self.t.write_bytes(&p, b, mode, 0, Some(0))?;
+            say(&format!("installed {}", rel(&p)));
+        }
         say("updates blocked");
 
         say("== networking: NECP management drop off");
@@ -1114,5 +1166,37 @@ mod embedded_tests {
         for b in [super::NECP, super::NETDETECT, super::FUSEBOARD] {
             assert!(!b.contains(&b'\r'));
         }
+    }
+}
+
+#[cfg(test)]
+mod software_update_text {
+    use super::*;
+
+    #[test]
+    fn every_language_gets_the_two_lines_and_nothing_else_changes() {
+        let table = |title: &str, retry: &str| {
+            let mut d = Dictionary::new();
+            d.insert("Unable to check for updates".into(), Value::String(title.into()));
+            d.insert("%@ [Retry…](https://support.apple.com/HT206996)".into(), Value::String(retry.into()));
+            d.insert("Update Now".into(), Value::String(format!("{title} other")));
+            Value::Dictionary(d)
+        };
+        let mut all = Dictionary::new();
+        all.insert("LocProvenance".into(), Value::Dictionary(Dictionary::new()));
+        all.insert("en".into(), table("Unable to check for updates", "%@ [Retry…](x)"));
+        all.insert("de".into(), table("Suche nicht möglich", "%@ [Wiederholen…](x)"));
+        let mut bytes = Vec::new();
+        Value::Dictionary(all).to_writer_binary(&mut bytes).unwrap();
+        let out = software_update_strings(&bytes).unwrap().unwrap();
+        assert!(out.starts_with(b"bplist00"));
+        let v = Value::from_reader(std::io::Cursor::new(&out)).unwrap();
+        for (lang, other) in [("en", "Unable to check for updates other"), ("de", "Suche nicht möglich other")] {
+            let s = v.as_dictionary().unwrap()[lang].as_dictionary().unwrap();
+            assert_eq!(s["Unable to check for updates"].as_string(), Some("macOS updates come with Anathema."));
+            assert_eq!(s["%@ [Retry…](https://support.apple.com/HT206996)"].as_string(), Some("Open the Anathema app to check for updates."));
+            assert_eq!(s["Update Now"].as_string(), Some(other));
+        }
+        assert_eq!(software_update_strings(&out).unwrap(), None, "a second run changes nothing");
     }
 }

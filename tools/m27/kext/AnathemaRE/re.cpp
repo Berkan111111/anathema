@@ -61,6 +61,16 @@
 #include <string.h>
 #include "re_var.h"
 
+/* Realtek's FIFO settings for one chip version, see re_fifo_setup */
+struct re_eri { uint16_t reg; uint32_t clear, set; };	/* clear 0xffffffff: the whole register is written */
+struct re_fifo {
+	uint32_t	rev;		/* TXCFG, with the chip's own revision */
+	uint32_t	rxcfg;
+	uint8_t		tdfnr;		/* descriptors fetched at once */
+	uint8_t		mtps;		/* largest frame to send, in 128 bytes */
+	const struct re_eri *eri;	/* when to fetch and to store, levels for pause frames */
+};
+
 #define DELAY(us)	IODelay(us)
 #define htole32(x)	OSSwapHostToLittleInt32(x)
 #define letoh32(x)	OSSwapLittleToHostInt32(x)
@@ -89,6 +99,8 @@ static void	re_newbuf(struct rl_softc *, int);
 static void	re_rx_list_init(struct rl_softc *);
 static void	re_tx_list_init(struct rl_softc *);
 static void	re_set_jumbo(struct rl_softc *);
+static const struct re_fifo *re_fifo_find(uint32_t);
+static void	re_fifo_setup(struct rl_softc *);
 static void	re_setup_hw_im(struct rl_softc *);
 static void	re_setup_sim_im(struct rl_softc *);
 static void	re_disable_hw_im(struct rl_softc *);
@@ -413,6 +425,19 @@ re_reset(struct rl_softc *sc)
 }
 
 /*
+ * Load the addresses of the RX and TX lists into the chip.
+ */
+static void
+re_load_rings(struct rl_softc *sc)
+{
+	CSR_WRITE_4(sc, RL_RXLIST_ADDR_HI, RL_ADDR_HI(sc->rl_rx_list_pa));
+	CSR_WRITE_4(sc, RL_RXLIST_ADDR_LO, RL_ADDR_LO(sc->rl_rx_list_pa));
+
+	CSR_WRITE_4(sc, RL_TXLIST_ADDR_HI, RL_ADDR_HI(sc->rl_tx_list_pa));
+	CSR_WRITE_4(sc, RL_TXLIST_ADDR_LO, RL_ADDR_LO(sc->rl_tx_list_pa));
+}
+
+/*
  * Attach the interface: identify the chip and set its flags, reset it, read
  * the station address and wake the PHY. The DMA memory, the interrupt and the
  * network interface are the IOKit side's (AnathemaRE.cpp); it calls this with
@@ -429,6 +454,7 @@ re_attach(struct rl_softc *sc)
 	const char	*re_name = NULL;
 
 	sc->sc_hwrev = CSR_READ_4(sc, RL_TXCFG) & RL_TXCFG_HWREV;
+	sc->sc_fifo = re_fifo_find(CSR_READ_4(sc, RL_TXCFG));
 
 	switch (sc->sc_hwrev) {
 	case RL_HWREV_8139CPLUS:
@@ -575,8 +601,12 @@ re_attach(struct rl_softc *sc)
 		sc->rl_cfg5 = RL_CFG5;
 	}
 
-	/* Reset the adapter. */
+	/*
+	 * Reset the adapter, then our (empty) rings in place of whatever addresses the last owner left: from here on it does
+	 * no harm if somebody else lets the chip transfer (macOS does while the interrupt is registered).
+	 */
 	re_reset(sc);
+	re_load_rings(sc);
 
 	sc->rl_tx_time = 5;		/* 125us */
 	sc->rl_rx_time = 2;		/* 50us */
@@ -912,7 +942,7 @@ re_txeof(struct rl_softc *sc)
 	uint32_t	txstat;
 	unsigned int	prod, cons;
 	unsigned int	idx;
-	int		free = 0;
+	int		free = 0, progress = 0;
 
 	prod = sc->rl_txq_prodidx;
 	cons = sc->rl_txq_considx;
@@ -933,7 +963,7 @@ re_txeof(struct rl_softc *sc)
 			sc->sc_oerror(sc->sc_ctx, 0);
 
 		cons = RL_NEXT_TX_DESC(sc, idx);
-		free = 1;
+		free = progress = 1;
 	}
 
 	if (free == 0)
@@ -950,10 +980,26 @@ re_txeof(struct rl_softc *sc)
 	 */
 	if (free == 2)
 		re_txstart(sc);
-	else
+
+	/*
+	 * The watchdog counts from the last frame that left, not from the last
+	 * one queued: OpenBSD sets if_timer for every frame and stops it here,
+	 * so a dead chip was never noticed as long as something was queued
+	 * every few seconds.
+	 */
+	if (cons == prod)
 		sc->sc_timer = 0;
-	/* OpenBSD: ifq_restart when the queue was marked active-full */
-	sc->sc_txdone(sc->sc_ctx);
+	else if (progress)
+		sc->sc_timer = RE_TX_TIMEOUT;
+	/*
+	 * OpenBSD: ifq_restart when the queue was marked active-full.  Only when
+	 * a slot came free: outputPacket looks here too when the ring is full,
+	 * and a wake-up without room makes the queue try again at once, on the
+	 * work loop, which then never lets go of its gate.  With a chip that
+	 * stood still the watchdog's timer never ran again.
+	 */
+	if (progress)
+		sc->sc_txdone(sc->sc_ctx);
 
 	return (1);
 }
@@ -1003,7 +1049,12 @@ re_intr(struct rl_softc *sc)
 		}
 
 		if (status & RL_ISR_SYSTEM_ERR) {
+			sc->sc_resets++;
+			RE_LOG(sc, "system error, isr %04x cmd %02x txcfg %08x: chip reset",
+			    status, CSR_READ_1(sc, RL_COMMAND), CSR_READ_4(sc, RL_TXCFG));
 			re_init(sc);
+			/* an output queue that waited for the old ring goes on */
+			sc->sc_txdone(sc->sc_ctx);
 			claimed = 1;
 		}
 	}
@@ -1039,6 +1090,30 @@ re_intr(struct rl_softc *sc)
 	CSR_WRITE_2(sc, RL_IMR, sc->rl_intrs);
 
 	return (claimed);
+}
+
+/*
+ * Is there work that no interrupt told us about?  Either the chip has a cause
+ * up that it should have sent a message for, or it is done with descriptors we
+ * have not looked at (the moderation timer never expired).  One lost message is
+ * enough to stop receiving for good: the cause stays pending, and the chip only
+ * sends the next one after IMR was written.
+ */
+int
+re_unserved(struct rl_softc *sc)
+{
+	uint16_t status = CSR_READ_2(sc, RL_ISR);
+
+	if (!sc->sc_running || status == 0xffff)
+		return (0);
+	if (status & sc->rl_intrs)
+		return (1);
+	if (!(letoh32(sc->rl_rx_list[sc->rl_rx_considx].rl_cmdstat) &
+	    RL_RDESC_STAT_OWN))
+		return (1);
+	return (sc->rl_txq_considx != sc->rl_txq_prodidx &&
+	    !(letoh32(sc->rl_tx_list[sc->rl_txq_descidx[
+	    sc->rl_txq_considx]].rl_cmdstat) & RL_TDESC_CMD_OWN));
 }
 
 /*
@@ -1160,6 +1235,8 @@ re_encap(struct rl_softc *sc, unsigned int idx, int len, int csum)
 	/* update info of TX queue and descriptors */
 	sc->rl_txq_descidx[idx] = lastidx;
 	sc->rl_txq_used[idx] = 1;
+	if (sc->sc_timer == 0)
+		sc->sc_timer = RE_TX_TIMEOUT;
 
 	return (nsegs);
 }
@@ -1235,7 +1312,9 @@ re_init(struct rl_softc *sc)
 	 */
 	CSR_WRITE_1(sc, RL_EECMD, RL_EEMODE_OFF);
 
-	if ((sc->rl_flags & RL_FLAG_JUMBOV2) != 0)
+	if (sc->sc_fifo != NULL)
+		re_fifo_setup(sc);
+	else if ((sc->rl_flags & RL_FLAG_JUMBOV2) != 0)
 		re_set_jumbo(sc);
 
 	/*
@@ -1244,14 +1323,13 @@ re_init(struct rl_softc *sc)
 	re_rx_list_init(sc);
 	re_tx_list_init(sc);
 
-	/*
-	 * Load the addresses of the RX and TX lists into the chip.
-	 */
-	CSR_WRITE_4(sc, RL_RXLIST_ADDR_HI, RL_ADDR_HI(sc->rl_rx_list_pa));
-	CSR_WRITE_4(sc, RL_RXLIST_ADDR_LO, RL_ADDR_LO(sc->rl_rx_list_pa));
+	re_load_rings(sc);
 
-	CSR_WRITE_4(sc, RL_TXLIST_ADDR_HI, RL_ADDR_HI(sc->rl_tx_list_pa));
-	CSR_WRITE_4(sc, RL_TXLIST_ADDR_LO, RL_ADDR_LO(sc->rl_tx_list_pa));
+	/*
+	 * Not before: until here the chip may still hold the ring addresses of whoever had it last (the firmware's network
+	 * boot, another system before a warm restart), and it reads there as soon as it may (seen on an RTL8111G, DMAR faults).
+	 */
+	sc->sc_busmaster(sc->sc_ctx, 1);
 
 	if (sc->rl_flags & RL_FLAG_RXDV_GATED)
 		CSR_WRITE_4(sc, RL_MISC, CSR_READ_4(sc, RL_MISC) &
@@ -1260,15 +1338,18 @@ re_init(struct rl_softc *sc)
 	/*
 	 * Set the initial TX and RX configuration.
 	 */
-	CSR_WRITE_4(sc, RL_TXCFG, RL_TXCFG_CONFIG);
-
-	CSR_WRITE_1(sc, RL_EARLY_TX_THRESH, 16);
-
-	rxcfg = RL_RXCFG_CONFIG;
-	if (sc->rl_flags & RL_FLAG_EARLYOFF)
-		rxcfg |= RL_RXCFG_EARLYOFF;
-	else if (sc->rl_flags & RL_FLAG_EARLYOFFV2)
-		rxcfg |= RL_RXCFG_EARLYOFFV2;
+	if (sc->sc_fifo != NULL) {
+		CSR_WRITE_4(sc, RL_TXCFG, RL_TXCFG_CONFIG | RL_TXCFG_AUTOFIFO);
+		rxcfg = sc->sc_fifo->rxcfg;
+	} else {
+		CSR_WRITE_4(sc, RL_TXCFG, RL_TXCFG_CONFIG);
+		CSR_WRITE_1(sc, RL_EARLY_TX_THRESH, 16);
+		rxcfg = RL_RXCFG_CONFIG;
+		if (sc->rl_flags & RL_FLAG_EARLYOFF)
+			rxcfg |= RL_RXCFG_EARLYOFF;
+		else if (sc->rl_flags & RL_FLAG_EARLYOFFV2)
+			rxcfg |= RL_RXCFG_EARLYOFFV2;
+	}
 	CSR_WRITE_4(sc, RL_RXCFG, rxcfg);
 
 	/*
@@ -1291,10 +1372,13 @@ re_init(struct rl_softc *sc)
 	__sync_synchronize();
 
 	/*
-	 * Enable interrupts.
+	 * Enable interrupts.  Old causes are cleared first: OpenBSD does it
+	 * after re_setup_intr, and wipes out the timer's only cause when that
+	 * took longer than the timer; the next one comes when the counter has
+	 * wrapped, 34 s later.
 	 */
-	re_setup_intr(sc, 1, sc->rl_imtype);
 	CSR_WRITE_2(sc, RL_ISR, sc->rl_intrs);
+	re_setup_intr(sc, 1, sc->rl_imtype);
 
 	/* Start RX/TX process. */
 	CSR_WRITE_4(sc, RL_MISSEDPKT, 0);
@@ -1373,6 +1457,10 @@ re_stop(struct rl_softc *sc)
 	DELAY(1000);
 	CSR_WRITE_2(sc, RL_IMR, 0x0000);
 	CSR_WRITE_2(sc, RL_ISR, 0xFFFF);
+
+	/* "stop" is a request: reset, then take the right to transfer away, before anybody reuses the rings' memory */
+	re_reset(sc);
+	sc->sc_busmaster(sc->sc_ctx, 0);
 
 	/* OpenBSD: mii_down; the PHY state is simply forgotten */
 	sc->mii_active = 0;
@@ -1472,6 +1560,101 @@ re_config_imtype(struct rl_softc *sc, int imtype)
 		RE_LOG(sc, "unknown imtype %d", imtype);
 		break;
 	}
+}
+
+/* The extended registers of the 8168G and later (Realtek's re_eri_read and re_eri_write, whole words only) */
+static uint32_t
+re_eri_read(struct rl_softc *sc, int reg)
+{
+	int i;
+
+	CSR_WRITE_4(sc, RL_ERIAR, RL_ERIAR_BYTES | reg);
+	for (i = 0; i < 10; i++) {
+		DELAY(100);
+		if (CSR_READ_4(sc, RL_ERIAR) & RL_ERIAR_FLAG)
+			break;
+	}
+	return (CSR_READ_4(sc, RL_ERIDR));
+}
+
+static void
+re_eri_set(struct rl_softc *sc, int reg, uint32_t clear, uint32_t set)
+{
+	uint32_t v = clear == 0xffffffff ? 0 : re_eri_read(sc, reg) & ~clear;
+	int i;
+
+	CSR_WRITE_4(sc, RL_ERIDR, v | set);
+	CSR_WRITE_4(sc, RL_ERIAR, RL_ERIAR_FLAG | RL_ERIAR_BYTES | reg);
+	for (i = 0; i < 10; i++) {
+		DELAY(100);
+		if (!(CSR_READ_4(sc, RL_ERIAR) & RL_ERIAR_FLAG))
+			break;
+	}
+}
+
+/*
+ * What Realtek's own BSD driver sets for the FIFOs and OpenBSD leaves as the
+ * chip comes out of its reset, per chip version (re_check_mac_version,
+ * re_hw_common, re_hw_start_unlock of rtl_bsd_drv 1.102; MTU 1500).  Seen on
+ * an RTL8111G (rev. 0x0c) without it, under load in both directions: within
+ * seconds the receiver (FIFO overflow, frames counted as missed, free
+ * descriptors not taken) or the transmitter stands still until the chip is
+ * reset, again and again (14 times in 2 x 90 s; with it not once in 2 x 200 s).
+ *
+ * Its power saving, PHY and management controller settings are not here.
+ */
+#define RE_FIFO_REV	0x7cf00000
+
+static const struct re_eri re_eri_8168g[] = {		/* its MACFG_56 to 60 */
+	{ 0x0c8, 0xffffffff, 0x00080002 }, { 0x0cc, 0x0000ffff, 0x38 }, { 0x0d0, 0x0000ffff, 0x48 },
+	{ 0x0e8, 0xffffffff, 0x00100006 }, { 0x5f0, 0x0000ffff, 0x4f87 }, { 0x2fc, 0x7, 0x1 }, { 0x1b0, 0x1000, 0 }, { 0 }
+};
+static const struct re_eri re_eri_8168h[] = {		/* its MACFG_68, 69, 74, 75 */
+	{ 0x0c8, 0xffffffff, 0x00080002 }, { 0x0cc, 0x0000ffff, 0x38 }, { 0x0d0, 0x0000ffff, 0x48 },
+	{ 0x0e8, 0xffffffff, 0x00100006 }, { 0x5f0, 0x00000f0f, 0 }, { 0x2fc, 0x7, 0x1 }, { 0x1b0, 0x1000, 0 }, { 0 }
+};
+
+static const struct re_fifo re_fifos[] = {
+	{ 0x4c000000, 0x8f00, 4, 0x3f, re_eri_8168g },	/* 8168G */
+	{ 0x4c100000, 0x8f00, 4, 0x3f, re_eri_8168g },
+	{ 0x50800000, 0x8f00, 4, 0x3f, re_eri_8168g },	/* 8168GU, 8106EUS */
+	{ 0x50900000, 0x8f00, 4, 0x3f, re_eri_8168g },
+	{ 0x5c800000, 0x8f00, 4, 0x3f, re_eri_8168g },	/* 8411B */
+	{ 0x54000000, 0x8f00, 4, 0x3f, re_eri_8168h },	/* 8168H, 8107E */
+	{ 0x54100000, 0x8f00, 4, 0x3f, re_eri_8168h },
+};
+
+static const struct re_fifo *
+re_fifo_find(uint32_t txcfg)
+{
+	for (const struct re_fifo &f : re_fifos)
+		if (f.rev == (txcfg & RE_FIFO_REV))
+			return (&f);
+	return (NULL);
+}
+
+static void
+re_fifo_setup(struct rl_softc *sc)
+{
+	const struct re_fifo *f = sc->sc_fifo;
+	const struct re_eri *e;
+
+	CSR_WRITE_1(sc, RL_EECMD, RL_EEMODE_WRITECFG);
+
+	for (e = f->eri; e->reg != 0; e++)
+		re_eri_set(sc, e->reg, e->clear, e->set);
+	CSR_WRITE_1(sc, 0x1b, CSR_READ_1(sc, 0x1b) & ~0x07);
+	CSR_WRITE_1(sc, RL_TDFNR, f->tdfnr);
+
+	/*
+	 * OpenBSD sets the 8168C's jumbo bits on these too, and they may still
+	 * be there from an older driver; Realtek's knows no such bits here.
+	 */
+	CSR_WRITE_1(sc, RL_CFG3, CSR_READ_1(sc, RL_CFG3) & ~RL_CFG3_JUMBO_EN0);
+	CSR_WRITE_1(sc, RL_CFG4, CSR_READ_1(sc, RL_CFG4) & ~RL_CFG4_JUMBO_EN1);
+	CSR_WRITE_1(sc, RL_EARLY_TX_THRESH, f->mtps);
+
+	CSR_WRITE_1(sc, RL_EECMD, RL_EEMODE_OFF);
 }
 
 static void

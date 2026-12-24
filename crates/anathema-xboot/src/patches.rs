@@ -526,9 +526,10 @@ pub const EARLY_VM_PATCHES: &[Patch] = &[
     },
 ];
 
-// opt-in (xargs.txt has anxcsrint=1), applied after AMFI_STANDIN_PATCHES since it rewrites its csrctl stub.
-// 27's SecurityAgent accepts any caller when csr_check(CSR_ALLOW_APPLE_INTERNAL) passes, so our ad-hoc
-// loginwindow gets in while SecurityAgent stays Apple-signed, which authd requires.
+// opt-in (boot argument anx_apple_internal=1; the old name anxcsrint=1 is in every installed xargs.txt and does nothing now), applied after AMFI_STANDIN_PATCHES since it rewrites its csrctl stub. Off by
+// default, for tests: it tells every program that this is a Mac inside Apple (os_variant_allows_internal_security_policies),
+// which also sends mobileassetd to servers that only exist there, so no dictionary, voice or other asset ever arrives.
+// It dates from 3 December, when a loginwindow of our own had to get past SecurityAgent's check of its caller.
 pub const CSR_INTERNAL_PATCHES: &[Patch] = &[Patch {
     va: 0xffff_ff80_007c_05db,
     expect: &[0xba, 0x02, 0x00, 0x00, 0x00],
@@ -650,6 +651,24 @@ pub fn patch_xhci_intx(kext_blob: &mut [u8]) -> usize {
     hits.len().max(index_sites.len()).max(2)
 }
 
+/// Leaves `CoreAnalyticsHub` closed when its site matches exactly once in `xkc.bin`; returns the hit count. analyticsd is
+/// off here, so nobody fetches the kernel's events: open, the hub queues them, looks for a client every 500 ms for good and
+/// logs each try, which takes over the kernel log. Closed, it turns events away.
+pub fn patch_analytics_hub(kext_blob: &mut [u8]) -> usize {
+    // end of CoreAnalyticsHub::start in the 27.3 KDK (26C60): movb $1, 0x140(%rbx); leaq (string), %rdi
+    const SIG: [u8; 10] = [0xc6, 0x83, 0x40, 0x01, 0x00, 0x00, 0x01, 0x48, 0x8d, 0x3d];
+    let hits: Vec<usize> = kext_blob
+        .windows(SIG.len())
+        .enumerate()
+        .filter(|(_, w)| *w == SIG)
+        .map(|(i, _)| i)
+        .collect();
+    if hits.len() == 1 {
+        kext_blob[hits[0] + 6] = 0;
+    }
+    hits.len()
+}
+
 /// Patches `tsc_init`'s `mov rcx, [rip + ...]` to `mov ecx, tsc_ratio; nop; nop`.
 pub fn patch_tsc_ratio_site(site: &mut [u8], tsc_ratio: u32) -> bool {
     if site.len() < 7 || site[0..3] != [0x48, 0x8b, 0x0d] {
@@ -689,6 +708,37 @@ pub fn patch_jmp_rel32(
 pub const COMMPAGE_ENTER_PLACEHOLDER: u64 = 0x1122_3344_5566_7788;
 /// The placeholder in `xcp3.bin` that becomes the sandbox stand-in's table address.
 pub const LOADKEXTS_PLACEHOLDER: u64 = 0xaabb_ccdd_eeff_1122;
+
+/// The mailbox between `xcp3.bin` and AnathemaAMFI in the sandbox stand-in's tables (tools/xcp/loadkexts.c, QTN_MAILBOX):
+/// an i32, how many ms launchd may still wait for the kext's policies. The kext stores 0 once they are registered. It
+/// finds the mailbox through [`QTN_NOTE_OFF`].
+pub const QTN_MAILBOX_OFF: usize = 0x1880;
+/// Where the loader's AMFI interface table page (`write_amfi_standin`) names that mailbox: magic, then its address.
+pub const QTN_NOTE_OFF: usize = 0xff0;
+pub const QTN_NOTE_MAGIC: [u8; 8] = *b"ANXQTNMB";
+/// AnathemaAMFI's log line when it writes to the mailbox (tools/m27/kext/AnathemaAMFI/quarantine.c). A collection
+/// without it never would: then nothing waits.
+pub const QTN_SIGNAL_TEXT: &[u8] = b"AnathemaAMFI: launchd may start: policies are in";
+/// How long launchd waits at most, in seconds (boot argument anx_qtn_wait, 0 = not at all, 120 at most). After that macOS
+/// starts without permission questions: the stand-in in `xcp3.bin` refuses them.
+pub const QTN_WAIT_SECS: u32 = 30;
+
+/// How many ms `xcp3.bin` may wait for this collection's AnathemaAMFI.
+pub fn qtn_wait_ms(kc: &[u8], boot_args: &str) -> i32 {
+    if !kc.windows(QTN_SIGNAL_TEXT.len()).any(|w| w == QTN_SIGNAL_TEXT) {
+        return 0;
+    }
+    let secs = boot_args.split_whitespace().rev().find_map(|a| a.strip_prefix("anx_qtn_wait=")?.parse::<u32>().ok());
+    (secs.unwrap_or(QTN_WAIT_SECS).min(120) * 1000) as i32
+}
+
+/// Sets the mailbox in `tables` (the sandbox stand-in's, at `sbx_va`) and names it in the AMFI table page. No
+/// allocation: runs after exit_boot_services.
+pub fn write_qtn_mailbox(tables: &mut [u8], sbx_va: u64, amfi_page: &mut [u8], wait_ms: i32) {
+    tables[QTN_MAILBOX_OFF..QTN_MAILBOX_OFF + 4].copy_from_slice(&wait_ms.to_le_bytes());
+    amfi_page[QTN_NOTE_OFF..QTN_NOTE_OFF + 8].copy_from_slice(&QTN_NOTE_MAGIC);
+    amfi_page[QTN_NOTE_OFF + 8..QTN_NOTE_OFF + 16].copy_from_slice(&(sbx_va + QTN_MAILBOX_OFF as u64).to_le_bytes());
+}
 
 /// Replaces every 8-byte little-endian `placeholder` in `buf` with `value`, in place. It does not
 /// allocate: the loader runs it after exit_boot_services, when there is no allocator any more.

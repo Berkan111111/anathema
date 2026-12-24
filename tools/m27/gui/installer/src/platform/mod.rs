@@ -114,9 +114,21 @@ pub trait Platform: Send + Sync {
         1.0
     }
 
+    /// Resize BAR is seen to be on. False says nothing: it is not proof that it is off.
+    fn resize_bar_on(&self) -> bool {
+        false
+    }
+    fn laptop(&self) -> bool {
+        false
+    }
+
     // ---- network
     fn ifaces(&self) -> Vec<Iface>;
     fn link_up(&self, iface: &str);
+    /// An Android phone is on a USB cable, whether it shares its connection or not.
+    fn phone(&self) -> bool {
+        false
+    }
     /// Asks the network for an address and applies it. Blocks for at most `wait`; without an answer it goes on asking,
     /// until `release`, another `dhcp` or `apply_static` on that interface.
     fn dhcp(&self, iface: &str, wait: Duration) -> Result<Ipv4, String>;
@@ -187,6 +199,11 @@ pub trait Platform: Send + Sync {
     fn erase_unfinished(&self, disk: &Disk, note: Note) -> Result<(), DriveError>;
     /// Copies the log to the installer's USB drive (a `logs` folder, one file per call). The name of the file it
     /// wrote, or why not. The text has been cleaned of every password already.
+    /// The log of the installation that is running, written over the one before on the installer's USB drive, so that
+    /// a PC that loses power leaves it there.
+    fn save_running_log(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String>;
     /// Bytes of the build area in use.
     fn scratch_used(&self, target: &Target) -> u64;
@@ -212,6 +229,8 @@ pub trait Platform: Send + Sync {
     fn vendor(&self) -> String {
         String::new()
     }
+    /// Which of `OtherSystem::Several` the person uses; None forgets it.
+    fn pick_other(&self, _index: Option<usize>) {}
     /// Which system the person wants to start, told before the installation is finished.
     fn choose_start(&self, _start: Start) {}
     /// What the last `finish_target` made of that choice. None when there was no other system.

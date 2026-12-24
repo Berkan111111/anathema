@@ -48,10 +48,21 @@ fn replay(rec: &str, speed: f64, fail_at: Option<&str>) {
     let mut late: Option<(String, u32)> = None;
     let step_end = |id: &str| emit(&serde_json::json!({"event": "step_end", "id": id, "secs": 1.0, "skipped": false}).to_string());
     let mut downloading = false;
+    let mut held = false;
     for row in rec.lines() {
         let Some((t, line)) = row.split_once('\t') else { continue };
         // while this file exists nothing on the internet answers
         downloading = if line.contains("\"event\":\"step\"") { line.contains("\"id\":\"download\"") } else { downloading };
+        // FAKE_CORE_HOLD: the download stands still after its first progress until this file is gone, so a test that cuts the
+        // connection does not race a download that, at speed 100, is over in under a second
+        if downloading && held {
+            while std::env::var_os("FAKE_CORE_HOLD").is_some_and(|f| std::path::Path::new(&f).exists()) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        if downloading && line.contains("\"event\":\"progress\"") {
+            held = true;
+        }
         if downloading && std::env::var_os("FAKE_CORE_NO_INTERNET").is_some_and(|f| std::path::Path::new(&f).exists()) {
             fail("fetch", "range 10485760-20971519 of https://swcdn.apple.com/x: error sending request", "check the network connection and try again; what was downloaded is kept");
         }
@@ -133,7 +144,7 @@ fn check(weak: bool, new_cpu: bool) {
         item("cpu", "Intel(R) Core(TM) i3-2120 CPU @ 3.30GHz", "unknown", "only Haswell to Cascade Lake have been tried", 0);
         item("ram", "3.7 GB", "partial", "less than 8 GB: macOS 27 will be slow", 0);
         item("firmware", "UEFI", "supported", "", 0);
-        item("secure-boot", "Secure Boot on", "partial", "turn Secure Boot off in the firmware setup", 0);
+        item("secure-boot", "Secure Boot on", "partial", "If Windows uses BitLocker, save its recovery key first. Then turn Secure Boot off in the firmware setup", 0);
         item("storage", "8086:31e3", "supported", "AHCI", 0x0106);
         item("network", "10ec:c821", "unsupported", "no Wi-Fi", 0x0280);
         item("gpu", "8086:3185", "partial", "Works, but graphics will be slow.", 0x0300);
