@@ -308,6 +308,31 @@ fn stray_input_during_an_installation_does_not_change_its_outcome() {
     assert!(dialogs_seen > 0, "the stray input never even opened a question: the test proves nothing");
 }
 
+/// The page turns to "macOS is installed" by itself, and "Restart" is then what Return presses and where "Stop
+/// installing" was. A key or a click that was meant for the page before must not restart the PC.
+#[test]
+fn what_was_pressed_as_the_installation_ended_does_not_restart_the_pc() {
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    let t = std::time::Instant::now();
+    // no frame while it runs: the next one is the first that knows of the end
+    while st.app.backend.state(|s| s.install.phase) == Phase::Running {
+        assert!(t.elapsed().as_secs() < 120, "the installation never ended");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(st.app.screen, Screen::Install);
+    st.key(egui::Key::Enter, 0.05);
+    assert_eq!(st.app.screen, Screen::Done);
+    assert_eq!(st.sim.power_request(), None, "return, pressed as the page turned, restarted the PC");
+    assert!(st.click("Restart"));
+    assert_eq!(st.sim.power_request(), None, "a click right after the page turned restarted the PC");
+    // whoever has seen the page is obeyed at once
+    st.step_dt(vec![], 1.0);
+    assert!(st.click("Restart"));
+    assert_eq!(st.sim.power_request(), Some(false));
+}
+
 /// Opens "Stop installing?" and waits until its answer is taken. The question is longer once the drive has been written
 /// to, and its buttons move down with it: it is opened after that, or on a busy PC "Stop" moves between the frame a
 /// click is aimed by and the click, and the installation runs on.
