@@ -65,6 +65,9 @@ pub struct Scenario {
     pub room: bool,
     /// the second drive holds an unfinished installation of ours, and a blank USB drive is plugged in
     pub unfinished: bool,
+    /// the second drive is the one a power cut leaves: a Debian, then our three half-made partitions. "full": nothing
+    /// is free. "room": the drive is larger and has free space behind them. "twice": two half-made installations
+    pub cut: Option<String>,
     /// the second drive holds a finished installation of ours whose boot partition cannot be read
     pub damaged: bool,
     pub blank_usb: bool,
@@ -87,7 +90,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false }
+        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false }
     }
 }
 
@@ -132,6 +135,7 @@ impl Scenario {
                 "nopack" => sc.no_pack = true,
                 "room" => sc.room = true,
                 "unfinished" => sc.unfinished = true,
+                "cut" => sc.cut = Some(v.to_string()),
                 "damaged" => sc.damaged = true,
                 "unrecognised" => sc.unrecognised = true,
                 "blankusb" => sc.blank_usb = true,
@@ -486,6 +490,29 @@ impl Platform for Sim {
             d[2].parts = vec![ours(1, 1, 200, "Linux filesystem", "Anathema EFI", "FAT32"), ours(2, 201, 61_440, "Linux filesystem", "Anathema macOS", ""), ours(3, 61_641, 1_800_000, "Encrypted Linux", "Anathema build", "")];
             d[2].systems = vec![UNFINISHED.to_string()];
             debug_assert!(d[2].is_unfinished());
+        }
+        if let Some(kind) = &self.sc.cut {
+            let p = |n, start_mib, size_mib, kind: &str, name: &str, fs: &str| part(n, start_mib, size_mib, kind, name, fs, "");
+            d[2].table = "GPT".into();
+            d[2].size = if kind == "full" { 161_000_000_000 } else { 500_107_862_016 };
+            let mut parts = vec![part(1, 1, 300, "EFI system", "", "FAT32", "OTHEROS"), p(2, 301, 16_384, "Linux filesystem", "", "ext2")];
+            let mut ours = |first: u32, start: u64, build: u64| {
+                parts.push(p(first, start, 512, "Linux filesystem", "Anathema EFI", "FAT32"));
+                parts.push(p(first + 1, start + 512, 65_536, "Linux filesystem", "Anathema macOS", ""));
+                parts.push(p(first + 2, start + 66_048, build, "Encrypted Linux", "Anathema build", ""));
+            };
+            ours(3, 16_685, 70_790);
+            if kind == "twice" {
+                // the second one's working space runs to the end of the drive
+                ours(6, 153_523, 257_300);
+            }
+            d[2].parts = parts;
+            d[2].systems = if kind == "twice" { vec!["Debian".into()] } else { vec!["Debian".into(), UNFINISHED.to_string()] };
+            // "Start over" took ours off again
+            if self.unfinished_erased.load(Ordering::SeqCst) > 0 {
+                d[2].parts.truncate(2);
+                d[2].systems = vec!["Debian".into()];
+            }
         }
         if self.sc.damaged {
             d[2].table = "GPT".into();
