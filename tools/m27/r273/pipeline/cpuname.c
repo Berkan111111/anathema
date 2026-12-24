@@ -17,7 +17,7 @@ extern const void *CFStringCreateWithCString(const void *, const char *, uint32_
 #define C(s, i) ((i) < sizeof(s) - 1 ? (uint64_t)(uint8_t)(s)[(i) < sizeof(s) - 1 ? (i) : 0] << (8 * (i)) : 0)
 #define W(s) (C(s, 0) | C(s, 1) | C(s, 2) | C(s, 3) | C(s, 4) | C(s, 5) | C(s, 6) | C(s, 7))
 
-static __attribute__((noinline)) int at(const char *s, uint64_t w);
+static __attribute__((noinline)) int ends(const char *out, int n, uint64_t w);
 
 const void *anathema_cpu_kind(void)
 {
@@ -32,43 +32,46 @@ const void *anathema_cpu_kind(void)
 		return 0; // the caller says "Unknown", as before
 	raw[len] = 0;
 
-	// leave out the trade mark signs, the clock (shown in front of the name already), the graphics behind the name
-	// and doubled spaces
+	// leave out the trade mark signs, doubled spaces, and everything from the clock (" @", shown in front of the
+	// name already) or the graphics (" w/", " with ") on
 	int n = 0;
-	for (const char *p = raw; *p;) {
-		if (at(p, W("(R)")) || at(p, W("(r)")))
-			p += 3;
-		else if (at(p, W("(TM)")) || at(p, W("(tm)")))
-			p += 4;
-		else if (at(p, W(" @")) || at(p, W(" CPU @")) || at(p, W(" w/ ")) || at(p, W(" with Ra")))
+	for (const char *p = raw; *p; p++) {
+		char c = *p;
+		if (c == '(' && ((p[1] | 32) == 'r' || (p[1] | 32) == 't') && (p[2] == ')' || p[3] == ')')) { // (R) and (TM)
+			while (p[1] && *p != ')')
+				p++;
+		} else if (c == '@' || (c == 'w' && n && out[n - 1] == ' ' && (p[1] == '/' || p[1] == 'i'))) {
 			break;
-		else if (*p == ' ' && (n == 0 || out[n - 1] == ' '))
-			p++;
-		else
-			out[n++] = *p++;
+		} else if (c != ' ' || (n && out[n - 1] != ' ')) {
+			out[n++] = c;
+		}
 	}
 	while (n && out[n - 1] == ' ')
 		n--;
-	out[n] = 0;
-	// "... Processor" and "... 6-Core Processor" at the end
-	if (n > 10 && at(out + n - 10, W(" Proces")) && at(out + n - 3, W("sor"))) {
-		n -= 10;
-		if (n > 5 && at(out + n - 5, W("-Core"))) {
+	if (ends(out, n, W(" CPU"))) // left in front of the clock
+		n -= 4;
+	// "... Processor" and "... 6-Core Processor"
+	if (ends(out, n, W("ocessor"))) {
+		n -= 10; // " Pr" too
+		if (ends(out, n, W("-Core"))) {
 			while (n && out[n - 1] != ' ')
 				n--;
-			while (n && out[n - 1] == ' ')
-				n--;
+			n--;
 		}
-		out[n] = 0;
 	}
-	return n ? CFStringCreateWithCString(0, out, 0x08000100u) : 0; // kCFStringEncodingUTF8
+	if (n <= 0)
+		return 0;
+	out[n] = 0;
+	return CFStringCreateWithCString(0, out, 0x08000100u); // kCFStringEncodingUTF8
 }
 
-// does s start with the characters of w
-static __attribute__((noinline)) int at(const char *s, uint64_t w)
+// do the first n characters of out end with the characters of w
+static __attribute__((noinline)) int ends(const char *out, int n, uint64_t w)
 {
-	for (; w; w >>= 8)
-		if (*s++ != (char)w)
+	while (w >> 56 == 0)
+		w <<= 8;
+	for (; w; w <<= 8)
+		if (n <= 0 || out[--n] != (char)(w >> 56))
 			return 0;
 	return 1;
 }

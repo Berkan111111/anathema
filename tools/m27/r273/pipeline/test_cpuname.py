@@ -13,6 +13,11 @@ CASES = [
     ('AMD Ryzen 7 7840HS w/ Radeon 780M Graphics', 'AMD Ryzen 7 7840HS'),
     ('AMD Ryzen 5 5600G with Radeon Graphics', 'AMD Ryzen 5 5600G'),
     ('Intel Core Processor (Haswell, no TSX)', 'Intel Core Processor (Haswell, no TSX)'),
+    ('AMD EPYC-Rome Processor', 'AMD EPYC-Rome'),
+    ('Genuine Intel(R) CPU 0000 @ 2.20GHz', 'Genuine Intel CPU 0000'),
+    ('Processor', None),
+    ('-Core Processor', None),
+    ('@ 3.00GHz', None),
     ('x' * 47, 'x' * 47),
     ('', None),
 ]

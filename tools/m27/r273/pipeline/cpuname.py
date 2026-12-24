@@ -10,9 +10,9 @@ import os, struct, subprocess, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # offset of the rel32 of each imported call in cpuname.bin
-CALLS = {'_sysctlbyname': 0x6d, '_CFStringCreateWithCString': 0x2c8}
+CALLS = {'_sysctlbyname': 0x65, '_CFStringCreateWithCString': 0x1c7}
 FLAGS = ('-target x86_64-apple-macos13 -Oz -ffreestanding -fno-builtin -fno-stack-protector -fno-jump-tables '
-         '-fno-asynchronous-unwind-tables -fno-unwind-tables -mno-sse -mno-mmx -mno-red-zone').split()
+         '-fno-asynchronous-unwind-tables -fno-unwind-tables -mno-sse -mno-mmx -mno-red-zone -fomit-frame-pointer').split()
 
 
 def blob():
