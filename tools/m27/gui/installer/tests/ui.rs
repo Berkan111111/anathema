@@ -1287,6 +1287,11 @@ fn another_system_is_named_and_the_person_chooses_which_one_starts() {
             assert!(said.starts_with("When you restart, this PC starts Windows on Samsung SSD 870, as before. To start macOS: turn on the PC, press Esc, then F9, choose Anathema, and then choose macOS before the ten seconds are over."), "{said}");
         }
         assert_eq!(said.contains("If your PC starts Windows on Samsung SSD 870 anyway"), pick_mac, "only with macOS first: {said}");
+        // Windows encrypted by BitLocker is said on the same screen, and only then
+        let plain = st.canvas.png();
+        st.app.backend.sh.set(|s| s.disks.iter_mut().flat_map(|d| &mut d.parts).for_each(|p| p.fs = "BitLocker".into()));
+        st.settle();
+        assert_ne!(plain, st.canvas.png());
     }
 }
 
