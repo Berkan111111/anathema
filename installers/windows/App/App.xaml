@@ -23,23 +23,34 @@
             <SolidColorBrush x:Key="RedDarkBrush" Color="#AB1016" />
             <SolidColorBrush x:Key="OnRedBrush" Color="#FFF6F3" />
 
-            <!-- DESIGN.md 2.2 typefaces. The bold Pixelify Sans is its own file; the list gives two names for it. -->
-            <FontFamily x:Key="SysFont">ms-appx:///Assets/Fonts/PixelifySans.ttf#Pixelify Sans</FontFamily>
-            <FontFamily x:Key="SysFontBold">ms-appx:///Assets/Fonts/PixelifySans-600.ttf#Pixelify Sans SemiBold, ms-appx:///Assets/Fonts/PixelifySans-600.ttf#Pixelify Sans</FontFamily>
+            <!-- DESIGN.md 2.2 typefaces. Piazzolla for everything people read, condensed EB Garamond for headlines,
+                 Pixelify Sans only as decoration. Each weight is its own file; the list gives two names for the bold one. -->
+            <FontFamily x:Key="SysFont">ms-appx:///Assets/Fonts/Piazzolla-Regular.ttf#Piazzolla</FontFamily>
+            <FontFamily x:Key="SysFontBold">ms-appx:///Assets/Fonts/Piazzolla-SemiBold.ttf#Piazzolla SemiBold, ms-appx:///Assets/Fonts/Piazzolla-SemiBold.ttf#Piazzolla</FontFamily>
+            <FontFamily x:Key="PixelFont">ms-appx:///Assets/Fonts/PixelifySans-600.ttf#Pixelify Sans SemiBold, ms-appx:///Assets/Fonts/PixelifySans-600.ttf#Pixelify Sans</FontFamily>
             <FontFamily x:Key="VoiceFont">ms-appx:///Assets/Fonts/EBGaramondCond.ttf#EB Garamond Cond</FontFamily>
             <FontFamily x:Key="MonoFont">ms-appx:///Assets/Fonts/MartianMono.ttf#Martian Mono SemiExpanded</FontFamily>
 
-            <!-- Text: system voice (Pixelify Sans, ligatures off) -->
+            <!-- Text: system voice (Piazzolla) -->
             <Style x:Key="SysBase" TargetType="TextBlock">
                 <Setter Property="FontFamily" Value="{StaticResource SysFont}" />
-                <Setter Property="Typography.StandardLigatures" Value="False" />
-                <Setter Property="Typography.ContextualLigatures" Value="False" />
                 <Setter Property="TextWrapping" Value="Wrap" />
                 <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
             </Style>
-            <Style x:Key="SysBrand" TargetType="TextBlock" BasedOn="{StaticResource SysBase}">
-                <Setter Property="FontFamily" Value="{StaticResource SysFontBold}" />
+            <!-- Decoration (Pixelify Sans, ligatures off): the name, window titles, step numbers. Never under 19. -->
+            <Style x:Key="PixelBase" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{StaticResource PixelFont}" />
                 <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="FontSize" Value="19" />
+                <Setter Property="Typography.StandardLigatures" Value="False" />
+                <Setter Property="Typography.ContextualLigatures" Value="False" />
+                <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
+            </Style>
+            <Style x:Key="PixelCaption" TargetType="TextBlock" BasedOn="{StaticResource PixelBase}" />
+            <Style x:Key="PixelNumber" TargetType="TextBlock" BasedOn="{StaticResource PixelBase}">
+                <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+            </Style>
+            <Style x:Key="SysBrand" TargetType="TextBlock" BasedOn="{StaticResource PixelBase}">
                 <Setter Property="FontSize" Value="21" />
             </Style>
             <Style x:Key="SysCaption" TargetType="TextBlock" BasedOn="{StaticResource SysBase}">
@@ -72,18 +83,14 @@
                 <Setter Property="FontFamily" Value="{StaticResource SysFontBold}" />
                 <Setter Property="FontWeight" Value="SemiBold" />
                 <Setter Property="FontSize" Value="17" />
-                <Setter Property="Typography.StandardLigatures" Value="False" />
-                <Setter Property="Typography.ContextualLigatures" Value="False" />
             </Style>
             <Style x:Key="LinkText" TargetType="TextBlock">
                 <Setter Property="FontFamily" Value="{StaticResource SysFont}" />
                 <Setter Property="FontSize" Value="15" />
                 <Setter Property="TextDecorations" Value="Underline" />
-                <Setter Property="Typography.StandardLigatures" Value="False" />
-                <Setter Property="Typography.ContextualLigatures" Value="False" />
             </Style>
 
-            <!-- Text: our voice (EB Garamond Cond), line height = round(size x 1.17) -->
+            <!-- Text: our voice. Headlines in EB Garamond Cond (line height size x 1.17), sentences in Piazzolla -->
             <Style x:Key="VoiceBase" TargetType="TextBlock">
                 <Setter Property="FontFamily" Value="{StaticResource VoiceFont}" />
                 <Setter Property="TextWrapping" Value="Wrap" />
@@ -104,27 +111,32 @@
                 <Setter Property="FontSize" Value="30" />
                 <Setter Property="LineHeight" Value="35" />
             </Style>
-            <Style x:Key="VoiceItem" TargetType="TextBlock" BasedOn="{StaticResource VoiceBase}">
-                <Setter Property="FontSize" Value="24" />
-                <Setter Property="LineHeight" Value="28" />
+            <!-- MaxHeight: with a bigger text size set in Windows the lines grow instead of running into each other -->
+            <Style x:Key="ReadBase" TargetType="TextBlock" BasedOn="{StaticResource VoiceBase}">
+                <Setter Property="FontFamily" Value="{StaticResource SysFont}" />
+                <Setter Property="LineStackingStrategy" Value="MaxHeight" />
             </Style>
-            <Style x:Key="VoiceTitle" TargetType="TextBlock" BasedOn="{StaticResource VoiceBase}">
-                <Setter Property="FontSize" Value="22" />
+            <Style x:Key="VoiceItem" TargetType="TextBlock" BasedOn="{StaticResource ReadBase}">
+                <Setter Property="FontSize" Value="19" />
                 <Setter Property="LineHeight" Value="26" />
-                <Setter Property="Foreground" Value="{StaticResource Ink2Brush}" />
-                <Setter Property="MaxWidth" Value="640" />
-                <Setter Property="HorizontalAlignment" Value="Left" />
             </Style>
-            <Style x:Key="VoiceBody" TargetType="TextBlock" BasedOn="{StaticResource VoiceBase}">
-                <Setter Property="FontSize" Value="20" />
-                <Setter Property="LineHeight" Value="23" />
-                <Setter Property="Foreground" Value="{StaticResource Ink2Brush}" />
-                <Setter Property="MaxWidth" Value="640" />
-                <Setter Property="HorizontalAlignment" Value="Left" />
-            </Style>
-            <Style x:Key="VoiceSmall" TargetType="TextBlock" BasedOn="{StaticResource VoiceBase}">
+            <Style x:Key="VoiceTitle" TargetType="TextBlock" BasedOn="{StaticResource ReadBase}">
                 <Setter Property="FontSize" Value="18" />
-                <Setter Property="LineHeight" Value="21" />
+                <Setter Property="LineHeight" Value="24" />
+                <Setter Property="Foreground" Value="{StaticResource Ink2Brush}" />
+                <Setter Property="MaxWidth" Value="640" />
+                <Setter Property="HorizontalAlignment" Value="Left" />
+            </Style>
+            <Style x:Key="VoiceBody" TargetType="TextBlock" BasedOn="{StaticResource ReadBase}">
+                <Setter Property="FontSize" Value="16" />
+                <Setter Property="LineHeight" Value="22" />
+                <Setter Property="Foreground" Value="{StaticResource Ink2Brush}" />
+                <Setter Property="MaxWidth" Value="640" />
+                <Setter Property="HorizontalAlignment" Value="Left" />
+            </Style>
+            <Style x:Key="VoiceSmall" TargetType="TextBlock" BasedOn="{StaticResource ReadBase}">
+                <Setter Property="FontSize" Value="15" />
+                <Setter Property="LineHeight" Value="20" />
                 <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
                 <Setter Property="MaxWidth" Value="640" />
                 <Setter Property="HorizontalAlignment" Value="Left" />
