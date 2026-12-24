@@ -1871,3 +1871,70 @@ fn the_warning_is_on_the_screen_at_1280_by_800() {
     let button = st.widget("Start over…").expect("on the screen");
     assert!(button.y + button.h < 800.0, "{} {}", button.y, button.h);
 }
+
+/// Whether some text on the screen contains `part`.
+fn says(st: &Stage, part: &str) -> bool {
+    st.app.last_widgets.iter().any(|w| w.label.contains(part))
+}
+
+/// No fixed list of what doesn't work: no window of limitations, and the warning points to "Check this PC".
+#[test]
+fn the_welcome_page_gives_advice_and_no_list_of_what_does_not_work() {
+    let st = stage("speed=900");
+    assert!(st.widget("Known limitations").is_none(), "the link is gone");
+    assert!(says(&st, "Use a drive you can spare and back up first"));
+    assert!(says(&st, "Only run software you trust, and keep private things off this system"));
+    assert!(says(&st, "“Check this PC” says what was found for this PC"));
+    for old in ["Wi-Fi and sound are limited", "Animations and games", "won’t start"] {
+        assert!(!says(&st, old), "{old}");
+    }
+    assert!(says(&st, "which is erased, or 113 GB of free space beside another system"));
+}
+
+/// The erase question. The look for other systems leaves the drive being erased out, and the simulator's plain scenario
+/// finds nothing although its drives list Windows and Ubuntu.
+fn erase_question(st: &mut Stage) {
+    to_disk_screen(st);
+    assert!(st.click("500 GB Samsung drive"));
+    press_install(st);
+    assert!(matches!(st.app.dialog, Dialog::Erase(_)));
+    st.settle();
+}
+
+#[test]
+fn no_other_system_is_not_said_while_a_drive_names_one() {
+    let mut st = stage("speed=900");
+    erase_question(&mut st);
+    assert!(says(&st, "Everything on it will be deleted for good") || st.widget("Erase and install").is_some());
+    assert!(!says(&st, "No other system was found"), "Windows and Ubuntu are listed");
+}
+
+#[test]
+fn no_other_system_is_said_when_no_drive_names_one() {
+    let mut st = stage("speed=900");
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    to_disk_screen(&mut st);
+    st.app.backend.sh.set(|s| s.disks.iter_mut().for_each(|d| d.systems.clear()));
+    assert!(st.click("500 GB Samsung drive"));
+    press_install(&mut st);
+    st.settle();
+    assert!(says(&st, "No other system was found on this PC."));
+}
+
+/// After erasing, what was on that drive is gone: only the other drives count.
+#[test]
+fn after_erasing_only_the_other_drives_count_for_no_other_system() {
+    let disk = |id: &str, systems: &[&str], refusal: Option<Refusal>| {
+        let mut st = stage("speed=900");
+        to_disk_screen(&mut st);
+        let mut d = st.app.backend.state(|s| s.disks[0].clone());
+        (d.id, d.systems, d.refusal, d.unrecognised) = (id.into(), systems.iter().map(|s| s.to_string()).collect(), refusal, false);
+        d
+    };
+    let (target, other) = (disk("a", &["Windows"], None), disk("b", &[], None));
+    assert!(lists_another_system(&[target.clone(), other.clone()], None, None), "before the erase Windows is there");
+    assert!(!lists_another_system(&[target.clone(), other], Some("a"), None));
+    assert!(lists_another_system(&[target.clone(), disk("b", &["Ubuntu"], None)], Some("a"), None));
+    assert!(!lists_another_system(&[disk("u", &["Anathema installer"], Some(Refusal::BootMedium))], None, None));
+    assert!(!lists_another_system(&[disk("a", &["macOS (Anathema)", UNFINISHED], None)], None, Some("a")), "our own");
+}

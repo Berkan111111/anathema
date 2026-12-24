@@ -682,7 +682,7 @@ impl Ui {
             rows.push(note(false, &n));
         }
         if found {
-            rows.push(note(true, "Early research software. Graphics, Wi-Fi and sound are limited. It needs an Intel 4th to 10th generation processor. AMD Ryzen is experimental. Intel 11th generation and newer do not work yet."));
+            rows.push(note(true, "Early research software. Install macOS on a drive you can spare and back up first. Only run software you trust, and keep private things off that system. “Check this PC” in the installer says what was found for your PC."));
         } else {
             rows.push(note(true, "A part of this app is missing. Download the installer again."));
             let l = link("Open the download page");

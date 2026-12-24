@@ -46,7 +46,6 @@ pub enum Dialog {
     Keyboard,
     /// the time zone, region or language list
     Pick(Pick),
-    Limits,
     About,
     Disagree,
     /// the drive about to be erased
@@ -94,7 +93,6 @@ pub enum Act {
     NetJoin,
     Rescan,
     Keyboard,
-    Limits,
     ChooseAgain,
     Size,
     About,
@@ -429,7 +427,6 @@ impl App {
                 self.kb_filter.clear();
                 self.open(Dialog::Keyboard, now);
             }
-            Act::Limits => self.open(Dialog::Limits, now),
             Act::Size => self.open(Dialog::Size, now),
             Act::About => self.open(Dialog::About, now),
             Act::ChooseAgain => {
@@ -936,32 +933,6 @@ impl App {
             Dialog::None => {}
             Dialog::Keyboard => self.keyboard_dialog(ctx, escape),
             Dialog::Pick(what) => self.pick_dialog(ctx, what, escape),
-            Dialog::Limits => {
-                let mut close = escape;
-                let limits = self.snap.hw.limitations.clone();
-                w::modal(ctx, "limits", "What does not work yet", 520.0, |ui| {
-                    let fallback = ["The desktop uses software rendering, so graphics are slow.", "Wi-Fi, Bluetooth and sound do not work on most PCs.", "Most Ethernet adapters are untested.", "Spotlight has no search window and speech is silent.", "Apple Account services do not work."];
-                    let list: Vec<String> = if limits.is_empty() { fallback.iter().map(|s| s.to_string()).collect() } else { limits.iter().map(|l| format!("{}.", l.replace('`', "").trim_end_matches('.'))).collect() };
-                    ui.spacing_mut().item_spacing.y = S8;
-                    for l in &list {
-                        bullet(ui, l);
-                    }
-                    ui.add_space(S4);
-                    w::notice(ui, Tone::Warn, "", "Use a test account and keep personal data off this system. The loader is unsigned, and some macOS protections are incomplete.", |_| {});
-                    buttons(ui, &mut |ui| {
-                        let r = w::button(ui, Btn::Primary, "Close", true);
-                        if self.take_focus("Close") {
-                            r.request_focus();
-                        }
-                        if r.clicked() {
-                            close = true;
-                        }
-                    });
-                });
-                if close {
-                    self.dialog = Dialog::None;
-                }
-            }
             Dialog::About => {
                 let mut close = escape;
                 let (v, t) = (self.snap.versions.clone(), self.snap.translator.clone());
@@ -1065,7 +1036,10 @@ impl App {
                         w::para(ui, Type::Body, INK, format!("Remember: {} The drive is erased all the same.", warn.short));
                     }
                     w::para(ui, Type::Body, INK2, "This can’t be undone, and it starts as soon as you confirm. No other drive is touched.");
-                    w::para(ui, Type::Body, INK2, after_line(&self.snap.other, self.start_choice));
+                    if let Some(line) = after_line(&self.snap.other, self.start_choice, &self.snap.disks) {
+                        let rect = ui.scope(|ui| w::para(ui, Type::Body, INK2, &line)).response.rect;
+                        w::status(ui, &line, rect);
+                    }
                     });
                     buttons(ui, &mut |ui| {
                         // the safe choice is the default and sits on the right (5.13)
@@ -1123,7 +1097,10 @@ impl App {
                         Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and the rest is working space while installing, which is free again afterwards.", human_size(region.size), human_size(l.macos))),
                         None => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}.", human_size(region.size))),
                     };
-                    w::para(ui, Type::Body, INK2, after_line(&self.snap.other, self.start_choice));
+                    if let Some(line) = after_line(&self.snap.other, self.start_choice, &self.snap.disks) {
+                        let rect = ui.scope(|ui| w::para(ui, Type::Body, INK2, &line)).response.rect;
+                        w::status(ui, &line, rect);
+                    }
                     if let Some(warn) = self.wont_start() {
                         w::para(ui, Type::Body, INK, format!("Remember: {} The installation goes ahead all the same.", warn.short));
                     }
@@ -1329,7 +1306,7 @@ impl App {
                         BootMove::Plan(plan) => {
                             w::scroll_body(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = S4;
-                            for f in &plan.found {
+                            for f in plan.found.iter().filter(|l| l.as_str() != NO_OTHER_SYSTEM || !lists_another_system(&self.snap.disks, None, Some(&disk.id))) {
                                 w::para(ui, Type::Body, INK, f.as_str());
                             }
                             if !plan.list.is_empty() {
@@ -1458,7 +1435,7 @@ impl App {
                 Dialog::Disagree => "Read it again",
                 Dialog::Stop => "Keep installing",
                 Dialog::Keyboard | Dialog::Pick(_) => "Search",
-                Dialog::Limits | Dialog::About => "Close",
+                Dialog::About => "Close",
                 Dialog::Size => "Done",
                 Dialog::StartOver(_) if self.start_over_asked => "Close",
                 _ => "Cancel",
@@ -1520,15 +1497,16 @@ fn ask_choice(ui: &mut Ui, start: &mut Start) {
     }
 }
 
-/// What the last confirmation says about which system will start.
-fn after_line(other: &OtherSystem, start: Start) -> String {
-    match (other, start) {
+/// What the last confirmation says about which system will start. Nothing when nothing true can be said.
+fn after_line(other: &OtherSystem, start: Start, disks: &[Disk]) -> Option<String> {
+    Some(match (other, start) {
         (OtherSystem::Named { name, .. }, Start::Other) => format!("Afterwards this PC starts {name}. macOS is in the boot menu."),
         (OtherSystem::Named { name, .. }, Start::MacOs) => format!("Afterwards this PC starts macOS. {name} is in the boot menu. {}", anyway_line(name)),
         (OtherSystem::Unclear { .. }, Start::Other) => "Anathema’s start menu will ask at every start.".to_string(),
         (OtherSystem::Unclear { .. }, Start::MacOs) => "Afterwards this PC starts macOS.".to_string(),
-        _ => "No other system was found on this PC.".to_string(),
-    }
+        (OtherSystem::None, _) if !lists_another_system(disks, None, None) => NO_OTHER_SYSTEM.to_string(),
+        _ => return None,
+    })
 }
 
 pub fn bullet(ui: &mut Ui, s: &str) {

@@ -37,7 +37,7 @@ impl App {
     pub(crate) fn foot(&self) -> Foot {
         let s = &self.snap;
         match self.screen {
-            Screen::Welcome => Foot::default().link("Known limitations", Act::Limits).button(Btn::Primary, "Begin", true, Act::Next),
+            Screen::Welcome => Foot::default().button(Btn::Primary, "Begin", true, Act::Next),
             Screen::Network => match &self.net_view {
                 NetView::Manual => Foot::default().back(true).button(Btn::Primary, "Use these settings", true, Act::NetApplyManual),
                 NetView::Password(net) => {
@@ -125,7 +125,9 @@ impl App {
         w::text_nowrap(ui, Type::SysHeading, INK, "Before you begin");
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
-            bullet(ui, &format!("One internal drive of {} GB or more, which is erased. You choose which one. Nothing is changed until you confirm.", smallest_drive_gb()));
+            let drive = format!("An internal drive: one of {} GB or more, which is erased, or {} of free space beside another system. You choose. Nothing is changed until you confirm.", smallest_drive_gb(), human_size(REGION_MIN));
+            let rect = ui.scope(|ui| bullet(ui, &drive)).response.rect;
+            w::status(ui, &drive, rect);
             if self.snap.media.is_some() {
                 bullet(ui, "No internet connection is needed: this USB drive has a copy of macOS. Keep it plugged in until that has been copied.");
             } else {
@@ -133,7 +135,7 @@ impl App {
             }
             bullet(ui, &format!("{}. A few questions first, then it works on its own.", upper_first(typical)));
         });
-        w::notice(ui, Tone::Warn, "", "Early research software. Animations and games may be slow. Wi-Fi and sound are limited. On some PCs macOS won’t start.", |_| {});
+        told(ui, Tone::Warn, "", WELCOME_WARNING);
     }
 
     pub(crate) fn keyboard_dialog(&mut self, ctx: &egui::Context, escape: bool) {
@@ -1399,12 +1401,14 @@ impl App {
         }
         // What to do if the PC does not start macOS, what may start from now on, and where help is: high enough to be
         // read without scrolling. Beside another system the text above has already said what may start.
-        let after = if i.outcome.is_some() || matches!(i.place, Place::Beside(_)) { "" } else { " No other system was found on this PC." };
+        let erased = i.disk.as_ref().map(|d| d.id.as_str());
+        let alone = i.outcome.is_none() && !matches!(i.place, Place::Beside(_)) && !lists_another_system(&self.snap.disks, erased, None);
+        let after = if alone { format!(" {NO_OTHER_SYSTEM}") } else { String::new() };
         let first = format!("If macOS doesn’t start, try this first: turn off Resize BAR. {RESIZE_BAR_WHERE}");
         let laptop = if self.snap.hw.laptop { format!(" {LAPTOP_TIP}") } else { String::new() };
         told(ui, Tone::Note, "", &format!("{first} {SCREENS_TIP}{laptop}"));
         let reminder = format!("If that isn’t it: switch the PC on again and press its boot-menu key as it starts (F12 on most PCs; F8, F9, F11 or Esc on others), then choose this drive.{after} Still stuck? Take a photo of the screen and ask in the Anathema Discord: discord.gg/ZSQxYC8RT7.");
-        w::notice(ui, Tone::Note, "", &reminder, |_| {});
+        told(ui, Tone::Note, "", &reminder);
         if let Some(Ok(_)) = &i.log_copy {
             w::para(ui, Type::Small, INK2, "A copy of the log is on the installer’s USB drive, in the folder called logs. It has no passwords in it.");
         }
@@ -1421,6 +1425,9 @@ impl App {
 const RESIZE_BAR_WHERE: &str = "It is in the PC’s setup screen (BIOS), and may also be called Re-Size BAR or Smart Access Memory. If macOS still stops, turn off Above 4G Decoding too.";
 /// A drive card narrower than this (a 640 by 480 screen) keeps the model on one line.
 const WRAP_FROM: f32 = 320.0;
+
+/// No list of what works and what doesn't: it would be out of date. "Check this PC" looks at the PC itself.
+pub const WELCOME_WARNING: &str = "Early research software. Use a drive you can spare and back up first. Only run software you trust, and keep private things off this system. “Check this PC” says what was found for this PC.";
 
 pub const SCREENS_TIP: &str = "Tip: some PCs only start with one screen. If more than one is connected, leave only one plugged in.";
 pub const LAPTOP_TIP: &str = "A laptop’s own keyboard and touchpad may not work in macOS. Have a USB keyboard and mouse ready.";

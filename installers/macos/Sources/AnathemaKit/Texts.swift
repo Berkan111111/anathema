@@ -23,7 +23,7 @@ public enum Texts {
         "An administrator account. macOS asks for your password once, when the drive is written.",
         "An internet connection. The installer is about 150 MB.",
     ]
-    public static let earlyResearch = "Early research software. Graphics, Wi-Fi and sound are limited. It needs an Intel 4th to 10th generation processor. AMD Ryzen is experimental. Intel 11th generation and newer do not work yet."
+    public static let earlyResearch = "Early research software. Install macOS on a drive you can spare and back up first. Only run software you trust, and keep private things off that system. “Check this PC” in the installer says what was found for your PC."
     public static let helperMissing = "A part of this app is missing. Download the installer again."
     public static let openDownloadPage = "Open the download page"
     public static let begin = "Begin"

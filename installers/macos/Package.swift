@@ -12,7 +12,7 @@ let package = Package(
     targets: [
         .target(
             name: "AnathemaKit",
-            resources: [.copy("Resources/compat.json"), .copy("Resources/limits.json")]
+            resources: [.copy("Resources/compat.json")]
         ),
         .target(
             name: "AnathemaUI",
