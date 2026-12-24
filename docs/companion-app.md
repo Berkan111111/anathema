@@ -33,7 +33,7 @@ The pages are one list, `Pane.all` in `Pages.swift`. View > Make Text Bigger (Co
 
 Both go through `Scrubber.swift`, which removes serial numbers, UUIDs, the values of an optional Mac identity, user, computer and network names, hardware and IP addresses, email addresses, home paths and drive names. It cuts out the values this PC knows about itself and uses patterns for the rest. Patterns cannot know every private word in a free text log, so the person can read everything first.
 
-The two logs on the boot partition can only be read by root. The app asks the helper (`export-logs`), which copies those two files into `/Library/Anathema/Updates/logs/`, readable by the asking account alone, and the app removes them after reading. **This relaxes a check:** before, only root could read them. Now any program of an admin account can ask for them without a password.
+The two logs on the boot partition can only be read by root. The app asks the helper (`export-logs`), which **cleans them while they are still root's alone** (`crates/anathema-update/src/clean.rs`, the same rules as `Scrubber.swift`), writes the cleaned copies into `/Library/Anathema/Updates/logs/`, readable by the asking account alone, and the app cleans them once more and removes them. A program of an admin account can so get the cleaned logs without a password. It never gets the raw ones. Cleaning goes by patterns and by this PC's names and serial numbers, so a private word in free text can slip through.
 
 There is no settings sprawl. The only setting is the update check switch.
 

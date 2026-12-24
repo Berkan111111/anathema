@@ -21,6 +21,9 @@ impl Paths {
     fn abs(&self, p: &str) -> PathBuf {
         self.root.join(p.trim_start_matches('/'))
     }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
     pub fn requests(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/requests")
     }

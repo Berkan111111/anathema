@@ -34,6 +34,8 @@ pub struct Updater<'a> {
     pub paths: Paths,
     pub key: VerifyingKey,
     pub esp: &'a dyn EspOpener,
+    /// This PC's serial numbers, to cut out of exported logs.
+    pub serials: &'a dyn Fn() -> Vec<String>,
     /// this boot's id: an update is confirmed by a later boot, never by the one that installed it
     pub session: String,
     /// the running macOS build (kern.osversion), empty when unknown
@@ -251,7 +253,7 @@ impl Target {
 
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only, serials: &crate::clean::system_serials }
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
