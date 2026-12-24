@@ -35,10 +35,13 @@ pub const V_HEADLINE: f64 = 52.0;
 pub const V_HEADLINE_SMALL: f64 = 38.0;
 pub const V_LEAD: f64 = 34.0;
 pub const V_STATE: f64 = 30.0;
-pub const V_ITEM: f64 = 24.0;
-pub const V_TITLE: f64 = 22.0;
-pub const V_BODY: f64 = 20.0;
-pub const V_SMALL: f64 = 18.0;
+/// From here down "what we say" is Piazzolla. Condensed Garamond is for headlines, `V_STATE` and up.
+pub const V_ITEM: f64 = 19.0;
+pub const V_TITLE: f64 = 18.0;
+pub const V_BODY: f64 = 16.0;
+pub const V_SMALL: f64 = 15.0;
+/// Pixelify Sans is decoration only, and never smaller than this.
+pub const PIXEL: f64 = 19.0;
 pub const MONO: f64 = 12.0;
 
 /// Set once at start when the desktop asks for high contrast: `line` is swapped for `ink` (DESIGN.md 8, 9.3).
@@ -58,18 +61,26 @@ fn line_color() -> u32 {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Face {
-    /// Pixelify Sans: what the system says (titles, buttons, chips, labels)
+    /// Piazzolla: what the system says (dialog titles, buttons, chips, labels)
     Sys,
-    /// EB Garamond Cond: what we say
+    /// what we say: EB Garamond Cond for headlines, Piazzolla for sentences (by size)
     Voice,
+    /// Pixelify Sans: decoration only (window titles, the name, step numbers)
+    Pixel,
     /// Martian Mono: ids and paths
     Mono,
 }
 
-fn family(f: Face) -> &'static str {
+/// Whether this is a headline in Garamond rather than a sentence in Piazzolla.
+fn headline(face: Face, px: f64) -> bool {
+    face == Face::Voice && px >= V_STATE
+}
+
+fn family(f: Face, px: f64) -> &'static str {
     match f {
-        Face::Sys => "Pixelify Sans",
-        Face::Voice => "EB Garamond Cond",
+        Face::Voice if headline(f, px) => "EB Garamond Cond",
+        Face::Sys | Face::Voice => "Piazzolla",
+        Face::Pixel => "Pixelify Sans",
         Face::Mono => "Martian Mono, Martian Mono SemiExpanded",
     }
 }
@@ -81,14 +92,15 @@ fn needs_tall_lines(s: &str) -> bool {
 
 pub fn attrs(face: Face, px: f64, bold: bool, color: u32) -> pango::AttrList {
     let l = pango::AttrList::new();
-    l.insert(pango::AttrString::new_family(family(face)));
+    l.insert(pango::AttrString::new_family(family(face, px)));
     l.insert(pango::AttrSize::new_size_absolute((px * pango::SCALE as f64) as i32));
     if bold {
         l.insert(pango::AttrInt::new_weight(pango::Weight::Semibold));
     }
     let c = |v: u32| (v as u16) * 257;
     l.insert(pango::AttrColor::new_foreground(c((color >> 16) & 0xff), c((color >> 8) & 0xff), c(color & 0xff)));
-    if face != Face::Voice {
+    // Pixelify draws "fi" as "A"; machine text must show every character as it is
+    if matches!(face, Face::Pixel | Face::Mono) {
         l.insert(pango::AttrFontFeatures::new("liga=0, clig=0"));
     }
     l
@@ -96,7 +108,7 @@ pub fn attrs(face: Face, px: f64, bold: bool, color: u32) -> pango::AttrList {
 
 fn with_line_height(l: pango::AttrList, face: Face, px: f64, s: &str) -> pango::AttrList {
     if face == Face::Voice {
-        let k = if needs_tall_lines(s) { 1.4 } else { 1.17 };
+        let k = if needs_tall_lines(s) { 1.4 } else if headline(face, px) { 1.17 } else { 1.35 };
         l.insert(pango::AttrInt::new_line_height_absolute(((px * k).round() as i32) * pango::SCALE));
     }
     l
@@ -351,7 +363,7 @@ pub enum Kind {
     Danger,
 }
 
-/// Pixelify Sans draws "fi" as "A". The stylesheet cannot turn that off for a label, an attribute can.
+/// Keeps every letter its own glyph in buttons and links, as before.
 fn no_ligatures(l: &gtk::Label) {
     let a = pango::AttrList::new();
     a.insert(pango::AttrFontFeatures::new("liga=0, clig=0"));
@@ -678,7 +690,7 @@ pub fn numbered_steps(steps: &[String]) -> gtk::Box {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
     for (i, t) in steps.iter().enumerate() {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let n = text(&format!("{:02}", i + 1), Face::Sys, SYS_BODY, true, MUTED);
+        let n = text(&format!("{:02}", i + 1), Face::Pixel, PIXEL, true, MUTED);
         n.set_wrap(false);
         n.set_size_request(32, -1);
         n.set_valign(gtk::Align::Start);
