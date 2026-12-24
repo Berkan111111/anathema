@@ -51,5 +51,6 @@ git add -A .gitmodules .github AGENTS.md CONTRIBUTING.md THIRD_PARTY.md crates d
 git update-index --add --cacheinfo "160000,$pin,tools/m27/kext"
 git commit -q -m "drivers: tools/m27/kext is now the anathema-drivers submodule"
 git branch -q -D move-drivers-split
+mkdir -p tools/m27/kext # empty, as a clone without the submodule has it
 echo "drivers: $drivers branch agent/move-drivers at $pin"
 echo "main:    $(git rev-parse HEAD)"
