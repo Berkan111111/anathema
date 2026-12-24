@@ -23,8 +23,13 @@ The drivers in `tools/m27/kext` are their own repository, [anathema-drivers](htt
 
 ```sh
 git clone --recurse-submodules https://github.com/summythq/anathema
-git submodule update --init     # in a clone you already have, and after a pull
+# in a clone you already have:
+git pull && { [ ! -d tools/m27/kext ] || [ -e tools/m27/kext/.git ] || mv tools/m27/kext ../kext-leftovers; } && git submodule update --init
 ```
+
+The first time after the drivers moved, that keeps what an old checkout leaves in the folder (build output, your own
+files) in `../kext-leftovers` instead of deleting it. Every worktree needs `git submodule update --init` once. To go
+back to a branch from before the move: `git submodule deinit -f tools/m27/kext`, then switch.
 
 To change a driver, commit inside `tools/m27/kext` on a branch and open the pull request in anathema-drivers. After it is merged, the new pin is committed here with `git add tools/m27/kext`.
 

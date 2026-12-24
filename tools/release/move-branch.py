@@ -48,9 +48,15 @@ def ancestor(x, y):
     return git("merge-base", "--is-ancestor", x, y, ok=True).returncode == 0
 
 
+def kind(commit):
+    """what the folder is in a commit: tree, or commit (the submodule, whose object may not be here)"""
+    out = git("ls-tree", commit, "--", FOLDER).split()
+    return out[1] if out else None
+
+
 new = rev(a.new + "^{commit}")
 branch = rev(a.branch + "^{commit}")
-if git("cat-file", "-t", f"{new}:{FOLDER}") != "commit":
+if kind(new) != "commit":
     fail(f"{a.new} does not have the move yet")
 if a.old:
     old = rev(a.old + "^{commit}")
@@ -59,7 +65,7 @@ else:
     if not moved:
         fail("cannot tell which commit moved the drivers, give --old")
     old = rev(moved[-1] + "^1")
-if git("cat-file", "-t", f"{branch}:{FOLDER}") != "tree":
+if kind(branch) != "tree":
     fail(f"{a.branch} has the move already")
 gitmodules = rev(f"{new}:.gitmodules")
 new_pin = rev(f"{new}:{FOLDER}")
@@ -68,14 +74,36 @@ if git("cat-file", "-e", f"{new_pin}^{{commit}}", ok=True).returncode:
     git("fetch", "-q", drivers, new_pin)
 
 splits = {}
+# one split of the old main's history, then each commit of the branch's fork points is looked up in it
+everything = None
+
+
+def key_of(commit, tree):
+    return git("show", "-s", "--format=%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B", commit) + "\0" + tree
 
 
 def split_of(commit):
-    """the drivers' history up to a commit of the old main, made the way the move made it"""
-    if commit not in splits:
+    """the drivers' history up to a commit of the old main, as the move made it"""
+    global everything
+    if commit in splits:
+        return splits[commit]
+    if everything is None:
+        print("splitting the old main's history (a minute or two)", flush=True)
+        tip = git("subtree", "split", f"--prefix={FOLDER}", old)
+        everything = {}
+        log = git("log", "--format=%H%x00%T%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B%x01", tip)
+        for entry in log.split("\x01"):
+            if entry.strip():
+                sha, tree, rest = entry.lstrip("\n").split("\0", 2)
+                everything[rest.rstrip("\n") + "\0" + tree] = sha
+    tree = rev(f"{commit}:{FOLDER}")
+    last = git("log", "-1", "--format=%H", commit, "--", FOLDER)
+    found = everything.get(key_of(last, tree).replace("\n\0", "\0"))
+    if not found:
         print(f"splitting the history up to {commit[:9]} (a minute or two)", flush=True)
-        splits[commit] = git("subtree", "split", f"--prefix={FOLDER}", commit)
-    return splits[commit]
+        found = git("subtree", "split", f"--prefix={FOLDER}", commit)
+    splits[commit] = found
+    return found
 
 
 index = tempfile.mkdtemp() + "/index"
@@ -162,9 +190,9 @@ for commit, *parents in commits:
 tip_kext, tip_main = kext[branch], main[branch]
 
 
-def merge(ours_, theirs, repo_drivers):
+def merge(ours_, theirs, fork=None):
     """tree of a merge and the paths that conflict"""
-    r = git("merge-tree", "--write-tree", "--no-messages", "--name-only", ours_, theirs, ok=True)
+    r = git("merge-tree", "--write-tree", "--no-messages", "--name-only", *([f"--merge-base={fork}"] if fork else []), ours_, theirs, ok=True)
     lines = r.stdout.decode().split("\n")
     if r.returncode not in (0, 1):
         fail(r.stderr.decode())
@@ -178,12 +206,14 @@ if ancestor(tip_kext, new_pin):
 elif ancestor(new_pin, tip_kext):
     final_kext = tip_kext
 else:
-    tree, conflicts = merge(new_pin, tip_kext, True)
+    tree, conflicts = merge(new_pin, tip_kext)
     if conflicts:
         fail("the drivers have real conflicts with the new main: " + ", ".join(conflicts))
     final_kext = git("commit-tree", tree, "-p", new_pin, "-p", tip_kext, data=f"merge {a.branch.split('/')[-1]} with the drivers of the new main\n".encode())
 # the main repository: the branch with the new main, the pin chosen above
-tree, conflicts = merge(new, tip_main, False)
+# against the last commit of the old main that the branch has
+fork = git("merge-base", old, branch)
+tree, conflicts = merge(new, tip_main, fork)
 other = [c for c in conflicts if c != FOLDER and not c.startswith(FOLDER + "~")]
 if other:
     fail("real conflicts with the new main: " + ", ".join(other))
@@ -203,7 +233,7 @@ def files(commit, path=None):
     return {e.split("\t", 1)[1]: e.split("\t", 1)[0] for e in out.split("\0") if e}
 
 
-base = git("merge-base", old, branch)
+base = fork
 was, has, got, newer = files(base), files(branch), files(final_main), files(new)
 k_was = files(f"{base}:{FOLDER}")
 k_has = files(f"{branch}:{FOLDER}")
