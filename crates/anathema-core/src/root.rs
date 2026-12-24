@@ -343,7 +343,11 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     let all = layers(&ctx.out.join("inputs"))?;
     let mut wanted = aot_list(mode);
     // test-only `list:FILE` stays exactly what the file names
-    let linked = if mode.starts_with("list:") { Vec::new() } else { other_names(&all, &wanted) };
+    let mut linked = if mode.starts_with("list:") { Vec::new() } else { other_names(&all, &wanted) };
+    // the keep list wins here too: a program left out on purpose does not come back under another name of it
+    if mode == "all" {
+        linked.retain(|(name, _)| !KEEP.lines().any(|l| l.split('\t').next() == Some(name.as_str())));
+    }
     let mut required: HashSet<String> = if mode.starts_with("list:") { HashSet::new() } else { aot_list("minimal") };
     for (name, listed) in linked {
         if all[&name].src.head(4096).is_ok_and(|h| slice_of(&h) == Slice::ArmOnly) {
