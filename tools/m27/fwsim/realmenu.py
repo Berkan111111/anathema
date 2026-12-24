@@ -176,13 +176,9 @@ class Pc:
                             keys.send(pick.encode())
                             self.pressed = said
                     elif waits and letter == "3" and getattr(self, "pressed", "") != said:
-                        direct = next((m[1] for l in now if (m := re.match(r"(?:> )?(\d)  .* without restarting", l))), None)
-                        if direct:
-                            keys.send(direct.encode())
-                            self.pressed = said
-                        else:
-                            self.end(parts[-1], "W", now)
-                            return
+                        # its number where the menu waits after a return: the text console may not have the whole line yet
+                        keys.send(b"3")
+                        self.pressed = said
                     elif waits and letter == "e" and getattr(self, "pressed", "") != said:
                         keys.send(b"\r")
                         self.pressed = said
