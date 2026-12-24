@@ -216,15 +216,17 @@ else:
 fork = git("merge-base", old, branch)
 tree, conflicts = merge(new, tip_main, fork)
 other = [c for c in conflicts if c != FOLDER and not c.startswith(FOLDER + "~")]
-if other:
-    fail("real conflicts with the new main: " + ", ".join(other))
 env = {"GIT_INDEX_FILE": index}
-git("read-tree", tree, env=env)
-git("rm", "-r", "-q", "--cached", FOLDER, env=env, ok=True)
-for extra in git("ls-files", f"{FOLDER}~*", env=env).split():
-    git("rm", "-q", "--cached", extra, env=env)
-git("update-index", "--add", "--cacheinfo", f"160000,{final_kext},{FOLDER}", env=env)
-final_main = git("commit-tree", git("write-tree", env=env), "-p", new, "-p", tip_main, data=f"merge {a.branch.split('/')[-1]} with the new main, and pin its drivers\n".encode())
+if other:
+    # the branch and the new main changed the same lines: split, but leave that merge to a person
+    final_main = tip_main
+else:
+    git("read-tree", tree, env=env)
+    git("rm", "-r", "-q", "--cached", FOLDER, env=env, ok=True)
+    for extra in git("ls-files", f"{FOLDER}~*", env=env).split():
+        git("rm", "-q", "--cached", extra, env=env)
+    git("update-index", "--add", "--cacheinfo", f"160000,{final_kext},{FOLDER}", env=env)
+    final_main = git("commit-tree", git("write-tree", env=env), "-p", new, "-p", tip_main, data=f"merge {a.branch.split('/')[-1]} with the new main, and pin its drivers\n".encode())
 
 # ---- the check, by blob hashes ---------------------------------------------------------------------------------------
 
@@ -235,7 +237,8 @@ def files(commit, path=None):
 
 
 base = fork
-was, has, got, newer = files(base), files(branch), files(final_main), files(new)
+was, has, got = files(base), files(branch), files(final_main)
+newer = was if other else files(new)
 k_was = files(f"{base}:{FOLDER}")
 k_has = files(f"{branch}:{FOLDER}")
 k_got = files(final_kext)
@@ -266,3 +269,8 @@ print(f"drivers: branch {a.name} at {final_kext} in {drivers}")
 if merged:
     print("changed on both sides and merged, look at these: " + ", ".join(merged))
 print("every other file of the branch is in one of the two, hash for hash")
+if other:
+    print("NOT merged with the new main, it has real conflicts in: " + ", ".join(other))
+    print(f"  git checkout {a.name} && git merge {a.new}      # settle those files; for {FOLDER} then:")
+    print(f"  git update-index --cacheinfo 160000,{final_kext},{FOLDER} && git commit")
+    sys.exit(2)

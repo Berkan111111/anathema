@@ -11,6 +11,9 @@ CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
 def edit(path, old, new, count=1):
     p = Path(path)
     s = p.read_text(encoding="utf-8")
+    # there already (a tree that took some of it in by a merge or a copy): never twice
+    if s.count(new) == count:
+        return
     if s.count(old) != count:
         sys.exit(f"move-drivers: {path}: expected {count} of {old!r}, found {s.count(old)}")
     p.write_text(s.replace(old, new), encoding="utf-8")
@@ -23,6 +26,8 @@ def submodules(path, job):
     start = s.index(f"\n  {job}:\n")
     at = s.index(f"- uses: {CHECKOUT}\n", start) + len(f"- uses: {CHECKOUT}\n")
     rest = s[at:]
+    if rest.startswith("        with:\n          submodules: true\n"):
+        return
     if rest.startswith("        with:\n"):
         rest = "        with:\n          submodules: true\n" + rest[len("        with:\n"):]
     else:
@@ -75,7 +80,8 @@ edit(t, "\n/// The loader tells by this text whether", HELPER + "\n/// The loade
 t = "crates/anathema-xboot/tests/acpi_and_patches.rs"
 edit(t, 'let kext = include_str!("../../../tools/m27/kext/AnathemaAMFI/quarantine.c");', 'let kext = kext("AnathemaAMFI/quarantine.c");')
 edit(t, '"#define ANX_NOTE_OFF 0xff0"));', '"#define ANX_NOTE_OFF 0xff0"), ' + MISMATCH.format("quarantine.c and the loader's mailbox") + ");")
-Path(t).write_text(Path(t).read_text() + HELPER)
+if HELPER not in Path(t).read_text():
+    Path(t).write_text(Path(t).read_text() + HELPER)
 t = "crates/anathema-xboot/tests/patches_vs_kernel.rs"
 edit(t, 'std::fs::read_to_string(&iface).unwrap_or_else(|e| panic!("cannot read {iface}: {e}"));', f'std::fs::read_to_string(&iface).unwrap_or_else(|e| panic!("{SENTENCE} (cannot read {{iface}}: {{e}})"));')
 edit(t, 'assert!(iface.contains(&format!("#define {d}")), "{d}");', 'assert!(iface.contains(&format!("#define {d}")), ' + MISMATCH.format("amfi_iface.c has no {d}").replace("{}", "") + ");")
@@ -132,8 +138,10 @@ old = '''      - "tools/m27/kext/NVClean/**"
       - "tools/m27/kext/AnathemaAccel/AnaScanout.h"
       - "tools/m27/kext/AnathemaFB/AnaScanout.h"
 '''
-assert s.count(old) == 2
-p.write_text(s.replace(old, '      - "tools/m27/kext"\n      - ".gitmodules"\n'))
+new = '      - "tools/m27/kext"\n      - ".gitmodules"\n'
+if s.count(new) != 2:
+    assert s.count(old) == 2, "kext-nvclean.yml: its paths have changed"
+    p.write_text(s.replace(old, new))
 
 # ---- releases carry the drivers ----------------------------------------------------------------------------------------
 submodules(".github/workflows/release.yml", "package")
@@ -170,7 +178,8 @@ If your branch is from before the drivers moved, `tools/release/move-branch.py` 
 p = Path("THIRD_PARTY.md")
 head, sep, rest = p.read_text(encoding="utf-8").partition("\n## ")
 assert sep, "THIRD_PARTY.md has no sections"
-p.write_text(head + "\nThe drivers in `tools/m27/kext` come from the [anathema-drivers](https://github.com/summythq/anathema-drivers) repository, mounted there as a submodule. The paths below are the mounted ones. Each keeps the licence named here and in its own folder.\n" + sep + rest, encoding="utf-8")
+if "[anathema-drivers](" not in head:
+    p.write_text(head + "\nThe drivers in `tools/m27/kext` come from the [anathema-drivers](https://github.com/summythq/anathema-drivers) repository, mounted there as a submodule. The paths below are the mounted ones. Each keeps the licence named here and in its own folder.\n" + sep + rest, encoding="utf-8")
 edit("docs/release-checklist.md", "## Withdrawing a version\n", """## The drivers
 
 `tools/m27/kext` is a submodule. A release has to stay buildable from its tag.
