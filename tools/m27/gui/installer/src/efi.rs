@@ -94,6 +94,12 @@ pub fn started_first(vars: &Path, loaders: &[Loader]) -> Option<usize> {
     })
 }
 
+/// Which of the loaders found, best known first and then in the order of the drives, is the other system of this PC: the
+/// one it starts now. Only when the boot order leads to none of them does it matter which one we know best.
+pub fn choose(vars: &Path, loaders: &[Loader]) -> usize {
+    started_first(vars, loaders).unwrap_or(0)
+}
+
 /// An EFI_LOAD_OPTION for a file on a GPT partition: active, the label, then a hard drive device path (the partition
 /// by number, place, size and unique id) and the file's path.
 pub fn load_option(label: &str, partition: u32, first_lba: u64, sectors: u64, unique: [u8; 16], path: &str) -> Vec<u8> {

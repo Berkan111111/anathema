@@ -1157,10 +1157,8 @@ fn scan(target: &Disk, place: &Place) -> Scan {
         }
     }
     found.sort_by_key(|(rank, _)| *rank);
-    // the one this PC starts now stays the one it starts. Only when the boot order leads to none of them does it matter
-    // which one we know best
     let loaders: Vec<efi::Loader> = found.iter().map(|(_, f)| f.loader.clone()).collect();
-    let first = with_efivars(|vars| efi::started_first(vars, &loaders)).flatten().unwrap_or(0);
+    let first = with_efivars(|vars| efi::choose(vars, &loaders)).unwrap_or(0);
     match (found.into_iter().nth(first), unclear) {
         (Some((_, f)), _) => Scan::Named(Box::new(f)),
         (None, Some((on, old))) => Scan::Unclear(on, old),

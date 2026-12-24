@@ -19,7 +19,7 @@ ASUS = "uefi-last+own-anew+clean-dead+capitals"
 
 # One letter a start: a nobody touches anything; w ours from the firmware's boot menu, then nobody touches anything;
 # 2 like w, and macOS is picked in our menu; 1 our menu comes up by itself and the other system is picked in it;
-# e like a, and somebody presses Enter once our menu waits; o the other system from the firmware's boot menu.
+# e like a, and somebody presses Enter once our menu waits; d like 1, but "started from here" is picked; o the other system from the firmware's boot menu.
 # want: what has to start each time. O the other system, A macOS, W our menu waiting for a person
 CASES = {
     # our two PCs, as measured
@@ -56,6 +56,21 @@ CASES = {
     "settings-empty": dict(quirks="by-drive", plan="aa", want="WW", spoil="settings-empty"),
     "settings-garbage": dict(quirks="by-drive", plan="aa", want="WW", spoil="settings-garbage"),
     "loader-over-the-menu": dict(quirks="by-drive", plan="aa", want="OO", spoil="old-updater"),
+    # two Windows boot partitions, each on its own drive. "other" is the one with Windows behind it, "stale" was left by
+    # a Windows that is gone: it starts, and then shows Microsoft's error. drives: in the order of the ports. listed:
+    # the boot order before we came; outside: entries it does not list; off: entries that are switched off
+    **{f"two-windows-stale-{where}-{name}": dict(quirks="by-drive", plan="a1d", want="OOO", drives=order, **more)
+       for where, order in {"before": ["stale", "other"], "after": ["other", "stale"]}.items()
+       for name, more in {
+           "right-one-listed-first": dict(listed=["other", "stale"]),
+           "only-right-one-listed": dict(listed=["other"]),
+           "stale-listed-first": dict(listed=["stale", "other"]),
+           "only-stale-listed": dict(listed=["stale"], outside=["other"]),
+           "only-stale-has-entry": dict(listed=["stale"]),
+           "right-one-outside-the-order": dict(listed=[], outside=["other"]),
+           "right-one-switched-off": dict(listed=["other"], off=["other"]),
+           "no-entries": dict(listed=[]),
+       }.items()},
 }
 run.SYSTEMS["opencore-named"] = (["EFI/OC/OpenCore.efi"], ("OpenCore", "EFI/OC/OpenCore.efi"))
 
@@ -96,6 +111,10 @@ def spoil(what, vars_file):
     set_var(vars_file, change)
 
 
+def entry_of(vars_file, who):
+    return next(int(n[4:], 16) for (n, v), x in run.read_vars(vars_file).items() if v == run.GLOBAL.bytes_le and re.fullmatch("Boot[0-9A-F]{4}", n) and run.GUID[who] in x[4])
+
+
 class Pc:
     """One power-on after another, until the plan is through."""
     def __init__(self, name, c, vars_file, images):
@@ -119,7 +138,7 @@ class Pc:
         log, port = self.vars.with_suffix(".log"), WORK / "s"
         for f in (log, port):
             f.unlink(missing_ok=True)
-        inner = plan.translate(str.maketrans("21e", "mka"))
+        inner = plan.translate(str.maketrans("21ed", "mkak"))
         cmd = ["qemu-system-x86_64", "-name", "fwsim-menu", "-machine", "q35,accel=kvm", "-cpu", "host", "-m", "256", "-smp", "1",
                "-display", "none", "-vga", "none", "-nic", "none", "-monitor", "none", "-chardev", f"socket,id=s,path={port},server=on,wait=off,logfile={log}", "-serial", "chardev:s",
                "-drive", f"if=pflash,format=raw,readonly=on,file={run.OVMF}/OVMF_CODE_4M.fd", "-drive", f"if=pflash,format=raw,file={self.vars}",
@@ -155,9 +174,10 @@ class Pc:
                     now = self.screen(parts[-1].split("@@ RESTART")[-1].split("@@ START")[-1])
                     letter, waits = plan[step], now and now[0].startswith("Which") and time.time() - since > 2
                     said = f"{step}:"
-                    if now and letter in "12" and getattr(self, "pressed", "") != said and any(l[-1] == " " or re.match(r"(> )?\d  ", l) for l in now):
+                    if now and letter in "12d" and getattr(self, "pressed", "") != said and any(l[-1] == " " or re.match(r"(> )?\d  ", l) for l in now):
                         items = [re.sub("^> ", "", l) for l in now if re.match(r"(> )?\d  ", l)]
-                        pick = next((l[0] for l in items if (l[3:] == "macOS") == (letter == "2") and not l.endswith("this PC")), None)
+                        here = lambda l: l.endswith("started from here")
+                        pick = next((l[0] for l in items if (here(l) if letter == "d" else (l[3:] == "macOS") == (letter == "2")) and not l.endswith("this PC")), None)
                         if pick:
                             keys.send(pick.encode())
                             self.pressed = said
@@ -214,6 +234,10 @@ def drives(name, c, settings):
         run.drive(name, [other, ("ours", ours)])
         return [WORK / "drives" / f"{name}.img"]
     run.drive(name + "-ours", [("ours", ours)])
+    if "drives" in c:
+        for who in c["drives"]:
+            run.drive(f"{name}-{who}", [(who, other[1])])
+        return [WORK / "drives" / f"{name}-{who}.img" for who in [*c["drives"], "ours"]]
     run.drive(name + "-other", [other])
     v = [None if bad == "drive" else WORK / "drives" / f"{name}-other.img", WORK / "drives" / f"{name}-ours.img"]
     return v[::-1] if layout == "two-ours-first" else v
@@ -227,8 +251,15 @@ def play(name):
     v.chmod(0o644)
     label, path = run.SYSTEMS[system][1]
     path = "\\" + path.replace("/", "\\")
-    run.edit(v, "system", label, path, *run.place("other", layout))
-    settings = run.edit(v, c.get("first", "other"), *run.place("ours", layout), label, path, *run.place("other", layout)) + "\n"
+    found = c.get("drives", ["other"])
+    for who in reversed([*c.get("listed", ["other"]), *c.get("outside", [])]):
+        run.edit(v, "system", label, path, *run.place(who, layout))
+    for how, whose in ("unlist", "outside"), ("switch-off", "off"):
+        for who in c.get(whose, []):
+            run.edit(v, how, entry_of(v, who))
+    if "drives" in c and not c["listed"]:  # a boot order has to be there: the firmware's own setup program
+        run.edit(v, "setup")
+    settings = run.edit(v, c.get("first", "other"), *run.place("ours", layout), *(x for who in found for x in (label, path, *run.place(who, layout)))) + "\n"
     # with by-drive the PC has seen both drives, ours last: that one goes first
     if c.get("spoil") in ("entry", "unlist", "large"):
         spoil(c["spoil"], v)
