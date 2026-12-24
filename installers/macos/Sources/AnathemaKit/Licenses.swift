@@ -8,7 +8,7 @@ public enum Licenses {
         func read(_ path: String) -> String? {
             try? String(contentsOf: resources.appendingPathComponent(path), encoding: .utf8)
         }
-        let fonts = ["eb-garamond", "martian-mono", "pixelify-sans"].compactMap { read("Fonts/OFL-\($0).txt") }
+        let fonts = ["eb-garamond", "martian-mono", "piazzolla", "pixelify-sans"].compactMap { read("Fonts/OFL-\($0).txt") }
         guard let own = read("LICENSE"), let notices = read("THIRD_PARTY.txt"), fonts.count == 3 else {
             return Texts.licensesUnavailable
         }

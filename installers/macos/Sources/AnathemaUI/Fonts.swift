@@ -2,14 +2,16 @@ import AppKit
 import CoreText
 import SwiftUI
 
-/// Pixelify Sans for everything the system says, condensed EB Garamond for everything we say,
-/// Martian Mono for machine text. Any failure falls back to system fonts with a warning.
+/// Piazzolla for everything people read, condensed EB Garamond for big headlines, Pixelify Sans only as
+/// decoration (window titles, the name, step numbers), Martian Mono for machine text.
+/// Any failure falls back to system fonts with a warning.
 public enum AppFonts {
     // Written on the main thread at launch (`register`) and only read afterwards, so no lock is needed.
     nonisolated(unsafe) private static var warned = Set<String>()
-    /// The five font files, by name. Both Garamond files share a PostScript name, so every font is built from
+    /// The six font files, by name. Both Garamond files share a PostScript name, so every font is built from
     /// the descriptor of its own file rather than looked up by name.
-    private static let files = ["PixelifySans-400", "PixelifySans-600", "EBGaramond", "EBGaramond-Greek", "MartianMono"]
+    private static let files = ["Piazzolla-Regular", "Piazzolla-SemiBold", "PixelifySans-600", "EBGaramond", "EBGaramond-Greek",
+                                "MartianMono"]
     nonisolated(unsafe) private static var descriptors: [String: CTFontDescriptor] = [:]
 
     /// Whether `register` found and read every font file.
@@ -70,9 +72,22 @@ public enum AppFonts {
         return condensed ? CTFontCreateWithFontDescriptor(desc, size, &matrix) : CTFontCreateWithFontDescriptor(desc, size, nil)
     }
 
-    /// Pixelify Sans, ligatures off.
-    static func sysCT(_ size: CGFloat, bold: Bool = false) -> CTFont? {
-        make(bold ? "PixelifySans-600" : "PixelifySans-400", size, noLigatures: true)
+    /// The smallest size anything people read is set at: macOS's own text size.
+    public static let smallest: CGFloat = 13
+    /// Garamond is for headlines only: smaller "what we say" text is Piazzolla.
+    public static let headlineSize: CGFloat = 30
+
+    /// The Piazzolla size that reads like condensed Garamond at `size`: its letters are bigger for the same number.
+    public static func readingSize(_ size: CGFloat) -> CGFloat { max(smallest, (size * 0.81).rounded()) }
+
+    /// Piazzolla.
+    static func textCT(_ size: CGFloat, bold: Bool = false) -> CTFont? {
+        make(bold ? "Piazzolla-SemiBold" : "Piazzolla-Regular", size)
+    }
+
+    /// Pixelify Sans, ligatures off. Decoration only.
+    static func pixelCT(_ size: CGFloat) -> CTFont? {
+        make("PixelifySans-600", size, noLigatures: true)
     }
 
     /// EB Garamond squeezed to 80%, with the Greek file behind it for U+0370 to U+03FF as on the site.
@@ -80,13 +95,21 @@ public enum AppFonts {
         make("EBGaramond", size, condensed: condensed, cascade: ["EBGaramond-Greek"])
     }
 
+    /// Labels, buttons, lists, errors: everything the app says in short.
     public static func sys(_ size: CGFloat, bold: Bool = false) -> Font {
-        if let f = sysCT(size, bold: bold) { return Font(f) }
-        return .system(size: size, weight: bold ? .semibold : .regular, design: .monospaced)
+        if let f = textCT(max(smallest, size), bold: bold) { return Font(f) }
+        return .system(size: max(smallest, size), weight: bold ? .semibold : .regular)
     }
 
-    /// Everything we say goes through here, headlines included: always the condensed path.
+    /// Window titles, the name beside the mark and step numbers. Never below 19, never anything a page needs.
+    public static func pixel(_ size: CGFloat) -> Font {
+        if let f = pixelCT(max(19, size)) { return Font(f) }
+        return .system(size: max(19, size), weight: .semibold, design: .monospaced)
+    }
+
+    /// A headline at `headlineSize` and up is condensed Garamond. Anything smaller is a sentence, in Piazzolla.
     public static func serif(_ size: CGFloat) -> Font {
+        if size < headlineSize { return sys(readingSize(size)) }
         if let f = serifCT(size) { return Font(f) }
         return .system(size: size, design: .serif)
     }
@@ -96,6 +119,7 @@ public enum AppFonts {
     }
 
     public static func mono(_ size: CGFloat) -> Font {
+        let size = max(11, size)
         if let f = make("MartianMono", size, noLigatures: true) { return Font(f) }
         return .system(size: size, design: .monospaced)
     }

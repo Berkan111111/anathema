@@ -39,7 +39,7 @@ public struct TitleBar: View {
                 }
             }
             .frame(height: 33)
-            Text(title).sys(.caption, bold: true)
+            Text(title).font(AppFonts.pixel(19)).foregroundColor(Theme.ink)
                 .padding(.horizontal, 13)
                 .background(Theme.paper)
         }
@@ -247,7 +247,7 @@ public struct Notice<Content: View>: View {
 
 extension Notice where Content == Text {
     public init(_ text: String, kind: NoticeKind = .warning) {
-        self.init(kind: kind) { Text(text).font(AppFonts.serif(VoiceStyle.body.size)).foregroundColor(Theme.ink2) }
+        self.init(kind: kind) { Text(text).font(AppFonts.sys(VoiceStyle.body.size)).foregroundColor(Theme.ink2) }
     }
 }
 
@@ -674,7 +674,7 @@ public struct NumberedSteps: View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
                 HStack(alignment: .top, spacing: 0) {
-                    Text(String(format: "%02d", i + 1)).sys(.body, bold: true, color: Theme.muted)
+                    Text(String(format: "%02d", i + 1)).font(AppFonts.pixel(19)).foregroundColor(Theme.muted)
                         .frame(width: 32, alignment: .leading)
                         .accessibilityHidden(true)
                     Text(step).voice(.body).frame(maxWidth: 640, alignment: .leading).fixedSize(horizontal: false, vertical: true)
