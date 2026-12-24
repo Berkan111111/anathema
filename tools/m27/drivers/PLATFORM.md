@@ -100,7 +100,7 @@ rights. Everything else faults as before.
 - What a program can do with it: nothing it could not do by itself. The instruction is read once into the kernel's own copy and only that copy is
   decoded, so another thread that rewrites it changes nothing half-way. Memory is reached with `copyin`/`copyout` only: kernel, unmapped and read-only
   addresses are refused and the program gets the fault it got before. The arithmetic is a fixed stub per instruction, chosen by CPUID, with
-  floating-point exceptions masked. An access costs its own thread 0.6 to 1.4 microseconds with interrupts on; other programs keep their speed.
+  floating-point exceptions masked. An access costs its own thread 0.6 to 1.9 microseconds (in a VM) with interrupts on; other programs keep their speed.
 - A hardware watchpoint on such an operand is not reported (as with an address given to `read()`). A store over two pages whose second one is
   read-only can leave its first half written before the fault.
 - Tests: `ssealign/tests/run.sh` (x86_64 Linux) compares every instruction with the processor, runs the kernel side against hostile programs in a made-up
