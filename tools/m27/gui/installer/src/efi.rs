@@ -985,6 +985,7 @@ mod tests {
             if right_has_an_entry {
                 put(&d, &entry_file(1), &windows());
             }
+            set_order(&d, if right_has_an_entry { &[0, 1] } else { &[0] });
             // what 0.1.2 did
             let before = arrange(&d, &own(), OURS, &stale, false).unwrap();
             assert_eq!((before.other, before.first), (0, Some(0)));
