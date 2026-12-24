@@ -289,7 +289,7 @@ fn key() -> Option<Pressed> {
         Key::Special(ScanCode::DOWN) => Pressed::Down,
         Key::Printable(c) => match char::from(c) {
             '\r' => Pressed::Enter,
-            d @ ('1' | '2' | '3') => Pressed::Number(d as usize - '1' as usize),
+            d @ '1'..='5' => Pressed::Number(d as usize - '1' as usize),
             _ => Pressed::Other,
         },
         _ => Pressed::Other,
@@ -302,6 +302,8 @@ enum Item {
     MacOs,
     /// the other system started from here, when the firmware does not restart into it
     Direct,
+    /// the same system on another drive, when the installer was not certain which one is right
+    Second,
     Restart,
 }
 
@@ -376,6 +378,11 @@ pub fn run() -> Status {
     if other.is_some() && direct_ok {
         items.push(Item::Direct);
     }
+    // never counted down to, and its boot entry is made only when it is picked
+    let second = settings.as_ref().and_then(|s| s.second.as_deref()).filter(|s| find_other(s).is_some());
+    if second.is_some() {
+        items.push(Item::Second);
+    }
     let macos_first = macos_once() | settings.as_ref().is_some_and(|s| s.macos_first) | unread.as_ref().is_some_and(|u| u.macos);
     let place = |items: &[Item], i: Item| items.iter().position(|x| *x == i);
     let mut at = if macos_first { place(&items, Item::MacOs) } else { place(&items, Item::Other).or(place(&items, Item::Direct)) }.unwrap_or(0);
@@ -397,7 +404,8 @@ pub fn run() -> Status {
     let stop = entry.is_some() && if macos_first { counts.0 > 0 } else { looping(counts, previous.map_or(0, |a| a.blind)) || quick >= QUICK_LIMIT };
     if stop {
         note = "This PC does not restart into the other system by itself.".into();
-        at = place(&items, Item::Direct).unwrap_or(at);
+        let was_second = second.and_then(entry_for).is_some_and(|n| previous.is_some_and(|a| a.entry == n));
+        at = place(&items, if was_second { Item::Second } else { Item::Direct }).unwrap_or(at);
     } else if other.is_some() && entry.is_none() && note.is_empty() {
         note = format!("This PC has no boot entry for {}.", settings.as_ref().map(|s| s.name.as_str()).unwrap_or_default());
     }
@@ -414,6 +422,7 @@ pub fn run() -> Status {
             Item::Other => name.clone(),
             Item::MacOs => "macOS".into(),
             Item::Direct => format!("{name}, started from here"),
+            Item::Second => second.map(|s| s.name.clone()).unwrap_or_default(),
             Item::Restart => "Restart this PC".into(),
         };
         let mut lines: Vec<(String, bool)> = vec![];
@@ -483,7 +492,12 @@ pub fn run() -> Status {
                     }
                 }
             }
-            Item::Other => {
+            // (after a restart that came straight back, the second system is started from here too)
+            Item::Other | Item::Second if !(stop && choice == Item::Second && direct_ok) => {
+                let (name, entry) = match second {
+                    Some(s) if choice == Item::Second => (&s.name, entry_for(s).or_else(|| make_entry(s, volume(s.partition, &s.path)?))),
+                    _ => (&name, entry),
+                };
                 // the guard is written first: without it a firmware that ignores BootNext would loop. Chosen from the
                 // notice that it keeps coming back, it is one new attempt, and the count starts again
                 if stop {
@@ -500,12 +514,13 @@ pub fn run() -> Status {
                 }
                 note = "This PC did not take the request to restart.".into();
             }
-            Item::Direct => {
+            _ => {
                 remember(None);
+                let picked = if choice == Item::Second { second } else { settings.as_ref() };
+                let name = picked.map(|s| s.name.as_str()).unwrap_or_default();
                 screen.show(&[(format!("Starting {name}"), false)]);
-                let path = settings.as_ref().map(|s| s.path.clone()).unwrap_or_default();
-                if let Some(v) = settings.as_ref().and_then(|s| volume(s.partition, &s.path)) {
-                    if let Err(e) = start_file(v, &path) {
+                if let Some((v, s)) = picked.and_then(|s| Some((volume(s.partition, &s.path)?, s))) {
+                    if let Err(e) = start_file(v, &s.path) {
                         note = format!("{name} could not be started ({:?}).", e.status());
                     }
                 }

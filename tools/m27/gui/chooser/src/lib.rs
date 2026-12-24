@@ -58,9 +58,20 @@ pub struct Settings {
     pub partition: [u8; 16],
     /// its loader, with backslashes
     pub path: String,
+    /// the same system on another boot partition, when the installer was not certain which one is right (name2, part2, path2)
+    pub second: Option<alloc::boxed::Box<Settings>>,
 }
 
+/// The settings, and in them the second system if it is whole: a damaged one takes nothing from the first.
 pub fn parse(text: &str) -> Option<Settings> {
+    let mut s = parse_one(text)?;
+    let lines = |second: bool| text.lines().filter_map(move |l| l.trim().split_once('=')).filter(move |(k, _)| k.ends_with('2') == second);
+    let other: String = lines(true).map(|(k, v)| alloc::format!("{}={v}\n", k.trim_end_matches('2'))).collect();
+    s.second = parse_one(&(String::from("default=other\n") + &other)).map(alloc::boxed::Box::new);
+    Some(s)
+}
+
+fn parse_one(text: &str) -> Option<Settings> {
     let mut s = Settings::default();
     let (mut default, mut part) = (false, false);
     for line in text.lines() {
@@ -316,10 +327,23 @@ mod tests {
 
     #[test]
     fn settings_come_back_as_written_and_anything_else_is_nothing() {
-        let s = Settings { macos_first: false, name: "Windows on Samsung SSD 870".into(), partition: [0xab; 16], path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into() };
+        let s = Settings { macos_first: false, name: "Windows on Samsung SSD 870".into(), partition: [0xab; 16], path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into(), second: None };
         assert_eq!(parse(&write(&s)), Some(s));
         for bad in ["", "default=other", "default=both\nname=a\npart=00000000000000000000000000000000\npath=\\a", "default=other\nname=a\npart=zz\npath=\\a"] {
             assert_eq!(parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_second_system_is_read_and_a_damaged_one_changes_nothing() {
+        let one = "default=other\nname=Windows on a 1 TB drive\npart=11111111111111111111111111111111\npath=\\a.efi\n";
+        let s = parse(&(String::from(one) + "name2=Windows on a 2 TB drive\npart2=55555555555555555555555555555555\npath2=\\b.efi\n")).unwrap();
+        assert_eq!((s.name.as_str(), s.partition, s.path.as_str()), ("Windows on a 1 TB drive", [0x11; 16], "\\a.efi"));
+        let second = s.second.unwrap();
+        assert_eq!((second.name.as_str(), second.partition, second.path.as_str()), ("Windows on a 2 TB drive", [0x55; 16], "\\b.efi"));
+        for bad in ["", "name2=x\n", "name2=x\npart2=55\npath2=\\b.efi\n", "name2=x\npart2=55555555555555555555555555555555\npath2=b.efi\n"] {
+            assert_eq!(parse(&(String::from(one) + bad)), parse(one), "{bad}");
+            assert_eq!(parse(one).unwrap().second, None);
         }
     }
 

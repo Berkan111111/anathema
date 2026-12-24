@@ -16,6 +16,7 @@
 //! entry for it) ahead of the other system's opens macOS from the second start on. Seen in OVMF with two drives, the
 //! other system behind the target and starting only through the removable path. The screens say so.
 
+use crate::bcd::Behind;
 use crate::gpt::SECTOR;
 use crate::model::BootEntry;
 use std::fs;
@@ -94,10 +95,33 @@ pub fn started_first(vars: &Path, loaders: &[Loader]) -> Option<usize> {
     })
 }
 
-/// Which of the loaders found, best known first and then in the order of the drives, is the other system of this PC: the
-/// one it starts now. Only when the boot order leads to none of them does it matter which one we know best.
-pub fn choose(vars: &Path, loaders: &[Loader]) -> usize {
-    started_first(vars, loaders).unwrap_or(0)
+/// Which of the loaders found is "the other system".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub first: usize,
+    /// the same kind of system on another boot partition, when it isn't certain that it is the wrong one: the menu names both
+    pub also: Option<usize>,
+}
+
+/// The loaders come best known first and then in the order of the drives. The one this PC starts now is taken; only when
+/// the boot order leads to none of them does it matter which one we know best. But a PC can have two boot partitions of
+/// Windows, one left by an installation that is gone, and its boot order can lead to that one, or to none (its user goes
+/// through the firmware's boot menu every day). So one that is certainly `Gone` counts only when there is nothing else.
+pub fn choose(vars: &Path, loaders: &[Loader], behind: &[Behind]) -> Choice {
+    let is = |i: usize| behind.get(i).copied().unwrap_or(Behind::Unknown);
+    let some_left = (0..loaders.len()).any(|i| is(i) != Behind::Gone);
+    let counts: Vec<usize> = (0..loaders.len()).filter(|i| !some_left || is(*i) != Behind::Gone).collect();
+    let same = |a: usize, b: usize| loaders[a].path.eq_ignore_ascii_case(&loaders[b].path);
+    let first = started_first(vars, &counts.iter().map(|i| loaders[*i].clone()).collect::<Vec<_>>()).map(|n| counts[n]).unwrap_or_else(|| {
+        let best = counts.first().copied().unwrap_or(0);
+        let alike = || counts.iter().copied().filter(|i| same(*i, best));
+        // the order is silent: one that is there, then one that has an entry outside the order or a switched off one
+        let entries: Vec<Vec<u8>> = others(vars, u16::MAX).into_iter().map(|(_, v)| v).collect();
+        let named = |i: &usize| entries.iter().any(|v| loaders[*i].is_started_by(v));
+        let there = |i: &usize| is(*i) == Behind::There;
+        alike().find(|i| there(i) && named(i)).or_else(|| alike().find(there)).or_else(|| alike().find(named)).unwrap_or(best)
+    });
+    Choice { first, also: counts.into_iter().find(|i| *i != first && same(*i, first)) }
 }
 
 /// An EFI_LOAD_OPTION for a file on a GPT partition: active, the label, then a hard drive device path (the partition
@@ -849,6 +873,48 @@ mod tests {
         assert_eq!(fs::read(d.join(entry_file(2))).unwrap(), variable(&own()));
         let a = arrange(&d, &own(), OURS, &windows_loader(), true).unwrap();
         assert_eq!((a.first, order_of(&d)), (Some(2), vec![2, 1, 0]));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Two boot partitions of Windows. `stale` was left by one that is gone.
+    #[test]
+    fn a_windows_that_is_gone_is_not_the_other_system() {
+        use Behind::*;
+        let d = folder("stale");
+        let right = windows_loader();
+        let stale = Loader { unique: [0x55; 16], ..windows_loader() };
+        let (right_entry, stale_entry) = (windows(), load_option("Windows Boot Manager", 1, 2048, 204_800, [0x55; 16], &stale.path));
+        put(&d, &entry_file(0), &stale_entry);
+        put(&d, &entry_file(1), &right_entry);
+        put(&d, &entry_file(2), &setup());
+        for stale_first in [true, false] {
+            let (loaders, r) = if stale_first { ([stale.clone(), right.clone()], 1) } else { ([right.clone(), stale.clone()], 0) };
+            let s = 1 - r;
+            let known = |of_right, of_stale| if stale_first { [of_stale, of_right] } else { [of_right, of_stale] };
+            for order in [&[1u16, 0][..], &[1], &[0, 1], &[0], &[2]] {
+                set_order(&d, order);
+                assert_eq!(choose(&d, &loaders, &known(There, Gone)), Choice { first: r, also: None }, "{stale_first} {order:?}");
+                assert_eq!(choose(&d, &loaders, &known(Unknown, Gone)), Choice { first: r, also: None }, "{stale_first} {order:?}");
+                // nothing is certain: what the PC starts now, and the other one is named too
+                let now = match order[0] { 1 => r, 0 => s, _ => 0 };
+                for k in [(Unknown, Unknown), (There, There), (Gone, Gone)] {
+                    assert_eq!(choose(&d, &loaders, &known(k.0, k.1)), Choice { first: now, also: Some(1 - now) }, "{stale_first} {order:?} {k:?}");
+                }
+            }
+            // no order, and only one of them is known to be there
+            set_order(&d, &[2]);
+            assert_eq!(choose(&d, &loaders, &known(There, Unknown)), Choice { first: r, also: Some(s) });
+            // nor that, but only one of them ever had an entry
+            fs::remove_file(d.join(entry_file(0))).unwrap();
+            assert_eq!(choose(&d, &loaders, &known(Unknown, Unknown)), Choice { first: r, also: Some(s) });
+            put(&d, &entry_file(0), &stale_entry);
+        }
+        // another kind of system that the PC starts first stays first, whatever is known about Windows
+        let ubuntu = Loader { label: "Ubuntu".into(), path: "\\EFI\\ubuntu\\shimx64.efi".into(), ..windows_loader() };
+        put(&d, &entry_file(3), &load_option("ubuntu", 1, 2048, 2048, ubuntu.unique, &ubuntu.path));
+        set_order(&d, &[3, 1]);
+        assert_eq!(choose(&d, &[right, ubuntu], &[There, Unknown]), Choice { first: 1, also: None });
+        assert_eq!(choose(&d, &[stale], &[Gone]), Choice { first: 0, also: None }, "the only one there is");
         let _ = fs::remove_dir_all(&d);
     }
 

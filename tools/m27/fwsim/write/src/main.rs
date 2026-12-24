@@ -6,6 +6,8 @@
 //!   With several SPECs, in the order of the drives, `other` and `macos` choose between them as the installer does.
 //! PLACE is NUMBER FIRST SECTORS GUIDHEX; SPEC is the other system: LABEL PATH and its PLACE.
 #![allow(dead_code)]
+#[path = "../../../gui/installer/src/bcd.rs"]
+mod bcd;
 #[path = "../../../gui/installer/src/bootmove.rs"]
 mod bootmove;
 #[path = "../../../gui/installer/src/efi.rs"]
@@ -47,9 +49,14 @@ fn main() {
             let p = place(3);
             let found: Vec<efi::Loader> = (7..a.len()).step_by(6).map(|i| (i, place(i + 2))).map(|(i, o)| efi::Loader { label: a[i].clone(), partition: o.0, first_lba: o.1, sectors: o.2, unique: o.3, path: a[i + 1].clone(), mbr: false }).collect();
             let esp = bootmove::Esp { number: p.0, first_lba: p.1, sectors: p.2, unique: p.3 };
-            let other = found[efi::choose(vars, &found)].clone();
+            // whether a Windows is still there comes from the caller; bcd.rs has its own tests
+            let known: Vec<bcd::Behind> = std::env::var("FWSIM_BEHIND").unwrap_or_default().split(',').map(|w| match w { "there" => bcd::Behind::There, "gone" => bcd::Behind::Gone, _ => bcd::Behind::Unknown }).collect();
+            let choice = efi::choose(vars, &found, &known);
+            let other = found[choice.first].clone();
+            let also = choice.also.map(|n| (&found[n], "The other Windows"));
             eprintln!("{:?}", efi::arrange(vars, &esp.option(efi::OWN_PATH), esp.unique, &other, a[1] == "macos"));
-            print!("{}", bootmove::settings(&other, &format!("{} on a test drive", a[7]), a[1] == "macos"));
+            let name = format!("{} on a test drive", other.label);
+            print!("{}{}", bootmove::settings(&other, &name, a[1] == "macos"), bootmove::second(also, &name));
         }
         // an entry for a program inside the firmware, as every PC has one
         "setup" => {
