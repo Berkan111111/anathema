@@ -19,7 +19,8 @@ ASUS = "uefi-last+own-anew+clean-dead+capitals"
 
 # One letter a start: a nobody touches anything; w ours from the firmware's boot menu, then nobody touches anything;
 # 2 like w, and macOS is picked in our menu; 1 our menu comes up by itself and the other system is picked in it;
-# e like a, and somebody presses Enter once our menu waits; d like 1, but the line that starts it without a restart is picked, where it is offered; o the other system from the firmware's boot menu.
+# e like a, and somebody presses Enter once our menu waits; 3 the same, and "without restarting" is picked by its number;
+# d like 1, but the line that starts it without a restart is picked, where it is offered; o the other system from the firmware's boot menu.
 # want: what has to start each time. O the other system, S the left-over one, A macOS, W our menu waiting for a person
 CASES = {
     # our two PCs, as measured
@@ -35,7 +36,9 @@ CASES = {
     "no-clock": dict(quirks="by-drive+no-clock", plan="a" * 13, want="O" * 10 + "WWW"),
     # neither clock nor counter: three restarts that nothing can tell apart, then it waits
     "stopped-clock": dict(quirks="by-drive+same-clock+count-same", plan="aaaaa", want="OOOWW"),
-    "next-ignored": dict(quirks="by-drive+ignore-next", plan="aea", want="WOW"),
+    "next-ignored": dict(quirks="by-drive+ignore-next", plan="a3a", want="WOW"),
+    # the menu that waits there: Enter asks for a restart once more, and never starts the other system from here
+    "next-ignored-enter": dict(quirks="by-drive+ignore-next", plan="aea", want="WWW"),
     "next-ignored-slow-start": dict(quirks="by-drive+ignore-next+slow-return", plan="a", want="W"),
     "next-ignored-no-clock": dict(quirks="by-drive+ignore-next+no-clock+count-error", plan="a", want="W"),
     "next-ignored-stopped-clock": dict(quirks="by-drive+ignore-next+same-clock+count-same", plan="a", want="W"),
@@ -162,7 +165,7 @@ class Pc:
         log, port = self.vars.with_suffix(".log"), WORK / "s"
         for f in (log, port):
             f.unlink(missing_ok=True)
-        inner = plan.translate(str.maketrans("21ed", "mkak"))
+        inner = plan.translate(str.maketrans("21ed3", "mkaka"))
         cmd = ["qemu-system-x86_64", "-name", "fwsim-menu", "-machine", "q35,accel=kvm", "-cpu", "host", "-m", "256", "-smp", "1",
                "-display", "none", "-vga", "none", "-nic", "none", "-monitor", "none", "-chardev", f"socket,id=s,path={port},server=on,wait=off,logfile={log}", "-serial", "chardev:s",
                "-drive", f"if=pflash,format=raw,readonly=on,file={run.OVMF}/OVMF_CODE_4M.fd", "-drive", f"if=pflash,format=raw,file={self.vars}",
@@ -206,6 +209,10 @@ class Pc:
                         if pick:
                             keys.send(pick.encode())
                             self.pressed = said
+                    elif waits and letter == "3" and getattr(self, "pressed", "") != said:
+                        # its number where the menu waits after a return: the text console may not have the whole line yet
+                        keys.send(b"3")
+                        self.pressed = said
                     elif waits and letter == "e" and getattr(self, "pressed", "") != said:
                         keys.send(b"\r")
                         self.pressed = said
