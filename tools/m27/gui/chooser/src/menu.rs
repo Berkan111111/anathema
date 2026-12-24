@@ -150,7 +150,8 @@ fn make_entry(s: &Settings, device: Handle) -> Option<u16> {
 }
 
 /// Loads a program from a volume by its full device path, so that it knows which volume it is on, and starts it.
-fn start_file(device: Handle, path: &str) -> uefi::Result {
+/// `options`: what the program's own boot entry would hand to it.
+fn start_file(device: Handle, path: &str, options: &[u8]) -> uefi::Result {
     let base = boot::open_protocol_exclusive::<DevicePath>(device)?;
     let name = CString16::try_from(path).map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))?;
     let mut storage = Vec::new();
@@ -161,6 +162,11 @@ fn start_file(device: Handle, path: &str) -> uefi::Result {
     let full = builder.push(&build::media::FilePath { path_name: &name }).and_then(|b| b.finalize()).map_err(|_| uefi::Error::from(Status::OUT_OF_RESOURCES))?;
     let image = boot::load_image(boot::image_handle(), LoadImageSource::FromDevicePath { device_path: full, boot_policy: uefi::proto::BootPolicy::ExactMatch })?;
     drop(base);
+    if !options.is_empty() {
+        let mut loaded = boot::open_protocol_exclusive::<LoadedImage>(image)?;
+        // the bytes outlive the program: they are the caller's, and it waits for the program
+        unsafe { loaded.set_load_options(options.as_ptr(), options.len() as u32) };
+    }
     boot::start_image(image)
 }
 
@@ -348,7 +354,7 @@ pub fn run() -> Status {
         match own {
             Some(d) => {
                 let newer = read(d, FALLBACK, 4 << 20).is_some_and(|b| is_loader(&b));
-                start_file(d, if newer { FALLBACK } else { LOADER }).err().map(|e| e.status())
+                start_file(d, if newer { FALLBACK } else { LOADER }, &[]).err().map(|e| e.status())
             }
             None => Some(Status::NOT_FOUND),
         }
@@ -510,7 +516,8 @@ pub fn run() -> Status {
                 screen.show(&[(format!("Starting {name}"), false)]);
                 let path = settings.as_ref().map(|s| s.path.clone()).unwrap_or_default();
                 if let Some(v) = settings.as_ref().and_then(|s| volume(s.partition, &s.path)) {
-                    if let Err(e) = start_file(v, &path) {
+                    let own = entry.and_then(|n| variable(&boot_name(n), &VariableVendor::GLOBAL_VARIABLE)).unwrap_or_default();
+                    if let Err(e) = start_file(v, &path, entry_options(&own)) {
                         note = format!("{name} could not be started ({:?}).", e.status());
                     }
                 }

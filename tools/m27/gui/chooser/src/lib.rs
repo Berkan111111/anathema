@@ -147,6 +147,21 @@ pub fn entry_starts(value: &[u8], partition: &[u8; 16], path: &str) -> bool {
     same_partition && same_file
 }
 
+/// What a boot entry hands to the program it starts: the bytes behind its path. Empty where there are none, or where
+/// the value is not an entry.
+pub fn entry_options(value: &[u8]) -> &[u8] {
+    let Some(len) = value.get(4..6).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize) else { return &[] };
+    let mut at = 6;
+    loop {
+        match value.get(at..at + 2) {
+            Some([0, 0]) => break,
+            Some(_) => at += 2,
+            None => return &[],
+        }
+    }
+    value.get(at + 2 + len..).unwrap_or(&[])
+}
+
 /// The entry to use for the other system: one for exactly its file, in the order first, then among those the order does
 /// not list. Only when there is none is one made, so they never pile up.
 pub fn find_entry(order: &[u16], all: &[u16], matches: impl Fn(u16) -> bool) -> Option<u16> {
@@ -370,6 +385,9 @@ mod tests {
         v.extend(list);
         assert!(entry_starts(&v, &[7; 16], "\\efi\\ms\\A.EFI"));
         assert!(entry_active(&v) && !entry_active(&[0; 8]) && !entry_active(&[]));
+        assert_eq!(entry_options(&v), b"");
+        assert_eq!(entry_options(&[&v[..], b"WINDOWS"].concat()), b"WINDOWS");
+        assert_eq!(entry_options(&v[..7]), b"");
         assert!(!entry_starts(&v, &[8; 16], "\\EFI\\MS\\a.efi"));
         assert_eq!(find_entry(&[3, 4], &[4, 9], |n| n == 9), Some(9), "outside the order");
         assert_eq!(find_entry(&[9, 4], &[4, 9], |n| n == 9 || n == 4), Some(9), "the order first");
