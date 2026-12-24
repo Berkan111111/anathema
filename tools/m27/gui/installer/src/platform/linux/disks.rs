@@ -454,6 +454,9 @@ fn partitions(name: &str, size: u64) -> (String, Vec<Part>, Vec<String>) {
     (table, parts, boot_names)
 }
 
+/// The folder a distribution keeps its loader in starts like this (below EFI), and what it is called.
+pub const DISTRO_FOLDERS: &[(&str, &str)] = &[("UBUNTU", "Ubuntu"), ("FEDORA", "Fedora"), ("DEBIAN", "Debian"), ("ARCH", "Arch Linux"), ("OPENSUSE", "openSUSE"), ("MANJARO", "Manjaro"), ("POP", "Pop!_OS"), ("LINUXMINT", "Linux Mint"), ("CENTOS", "CentOS"), ("REDHAT", "Red Hat"), ("NIXOS", "NixOS"), ("CACHYOS", "CachyOS"), ("ENDEAVOUROS", "EndeavourOS"), ("GENTOO", "Gentoo"), ("NEON", "KDE neon"), ("ZORIN", "Zorin OS"), ("ELEMENTARY", "elementary OS")];
+
 /// The systems a person would say are "on" the drive, from its partitions and boot files.
 fn systems(parts: &[Part], boot: &[String]) -> Vec<String> {
     let has = |n: &str| boot.iter().any(|b| b == n);
@@ -480,7 +483,7 @@ fn systems(parts: &[Part], boot: &[String]) -> Vec<String> {
     } else if rest.iter().any(|p| p.fs == "APFS" || p.fs == "Mac OS Extended") {
         v.push("macOS".to_string());
     }
-    let distro = [("UBUNTU", "Ubuntu"), ("FEDORA", "Fedora"), ("DEBIAN", "Debian"), ("ARCH", "Arch Linux"), ("OPENSUSE", "openSUSE"), ("MANJARO", "Manjaro"), ("POP", "Pop!_OS"), ("LINUXMINT", "Linux Mint"), ("CENTOS", "CentOS"), ("REDHAT", "Red Hat"), ("NIXOS", "NixOS"), ("CACHYOS", "CachyOS"), ("ENDEAVOUROS", "EndeavourOS"), ("GENTOO", "Gentoo"), ("NEON", "KDE neon"), ("ZORIN", "Zorin OS"), ("ELEMENTARY", "elementary OS")].iter().find(|(d, _)| boot.iter().any(|b| b.strip_prefix("EFI/").is_some_and(|n| n.starts_with(d)))).map(|(_, n)| n.to_string());
+    let distro = DISTRO_FOLDERS.iter().find(|(d, _)| boot.iter().any(|b| b.strip_prefix("EFI/").is_some_and(|n| n.starts_with(d)))).map(|(_, n)| n.to_string());
     let linux = rest.iter().any(|p| matches!(p.fs.as_str(), "ext4" | "ext3" | "Btrfs" | "XFS" | "F2FS" | "LVM" | "encrypted (LUKS)") && p.size > 4 * GIB);
     match (distro, linux) {
         (Some(d), _) => v.push(d),

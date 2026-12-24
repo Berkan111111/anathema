@@ -1118,6 +1118,25 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("EFI/systemd/systemd-bootx64.efi", "Linux", "Linux Boot Manager"),
 ];
 
+/// Whether a boot partition has the folder of a system with a program in it, although none of its loaders is one that
+/// is looked for: the drive list calls that a system, so the PC is not treated as having only macOS. The person is asked,
+/// as for any system that cannot be named. A data partition has no such folder, and neither has one that is left empty.
+fn holds_a_system(esp: &Path) -> bool {
+    // not in the list: what the shared boot loaders and systemd's unified kernels call their folder
+    const OTHERS: &[&str] = &["MICROSOFT", "GRUB", "REFIND", "LINUX", "SYSTEMD"];
+    fn has_program(dir: &Path, deeper: u8) -> bool {
+        fs::read_dir(dir).is_ok_and(|all| all.flatten().any(|e| {
+            let path = e.path();
+            if path.is_dir() { deeper > 0 && has_program(&path, deeper - 1) } else { path.extension().is_some_and(|x| x.eq_ignore_ascii_case("efi")) }
+        }))
+    }
+    let Ok(folders) = fs::read_dir(esp.join("EFI")) else { return false };
+    folders.flatten().any(|f| {
+        let name = f.file_name().to_string_lossy().to_uppercase();
+        (OTHERS.contains(&name.as_str()) || disks::DISTRO_FOLDERS.iter().any(|(d, _)| name.starts_with(d))) && has_program(&f.path(), 1)
+    })
+}
+
 /// Looks, read only, for another system's loader on every boot partition that will still be there: not the installer's
 /// drive, not ours, and not anything on a drive that is being erased whole.
 fn scan(target: &Disk, place: &Place) -> Scan {
@@ -1184,7 +1203,8 @@ fn scan(target: &Disk, place: &Place) -> Scan {
                     add(KNOWN.len(), &label, &label, path);
                 }
             }
-            if found.len() == before && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
+            let fallback = fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b));
+            if found.len() == before && (fallback || holds_a_system(at)) {
                 unclear.get_or_insert_with(|| (name(d), false));
             }
             let _ = run("umount", &[&at.display().to_string()]);
@@ -1588,6 +1608,49 @@ fn vendor_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A boot partition with these files on it.
+    fn boot_partition(name: &str, files: &[&str]) -> std::path::PathBuf {
+        let at = std::env::temp_dir().join(format!("anathema-unseen-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&at);
+        fs::create_dir_all(at.join("EFI")).unwrap();
+        for f in files {
+            let file = at.join(f);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"MZ").unwrap();
+        }
+        at
+    }
+
+    #[test]
+    fn a_system_whose_loader_is_not_looked_for_is_still_noticed() {
+        for (name, files) in [
+            // Windows whose boot manager and fallback loader are gone, with what is left of it beside them
+            ("windows", &["EFI/Microsoft/Boot/bootmgr.efi"][..]),
+            ("manjaro", &["EFI/Manjaro/grubx64.efi"]),
+            ("nixos", &["EFI/nixos/kernel.efi"]),
+            ("grub", &["EFI/GRUB/grubx64.efi"]),
+            ("unified", &["EFI/Linux/arch.efi"]),
+        ] {
+            let at = boot_partition(name, files);
+            assert!(holds_a_system(&at), "{name}");
+            fs::remove_dir_all(at).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_is_left_over_is_not_taken_for_a_system() {
+        for (name, files) in [
+            ("nothing", &[][..]),
+            ("maker", &["EFI/HP/diags.efi", "EFI/Dell/tool.efi"]),
+            ("ours", &["EFI/Anathema/BOOTX64.EFI", "EFI/BOOT/BOOTX64.EFI"]),
+            ("emptied", &["EFI/ubuntu/grub.cfg"]),
+        ] {
+            let at = boot_partition(name, files);
+            assert!(!holds_a_system(&at), "{name}");
+            fs::remove_dir_all(at).unwrap();
+        }
+    }
 
     #[test]
     fn only_a_partition_that_certainly_holds_no_windows_makes_one_gone() {
