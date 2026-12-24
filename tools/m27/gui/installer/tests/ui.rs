@@ -583,6 +583,57 @@ fn a_download_outlasts_a_lost_connection_without_a_click() {
     }
 }
 
+/// A phone that is unplugged and plugged in again comes back as another interface, switched off. (The installer never
+/// switched it on, so it never saw it again: people had to restart and lost the download.)
+#[test]
+fn a_phone_that_is_plugged_in_again_is_used_again_and_the_download_goes_on() {
+    for quick in [false, true] {
+        let mut st = stage("net=phone,speed=100");
+        st.wait("the phone's connection", |s| s.net.ready()).unwrap();
+        to_disk_screen(&mut st);
+        confirm_and_fill_account(&mut st);
+        st.wait("the download", |s| s.install.stages.iter().any(|x| x.id == "download" && x.done > 0)).unwrap();
+        st.sim.set_internet(false);
+        st.sim.plug_phone(false);
+        if quick {
+            // back before anybody looked: the same name, the link is there as soon as it is switched on, but no address
+            st.sim.plug_phone(true);
+        } else {
+            st.wait("the loss", |s| s.net.phase == NetPhase::Offline).unwrap();
+            st.settle();
+            assert_eq!(st.app.backend.state(|s| s.net.lost.clone()), Some(Lost::Phone));
+            let says = |st: &Stage| st.app.backend.state(|s| s.net.missing_words(true)).unwrap().0;
+            assert_eq!(says(&st), "Phone disconnected.");
+            // the way to another network is offered right away, not when the download gives up
+            assert!(st.widget("Network settings").is_some());
+            // it charges, and shares nothing: Android switches that off
+            st.sim.phone_charging.store(true, Ordering::SeqCst);
+            st.wait("the phone to be seen", |s| s.net.phone).unwrap();
+            st.settle();
+            assert_eq!(says(&st), "The phone is plugged in, but isn’t sharing its connection.");
+            st.sim.plug_phone(true);
+        }
+        st.wait("the new interface", |s| s.net.phase == NetPhase::Online && s.net.active_index == 12).unwrap();
+        st.sim.set_internet(true);
+        st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+        assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done, "{:?}", st.app.backend.state(|s| s.install.failure.clone()));
+        assert_eq!(st.sim.erased.load(Ordering::SeqCst), 1);
+        assert_eq!(st.app.backend.state(|s| s.net.lost.clone()), None);
+    }
+}
+
+/// The phone stays away and a cable takes its place.
+#[test]
+fn a_cable_takes_over_from_a_phone_that_is_gone() {
+    let mut st = stage("net=phone,speed=100");
+    st.wait("the phone's connection", |s| s.net.ready()).unwrap();
+    st.sim.plug_phone(false);
+    st.wait("the loss", |s| s.net.phase == NetPhase::Offline).unwrap();
+    st.sim.cable_too.store(true, Ordering::SeqCst);
+    st.wait("the cable", |s| s.net.ready()).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.net.active.clone()).as_deref(), Some("enp3s0"));
+}
+
 /// The link is there, but nothing beyond the router answers: it asks for ten minutes and then says so, and the way to the
 /// network page leads back.
 #[test]
