@@ -2015,14 +2015,23 @@ mod uefi_app {
         print!("{}", note);
         com1(&note);
         if done == Outcome::RolledBack {
-            println!("\nThe files macOS starts from were damaged, so the version from before the last\nupdate was put back. The PC restarts now.");
+            println!("\nThe files macOS starts from were damaged, so the version from before the last\nupdate is being put back.");
             boot::stall(core::time::Duration::from_secs(5));
+            // boot.log first: take_back's writes have to be the last ones, also when only some of them succeed
+            let mut detail = trustlist::stop_message(fault);
+            append_log(&alloc::format!("{}", stops::Log(&stops::START_FILES, &detail)));
             let mut why = String::new();
             if take_back(&mut why) {
                 uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
             }
-            print!("{}", why);
             com1(&why);
+            com1("anathema-xboot: ");
+            com1(&detail);
+            com1("\n");
+            detail.push('\n');
+            detail.push_str(&why);
+            stop_page(&stops::START_FILES, &detail, PAGE_SECONDS);
+            return Status::LOAD_ERROR;
         }
         fail(&stops::START_FILES, &trustlist::stop_message(fault))
     }
@@ -2115,7 +2124,7 @@ mod uefi_app {
             let _ = fs.write(cstr16!("\\anathema\\update.log"), &log);
         }
         if update == anathema_xboot::update::Outcome::RolledBack {
-            println!("\nThe last system update did not start, so the version from before it was put\nback. The PC restarts now.");
+            println!("\nThe last system update did not start, so the version from before it is being\nput back.");
             boot::stall(core::time::Duration::from_micros(2_000_000));
             let mut why = String::new();
             if take_back(&mut why) {
