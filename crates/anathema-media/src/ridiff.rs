@@ -1324,7 +1324,9 @@ impl ForkData {
                     break r;
                 }
                 // keep the window full; `i` goes out as soon as there is room
-                while a.inflight.len() < a.window && a.next < self.chunks.len() {
+                // and no further than the window past `i`: while a slow chunk is waited for, the others finish and
+                // would free their places, and decoded chunks would pile up without a limit
+                while a.inflight.len() < a.window && a.next < self.chunks.len() && a.next < i.saturating_add(a.window) {
                     let k = a.next;
                     // Only a guess at what comes next. A chunk nobody needs may be missing (a copy on a USB drive holds
                     // the needed ones only), so it is not read ahead; and a guess that cannot be read is no failure.
@@ -2039,7 +2041,8 @@ mod tests {
                 fd.write_literal(i as u64 * 1000, 1000, &mut got).map(|()| assert!(got == lit[i * 1000..(i + 1) * 1000], "chunk {i}"))
             };
             (0..20).chain(120..150).for_each(|i| read(i).unwrap());
-            assert_eq!(asked.load(Ordering::SeqCst), 0, "{threads} threads: a chunk nobody needs was asked for");
+            // 200 is 50 past the last chunk asked for, and even 16 threads look only 48 ahead
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "{threads} threads: read ahead a chunk nobody needs, or further than the window reaches");
             // (16 threads look 48 chunks ahead.) The guess at 200 fails on the way there, which is nobody's business until 200 itself is asked for
             (150..200).for_each(|i| read(i).unwrap());
             assert!(format!("{:#}", read(200).unwrap_err()).contains("not on this drive"));
