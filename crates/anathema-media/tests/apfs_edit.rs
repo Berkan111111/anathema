@@ -99,7 +99,9 @@ fn fuse_check(path: &Path, want: &Model) {
         assert!(!checkers_required(), "CI: APFS_FUSE is not set");
         return;
     };
-    let mnt = path.with_extension("mnt");
+    // a folder of its own each time: an unmount that was still busy must not stop the next round
+    static ROUND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let mnt = path.with_extension(format!("mnt{}", ROUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&mnt).unwrap();
     let st = Command::new(&tool).arg(path).arg(&mnt).status().unwrap();
     assert!(st.success(), "apfs-fuse failed");
@@ -121,7 +123,17 @@ fn fuse_check(path: &Path, want: &Model) {
             }
         }
     });
-    let _ = Command::new("fusermount3").arg("-u").arg(&mnt).status();
+    // the daemon can hold the mount for a moment after the last read: wait for it, and detach it if it never lets go
+    let unmount = |how: &str| Command::new("fusermount3").arg(how).arg(&mnt).status().is_ok_and(|s| s.success());
+    let gone = (0..50).any(|_| {
+        unmount("-u") || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            false
+        }
+    });
+    if !gone {
+        unmount("-uz");
+    }
     let _ = std::fs::remove_dir(&mnt);
     if let Err(e) = res {
         std::panic::resume_unwind(e);
