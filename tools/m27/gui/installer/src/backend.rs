@@ -23,6 +23,8 @@ pub enum Cmd {
     HwCheck,
     /// the drivers the person unticked
     SkipDrivers(Vec<String>),
+    /// Rebuild the drivers of the Anathema on this drive, or (`restore`) go back to the ones before
+    Repair { disk: Disk, restore: bool },
     LicenceFetch,
     Disks,
     /// The user confirmed erasing this disk, having agreed to the licence with this digest.
@@ -253,6 +255,7 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
         Cmd::FetchB43(legacy) => fetch_b43(sh, legacy),
         Cmd::CheckApple => check_apple(sh),
         Cmd::SkipDrivers(skip) => sh.set(|s| s.skip_drivers = skip),
+        Cmd::Repair { disk, restore } => guarded(&sh.busy_install, || repair(sh, &disk, restore)),
         Cmd::HwCheck => guarded(&sh.busy_hw, || hw_check(sh)),
         Cmd::LicenceFetch => guarded(&sh.busy_licence, || licence_fetch(sh)),
         Cmd::Disks => {
@@ -734,6 +737,58 @@ const LOW_POWER: [u32; 18] = [0x1c, 0x26, 0x27, 0x35, 0x36, 0x37, 0x4a, 0x4d, 0x
 /// Whether macOS most likely doesn't start on this Intel processor, by family and model.
 fn most_likely_stops((family, model): (u32, u32)) -> bool {
     family == 6 && (STOPS_STARTING.contains(&model) || LOW_POWER.contains(&model))
+}
+
+fn repair(sh: &Arc<Shared>, disk: &Disk, restore: bool) {
+    let say = |text: &str| sh.set(|s| s.repair = Repair::Working(text.to_string()));
+    let result = (|| -> Result<&str, String> {
+        if restore {
+            say("Putting the earlier drivers back…");
+            sh.platform.restore_kernel(disk)?;
+            return Ok("The earlier drivers are back. Restart to use them.");
+        }
+        say("Getting ready…");
+        let dir = sh.platform.repair_dir()?;
+        let mut cmd = sh.platform.core();
+        cmd.env.retain(|(k, _)| k != "TMPDIR");
+        cmd.env.push(("TMPDIR".into(), dir.display().to_string()));
+        let (skip, drivers) = {
+            let s = sh.state.lock().unwrap();
+            (s.skip_drivers.clone(), s.hw.drivers.clone())
+        };
+        let out = dir.join("out");
+        let mut args = vec!["kernel".to_string(), "--cache".into(), dir.join("cache").display().to_string(), "--out".into(), out.display().to_string()];
+        if let Some(a) = &cmd.assets {
+            args.extend(["--assets".to_string(), a.display().to_string()]);
+        }
+        if !skip.is_empty() {
+            args.extend(["--skip-kexts".to_string(), skip.join(",")]);
+        }
+        if drivers.iter().any(|d| d.user && !skip.contains(&d.file)) {
+            args.extend(["--extra-kexts".to_string(), USER_DRIVERS.to_string()]);
+        }
+        say("Downloading Apple’s Kernel Debug Kit and linking the drivers. This takes a few minutes.");
+        let mut error = None;
+        let mut left_out = false;
+        let code = core::run(&cmd, &args, None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
+            CoreEvent::Error { text, .. } => error = Some(text),
+            CoreEvent::Log { text, .. } => left_out |= text.starts_with("your drivers did not link"),
+            _ => {}
+        })?;
+        if code != 0 || error.is_some() {
+            return Err(error.unwrap_or_else(|| format!("the drivers could not be built (exit {code})")));
+        }
+        say("Writing to the drive…");
+        let has = |name: &str| drivers.iter().any(|d| d.file == name) && !skip.iter().any(|k| k == name);
+        sh.platform.write_kernel(disk, &out, has("AnathemaFB.kext"), has("AnathemaPlatform.kext"))?;
+        Ok(if left_out { "Done, but your own drivers did not link and were left out. Restart to use the rest." } else { "The drivers are changed. Restart to use them." })
+    })();
+    sh.set(|s| {
+        s.repair = match result {
+            Ok(done) => Repair::Done(done.to_string()),
+            Err(e) => Repair::Failed(e),
+        }
+    });
 }
 
 fn hw_check(sh: &Arc<Shared>) {

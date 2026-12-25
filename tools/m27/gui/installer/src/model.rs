@@ -234,6 +234,16 @@ impl Driver {
     }
 }
 
+/// Changing the drivers of an installed system.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub enum Repair {
+    #[default]
+    Idle,
+    Working(String),
+    Done(String),
+    Failed(String),
+}
+
 /// Where the user's own drivers are copied to, off the USB drive.
 pub const USER_DRIVERS: &str = "/run/anathema/kexts";
 
@@ -971,6 +981,7 @@ pub enum StartOver {
 // ---- everything ------------------------------------------------------------------------------------------
 pub struct State {
     pub skip_drivers: Vec<String>,
+    pub repair: Repair,
     pub start_over: StartOver,
     pub boot_move: BootMove,
     pub other: OtherSystem,
@@ -999,7 +1010,8 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         State {
-            skip_drivers: Vec::new(), start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
+            skip_drivers: Vec::new(),
+            repair: Repair::Idle, start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 

@@ -265,6 +265,13 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.go(Screen::Drivers);
         Ok(())
     })?;
+    shot("14d-repair", "installed,drivers", &|st| {
+        online(st)?;
+        st.app.repairing = true;
+        st.app.go(Screen::Repair);
+        st.wait("the drives", |s| s.disks_loaded && s.hw.done)?;
+        Ok(())
+    })?;
     shot("15-this-pc-weak", "weak,battery", &|st| {
         online(st)?;
         st.wait("the hardware check", |s| s.hw.done)?;

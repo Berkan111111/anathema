@@ -1243,3 +1243,21 @@ fn an_unticked_driver_is_remembered_and_the_screen_sits_between_the_check_and_th
     assert!(st.click("Back"));
     assert_eq!(st.app.screen, Screen::Drivers);
 }
+
+#[test]
+fn the_drivers_of_an_installed_system_can_be_changed_and_changed_back() {
+    let mut st = stage("installed,drivers,speed=900");
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    assert!(st.click("Drivers of an installed system"));
+    assert_eq!(st.app.screen, Screen::Repair);
+    st.wait("the drives", |s| s.disks_loaded && s.hw.done).unwrap();
+    assert!(st.click("Update drivers"));
+    st.wait("the update", |s| matches!(s.repair, Repair::Done(_) | Repair::Failed(_))).unwrap();
+    let r = st.app.backend.state(|s| s.repair.clone());
+    assert!(matches!(r, Repair::Done(_)), "{r:?}");
+    assert!(st.click("Undo last change"));
+    st.wait("the undo", |s| matches!(&s.repair, Repair::Done(t) if t.contains("earlier"))).unwrap();
+    assert_eq!(st.sim.erased.load(Ordering::SeqCst), 0);
+    assert!(st.click("Back"));
+    assert_eq!(st.app.screen, Screen::Welcome);
+}

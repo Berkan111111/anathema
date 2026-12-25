@@ -20,6 +20,8 @@ pub enum Screen {
     Account,
     Install,
     Done,
+    /// the drivers of an installed system; reached from the first screen, outside the steps
+    Repair,
 }
 
 impl Screen {
@@ -36,7 +38,7 @@ impl Screen {
         (Screen::Done, "Done"),
     ];
     pub fn name(self) -> &'static str {
-        Self::STEPS.iter().find(|(s, _)| *s == self).map(|(_, n)| *n).unwrap_or("")
+        Self::STEPS.iter().find(|(s, _)| *s == self).map(|(_, n)| *n).unwrap_or(if self == Screen::Repair { "Drivers" } else { "" })
     }
 }
 
@@ -86,6 +88,9 @@ pub enum Act {
     Rescan,
     Keyboard,
     Limits,
+    OpenRepair,
+    RepairUpdate,
+    RepairRestore,
     ChooseAgain,
     Size,
     About,
@@ -134,6 +139,7 @@ pub enum NetView {
 pub struct Snap {
     pub net: NetState,
     pub hw: HwCheck,
+    pub repair: Repair,
     pub licence: Licence,
     pub disks: Vec<Disk>,
     pub disks_loaded: bool,
@@ -224,6 +230,8 @@ pub struct App {
     pub(crate) account_sent: bool,
     // drivers: the ones unticked
     pub skip_drivers: std::collections::BTreeSet<String>,
+    pub repairing: bool,
+    pub repair_disk: Option<String>,
     // install
     pub(crate) details: bool,
 }
@@ -284,11 +292,28 @@ impl App {
             account_sent: false,
             details: false,
             skip_drivers: Default::default(),
+            repairing: false,
+            repair_disk: None,
         }
     }
 
     /// The network page is also reached from an installation that lost its connection, and leads back there.
+    /// The drives that hold an installed Anathema.
+    pub(crate) fn installed(&self) -> Vec<Disk> {
+        let has = |d: &Disk, name: &str| d.parts.iter().any(|p| p.name == name);
+        self.snap.disks.iter().filter(|d| has(d, crate::gpt::NAME_ESP) && has(d, crate::gpt::NAME_MACOS)).cloned().collect()
+    }
+
+    /// The one chosen, or the only one there is.
+    pub(crate) fn repair_target(&self) -> Option<Disk> {
+        let found = self.installed();
+        found.iter().find(|d| Some(&d.id) == self.repair_disk.as_ref()).or(found.first().filter(|_| found.len() == 1)).cloned()
+    }
+
     fn after_network(&self, otherwise: Screen) -> Screen {
+        if self.repairing && otherwise == Screen::ThisPc {
+            return Screen::Repair;
+        }
         if matches!(self.snap.install.phase, Phase::Running | Phase::Failed) { Screen::Install } else { otherwise }
     }
 
@@ -300,6 +325,12 @@ impl App {
         self.entered = -1.0;
         self.dialog = Dialog::None;
         match s {
+            Screen::Repair => {
+                self.backend.send(Cmd::Disks);
+                if !self.snap.hw.done && !self.snap.hw.running {
+                    self.backend.send(Cmd::HwCheck)
+                }
+            }
             Screen::Network => {
                 self.net_view = NetView::Main;
                 self.net_change = false;
@@ -314,7 +345,10 @@ impl App {
 
     fn next(&mut self) {
         match self.screen {
+            // its own buttons
+            Screen::Repair => {}
             Screen::Welcome => {
+                self.repairing = false;
                 // a working connection needs no screen of its own
                 if self.snap.net.ready() {
                     self.go(Screen::ThisPc)
@@ -339,6 +373,10 @@ impl App {
 
     fn back(&mut self) {
         let to = match self.screen {
+            Screen::Repair => {
+                self.repairing = false;
+                Screen::Welcome
+            }
             Screen::Network if self.net_view != NetView::Main => {
                 self.net_view = NetView::Main;
                 return;
@@ -358,6 +396,17 @@ impl App {
     pub fn act(&mut self, a: Act, now: f64) {
         match a {
             Act::Back => self.back(),
+            Act::OpenRepair => {
+                self.repairing = true;
+                self.go(Screen::Repair)
+            }
+            Act::RepairUpdate | Act::RepairRestore => {
+                let restore = a == Act::RepairRestore;
+                if let Some(disk) = self.repair_target() {
+                    self.backend.send(Cmd::SkipDrivers(self.skip_drivers.iter().cloned().collect()));
+                    self.backend.send(Cmd::Repair { disk, restore });
+                }
+            }
             Act::Next => self.next(),
             Act::Agree => {
                 if let Licence::Ready { sha256, .. } = &self.snap.licence {
@@ -1407,7 +1456,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), vendor: s.vendor.clone(), written: s.written.clone(), media: s.media.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), repair: s.repair.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), vendor: s.vendor.clone(), written: s.written.clone(), media: s.media.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.

@@ -45,6 +45,8 @@ pub struct Scenario {
     pub weak_pc: bool,
     /// a `kexts` folder on the USB drive
     pub drivers: bool,
+    /// one drive holds a finished installation
+    pub installed: bool,
     /// a PC whose Intel processor the macOS kernel does not know (12th generation and later)
     pub new_cpu: bool,
     /// the fake core writes the account password into its log (to prove the scrubbing)
@@ -74,7 +76,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, drivers: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, media: false }
+        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, drivers: false, installed: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, media: false }
     }
 }
 
@@ -107,6 +109,7 @@ impl Scenario {
                 "slowscan" => sc.slow_scan = true,
                 "weak" => sc.weak_pc = true,
                 "drivers" => sc.drivers = true,
+                "installed" => sc.installed = true,
                 "newcpu" => sc.new_cpu = true,
                 "leak" => sc.leak = true,
                 "bootentry" => sc.boot_entry = v.to_string(),
@@ -414,6 +417,11 @@ impl Platform for Sim {
             d[2].systems = vec![UNFINISHED.to_string()];
             debug_assert!(d[2].is_unfinished());
         }
+        if self.sc.installed {
+            d[2].table = "GPT".into();
+            d[2].parts = vec![part(1, 1, 512, "EFI system", "Anathema EFI", "FAT32", ""), part(2, 513, 61_440, "APFS", "Anathema macOS", "APFS", "")];
+            d[2].systems = vec!["macOS".into()];
+        }
         if self.sc.damaged {
             d[2].table = "GPT".into();
             d[2].parts = vec![part(1, 1, 200, "EFI system", "Anathema EFI", "", ""), part(2, 201, 61_440, "APFS", "Anathema macOS", "APFS", "")];
@@ -598,6 +606,17 @@ impl Platform for Sim {
         note("erasing the unfinished installation");
         self.pause(1.0);
         self.unfinished_erased.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn repair_dir(&self) -> Result<PathBuf, String> {
+        let dir = std::env::temp_dir().join(format!("anathema-sim-repair-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Ok(dir)
+    }
+    fn write_kernel(&self, _disk: &Disk, new: &std::path::Path, _display: bool, _platform: bool) -> Result<(), String> {
+        std::fs::metadata(new.join("xkc.bin")).map(|_| ()).map_err(|e| e.to_string())
+    }
+    fn restore_kernel(&self, _disk: &Disk) -> Result<(), String> {
         Ok(())
     }
     fn user_drivers(&self) -> Vec<String> {

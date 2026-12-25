@@ -271,6 +271,15 @@ impl Platform for Linux {
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
         target::save_log(reason, text)
     }
+    fn repair_dir(&self) -> Result<std::path::PathBuf, String> {
+        target::repair_dir()
+    }
+    fn write_kernel(&self, disk: &Disk, new: &std::path::Path, display: bool, platform: bool) -> Result<(), String> {
+        target::write_kernel(disk, new, display, platform)
+    }
+    fn restore_kernel(&self, disk: &Disk) -> Result<(), String> {
+        target::restore_kernel(disk)
+    }
     fn user_drivers(&self) -> Vec<String> {
         target::user_drivers()
     }

@@ -17,6 +17,7 @@ pub mod keymap;
 pub mod model;
 pub mod platform;
 pub mod render;
+pub mod repair;
 pub mod runner;
 pub mod screens;
 pub mod shots;

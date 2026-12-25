@@ -188,6 +188,12 @@ pub trait Platform: Send + Sync {
     /// Copies the log to the installer's USB drive (a `logs` folder, one file per call). The name of the file it
     /// wrote, or why not. The text has been cleaned of every password already.
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String>;
+    /// An empty place in memory with room to build a kernel in.
+    fn repair_dir(&self) -> Result<std::path::PathBuf, String>;
+    /// Puts `new/xkernel` and `new/xkc.bin` on the boot partition of the Anathema on `disk`, keeping the old ones.
+    fn write_kernel(&self, disk: &Disk, new: &Path, display: bool, platform: bool) -> Result<(), String>;
+    /// Goes back to the ones kept.
+    fn restore_kernel(&self, disk: &Disk) -> Result<(), String>;
     /// The `*.kext` folders in `kexts` on the installer's USB drive, copied to [`crate::model::USER_DRIVERS`].
     fn user_drivers(&self) -> Vec<String> {
         Vec::new()

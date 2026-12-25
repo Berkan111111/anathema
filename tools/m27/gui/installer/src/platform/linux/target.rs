@@ -1308,6 +1308,24 @@ fn with_esp<T>(disk: &Disk, writable: bool, f: impl FnOnce(&Path, crate::bootmov
     r.and_then(|v| u.map(|_| v))
 }
 
+const REPAIR_DIR: &str = "/run/anathema/repair";
+
+/// A memory file system of its own for the Kernel Debug Kit (about 1 GB) and the copies the linker works on.
+pub fn repair_dir() -> Result<PathBuf, String> {
+    let _ = run("umount", &[REPAIR_DIR]);
+    fs::create_dir_all(REPAIR_DIR).map_err(err(REPAIR_DIR))?;
+    run("mount", &["-t", "tmpfs", "-o", "size=6g,nodev,nosuid", "tmpfs", REPAIR_DIR])?;
+    Ok(PathBuf::from(REPAIR_DIR))
+}
+
+pub fn write_kernel(disk: &Disk, new: &Path, display: bool, platform: bool) -> Result<(), String> {
+    with_esp(disk, true, |esp, _| crate::repair::replace(esp, new, display, platform))
+}
+
+pub fn restore_kernel(disk: &Disk) -> Result<(), String> {
+    with_esp(disk, true, |esp, _| crate::repair::restore(esp))
+}
+
 /// What "Change which system starts first" found, before anything is touched.
 pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
     if !Path::new(EFIVARS).is_dir() {

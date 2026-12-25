@@ -20,6 +20,7 @@ impl App {
             Screen::Network => "Get online.",
             Screen::ThisPc => "Will it run here?",
             Screen::Drivers => "Choose drivers.",
+            Screen::Repair => "Change drivers.",
             Screen::Licence => "Apple’s terms.",
             Screen::Disk => "Choose a drive.",
             Screen::Account => "Choose a login.",
@@ -35,7 +36,7 @@ impl App {
     pub(crate) fn foot(&self) -> Foot {
         let s = &self.snap;
         match self.screen {
-            Screen::Welcome => Foot::default().link("Known limitations", Act::Limits).button(Btn::Primary, "Begin", true, Act::Next),
+            Screen::Welcome => Foot::default().link("Known limitations", Act::Limits).link("Drivers of an installed system", Act::OpenRepair).button(Btn::Primary, "Begin", true, Act::Next),
             Screen::Network => match &self.net_view {
                 NetView::Manual => Foot::default().back(true).button(Btn::Primary, "Use these settings", true, Act::NetApplyManual),
                 NetView::Password(net) => {
@@ -55,6 +56,14 @@ impl App {
             // a check that could not be made is no reason to stop either: the screen says "you can still go on"
             Screen::ThisPc => Foot::default().back(true).button(Btn::Primary, "Next", s.hw.done || s.hw.error.is_some(), Act::Next),
             Screen::Drivers => Foot::default().back(true).button(Btn::Primary, "Next", true, Act::Next),
+            Screen::Repair => {
+                let busy = matches!(s.repair, Repair::Working(_));
+                let ready = !busy && self.repair_target().is_some();
+                Foot::default()
+                    .back(!busy)
+                    .button(Btn::Plain, "Undo last change", ready, Act::RepairRestore)
+                    .button(Btn::Primary, "Update drivers", ready && s.hw.done && s.net.ready(), Act::RepairUpdate)
+            }
             // Agree has no ring and is not the default: Return never accepts (6.3)
             Screen::Licence => {
                 let ready = matches!(s.licence, Licence::Ready { .. });
@@ -83,6 +92,7 @@ impl App {
             Screen::Network => self.network(ui),
             Screen::ThisPc => self.this_pc(ui),
             Screen::Drivers => self.drivers(ui),
+            Screen::Repair => self.repair(ui),
             Screen::Licence => self.licence(ui),
             Screen::Disk => self.disk(ui),
             Screen::Account => self.account(ui),
@@ -643,14 +653,48 @@ impl App {
     // ---- drivers -------------------------------------------------------------------------------------------
     fn drivers(&mut self, ui: &mut Ui) {
         w::para(ui, Type::Title, INK, "Everything ticked goes into macOS. What it needs to start at all is always there.");
+        self.driver_list(ui);
+    }
+
+    // ---- drivers of an installed system ----------------------------------------------------------------------
+    fn repair(&mut self, ui: &mut Ui) {
+        match self.snap.repair.clone() {
+            Repair::Working(text) => {
+                w::para(ui, Type::Title, INK, &text);
+                w::notice(ui, Tone::Warn, "", "Keep this PC switched on.", |_| {});
+                return;
+            }
+            Repair::Done(text) => w::notice(ui, Tone::Warn, "", &text, |_| {}),
+            Repair::Failed(text) => w::notice(ui, Tone::Warn, "That didn’t work.", &text, |_| {}),
+            Repair::Idle => {}
+        }
+        let found = self.installed();
+        if found.is_empty() {
+            w::para(ui, Type::Title, INK, if self.snap.disks_loaded { "No installed Anathema was found on this PC’s drives." } else { "Looking at the drives…" });
+            return;
+        }
+        let chosen = self.repair_target().map(|d| d.id);
+        for d in &found {
+            if ui.radio(chosen.as_ref() == Some(&d.id), format!("Anathema on {} ({})", d.model, d.id)).clicked() {
+                self.repair_disk = Some(d.id.clone());
+            }
+        }
+        if !self.snap.net.ready() {
+            w::para(ui, Type::Small, INK2, "Updating needs the internet. Connect a cable, or go back, press Begin, set up the network and come back here. Undo works without it.");
+        }
+        w::para(ui, Type::Small, INK2, "Tick what macOS should have. Undo puts back what was there before the last update.");
+        self.driver_list(ui);
+    }
+
+    fn driver_list(&mut self, ui: &mut Ui) {
         let drivers = self.snap.hw.drivers.clone();
         ui.spacing_mut().item_spacing.y = S8;
         // a white box with an ink tick: the default grey one reads as disabled
         let widgets = &mut ui.visuals_mut().widgets;
         for v in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
             v.bg_fill = egui::Color32::WHITE;
-            v.bg_stroke = Stroke::new(1.5, INK);
-            v.fg_stroke = Stroke::new(2.0, INK);
+            v.bg_stroke = Stroke::new(1.5_f32, INK);
+            v.fg_stroke = Stroke::new(2.0_f32, INK);
         }
         for d in &drivers {
             w::rule(ui);

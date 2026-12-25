@@ -183,6 +183,13 @@ fn main() {
             }
             replay(FETCH, speed, fail_at);
         }
+        Some("kernel") => {
+            let Some(out) = opt(&args, "--out") else { fail("usage", "kernel needs --out DIR", "") };
+            let _ = std::fs::create_dir_all(out);
+            for f in ["xkernel", "xkc.bin"] {
+                let _ = std::fs::write(std::path::Path::new(out).join(f), args.join(" "));
+            }
+        }
         Some("build") => {
             let mut password = String::new();
             if args.iter().any(|a| a == "--password-stdin") {

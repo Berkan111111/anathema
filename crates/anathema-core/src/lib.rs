@@ -133,6 +133,8 @@ fn run(argv: &[String]) -> Result<i32> {
         "disks" => disks::run()?,
         "fetch" => return fetch::run(&a),
         "build" => build::run(&a)?,
+        // only the kernel and its kext collection, for changing the drivers of an installed system
+        "kernel" => build::kernel(&a)?,
         "write-stick" => stick::run(&a)?,
         "report" => report::run(&a)?,
         // maintainers: writes crates/anathema-mediapack/data/macos.txt

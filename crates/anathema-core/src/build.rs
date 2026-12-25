@@ -151,6 +151,25 @@ fn volume_opts(account_stamp: &str, deterministic: bool, size: u64) -> apfs_tree
     }
 }
 
+/// `kernel --cache DIR --out DIR`: `out/xkernel` and `out/xkc.bin` with the chosen drivers, and nothing else.
+pub fn kernel(a: &Args) -> Result<()> {
+    let ctx = Ctx {
+        cache: PathBuf::from(a.need("cache")?),
+        out: PathBuf::from(a.need("out")?),
+        assets: assets_dir(a)?,
+        skip_kexts: a.opt("skip-kexts").unwrap_or_default().split(',').filter(|k| !k.is_empty()).map(str::to_string).collect(),
+        extra_kexts: a.path("extra-kexts"),
+        jobs: 1,
+        store: m27::Store::Blobs,
+        image_from_entries: true,
+        clang: None,
+        aot_backend: String::new(),
+        aot_glue: String::new(),
+        test_vm: false,
+    };
+    kc::build(&ctx, &ctx.out)
+}
+
 pub fn run(a: &Args) -> Result<()> {
     if !cfg!(unix) && (a.opt("store") == Some("tree") || a.opt("image-from") == Some("tree")) {
         return fail("platform", "a tree store and an image from a tree need symbolic links and Unix file modes", "leave --store and --image-from at their defaults");
