@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The Anathema.exe a person sees: it starts the app in the folder "files" beside it, and nothing else. It uses the
+       .NET Framework that is part of Windows, so it is one small file with nothing to unpack. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>Anathema</AssemblyName>
+    <RootNamespace>Anathema.Launcher</RootNamespace>
+    <ApplicationIcon>..\App\Assets\anathema.ico</ApplicationIcon>
+    <ApplicationManifest>..\App\app.manifest</ApplicationManifest>
+    <AssemblyTitle>Anathema USB Installer</AssemblyTitle>
+    <Product>Anathema USB Installer</Product>
+    <Company>Anathema</Company>
+    <Version>0.1.2</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <DebugType>none</DebugType>
+    <!-- no Anathema.exe.config beside it -->
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+  </ItemGroup>
+
+</Project>

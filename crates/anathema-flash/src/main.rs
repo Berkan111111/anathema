@@ -131,6 +131,9 @@ fn report(out: &mut dyn Sink, r: Result<(), Failure>) -> i32 {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.is_empty() && opened::by_itself() {
+        return;
+    }
     let (cmd, rest) = match argv.first().map(String::as_str) {
         None => ("tui", &argv[..]),
         Some(c) if c.starts_with("--") => ("tui", &argv[..]),
@@ -235,4 +238,49 @@ fn write_cmd(args: &Args) -> i32 {
         Some((m, pack)) => flow::write_disk_macos(&env, &req, m, &pack, out.as_mut()),
     };
     report(out.as_mut(), r)
+}
+
+/// The program opened by itself, as a person does who takes it for the app: no terminal that asks things, it says
+/// which program to open and opens it. In a terminal it works as before.
+mod opened {
+    /// Windows made a console just for this program: it was double clicked.
+    #[cfg(windows)]
+    pub fn by_itself() -> bool {
+        use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION};
+        let mut ids = [0u32; 2];
+        if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } != 1 {
+            return false;
+        }
+        unsafe { FreeConsole() };
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        unsafe { MessageBoxW(std::ptr::null_mut(), wide("Open Anathema.exe instead.").as_ptr(), wide("Anathema").as_ptr(), MB_ICONINFORMATION) };
+        // in the download this program is in the folder "files", and the app one folder up
+        if let Some(app) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Anathema.exe"))).filter(|p| p.is_file()) {
+            let _ = std::process::Command::new(app).spawn();
+        }
+        true
+    }
+
+    /// A file manager starts a program without a terminal. The app is beside the folder this one is in.
+    #[cfg(target_os = "linux")]
+    pub fn by_itself() -> bool {
+        use std::io::IsTerminal as _;
+        if std::io::stdin().is_terminal() {
+            return false;
+        }
+        match std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("anathema-installer"))).filter(|p| p.is_file()) {
+            Some(app) => {
+                let _ = std::process::Command::new(app).spawn();
+            }
+            None => eprintln!("Open anathema-installer instead."),
+        }
+        true
+    }
+
+    /// On a Mac it is inside the app, where nobody double clicks it.
+    #[cfg(not(any(windows, target_os = "linux")))]
+    pub fn by_itself() -> bool {
+        false
+    }
 }
