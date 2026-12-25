@@ -11,7 +11,7 @@ OUT = os.path.join(ROOT, "THIRD_PARTY_CRATES.txt")
 BINARIES = [
     ("Cargo.toml", "anathema-core", "x86_64-unknown-linux-musl", ""),
     ("Cargo.toml", "anathema-xboot", "x86_64-unknown-uefi", ""),
-    # a release's m27aot has Cranelift in it (tools/m27/online/package.sh asks for it)
+    # a release's m27aot has Cranelift in it (tools/m27/gui/image/pack-from-bundle.sh asks for it)
     ("tools/m27/aot/Cargo.toml", "m27aot", "x86_64-unknown-linux-musl", "cranelift"),
     # in the companion app, on installed systems
     ("Cargo.toml", "anathema-update", "aarch64-apple-darwin", ""),

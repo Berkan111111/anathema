@@ -1,8 +1,7 @@
 # Graphical installer (experimental)
 
 A graphical installer for Anathema that starts a PC from USB or over the network, asks a few questions and
-installs macOS 27.3 onto an internal drive. It sits beside the beta1 text installer (`tools/m27/online`) and
-does not replace it. It drives the same `anathema-core` and keeps its safety rules. The design is in
+installs macOS 27.3 onto an internal drive. It drives `anathema-core`. The design is in
 [DESIGN.md](DESIGN.md); what it adds to the shared design system is in
 [DESIGN-GAPS-PROPOSAL.md](DESIGN-GAPS-PROPOSAL.md).
 

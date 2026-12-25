@@ -20,8 +20,8 @@ pub const LUKS_GUID: &str = "CA7D7CCB-63ED-4C53-861C-1742536059CC";
 /// partition, Microsoft reserved, Windows recovery, and BIOS boot.
 pub const KEEP_TYPES: [&str; 4] = [ESP_GUID, "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", "21686148-6449-6E6F-744E-656564454649"];
 
-/// The names the three partitions of an installation carry from the moment they are made. The text installer
-/// (tools/m27/online/installer.py, PART_NAMES) uses the same ones, so each recognises the other's installations.
+/// The names the three partitions of an installation carry from the moment they are made. The removed text installer
+/// of beta1 used the same ones, so a drive it left half done is still recognised and can be started over.
 pub const NAME_ESP: &str = "Anathema EFI";
 pub const NAME_MACOS: &str = "Anathema macOS";
 pub const NAME_BUILD: &str = "Anathema build";
@@ -636,5 +636,12 @@ mod tests {
     fn guids_are_stored_in_gpt_byte_order_and_read_back() {
         assert_eq!(guid_bytes(ESP_GUID), [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]);
         assert_eq!(guid_text(&guid_bytes(APFS_GUID)), APFS_GUID);
+    }
+
+    /// The removed text installer made its partitions under these names, and people have drives it left half done.
+    /// Start over finds them by these exact words: they never change.
+    #[test]
+    fn the_partition_names_on_peoples_drives_stay() {
+        assert_eq!([NAME_ESP, NAME_MACOS, NAME_BUILD], ["Anathema EFI", "Anathema macOS", "Anathema build"]);
     }
 }

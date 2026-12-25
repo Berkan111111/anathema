@@ -127,7 +127,7 @@ fn sign_sums_output_verifies_with_the_library() {
 fn add_image_lists_every_file_of_the_release() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    for d in ["bin", "release", "files"] {
+    for d in ["bin", "release", "files", "files/bad"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
     let gh = root.join("bin/gh");
@@ -136,6 +136,7 @@ fn add_image_lists_every_file_of_the_release() {
     let (release, files) = (root.join("release"), root.join("files"));
 
     let stem = "anathema-online-installer-1.0.0";
+    // the text installer is gone: its name is not one of a release any more
     let text = format!("{stem}-text-x86_64.img.zst");
     let gui = format!("{stem}-x86_64.img.zst");
     let pack = format!("{stem}-licenses.tar");
@@ -148,7 +149,7 @@ fn add_image_lists_every_file_of_the_release() {
     let mut tar = tar::Builder::new(std::fs::File::create(files.join(&pack)).unwrap());
     tar.append_path_with_name(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../THIRD_PARTY_CRATES.txt"), "rust/THIRD_PARTY_CRATES.txt").unwrap();
     tar.finish().unwrap();
-    let bare_pack = format!("{stem}-text-licenses.tar");
+    let bare_pack = format!("bad/{stem}-licenses.tar");
     std::fs::write(files.join(&bare_pack), [0u8; 1024]).unwrap();
     let mut empty_zip = b"PK\x05\x06".to_vec();
     empty_zip.resize(22, 0);
@@ -179,22 +180,23 @@ fn add_image_lists_every_file_of_the_release() {
     // one wrong name or version, or a broken file, and the release stays as it was
     assert!(!run("installer-v1.0.0", &[&gui, "other.img.zst"]).status.success());
     assert!(!run("installer-v1.0.1", &[&gui]).status.success());
-    let text_zip = format!("{stem}-text-x86_64.img.zip");
-    std::fs::write(files.join(&text_zip), b"not a zip").unwrap();
-    assert!(!run("installer-v1.0.0", &[&gui, &text_zip]).status.success());
+    assert!(!run("installer-v1.0.0", &[&gui, &text]).status.success());
+    let bad_zip = format!("bad/{stem}-x86_64.img.zip");
+    std::fs::write(files.join(&bad_zip), b"not a zip").unwrap();
+    assert!(!run("installer-v1.0.0", &[&gui, &bad_zip]).status.success());
     let bare = run("installer-v1.0.0", &[&gui, &bare_pack]);
     assert!(!bare.status.success() && String::from_utf8_lossy(&bare.stderr).contains("THIRD_PARTY_CRATES.txt"));
     assert_eq!(std::fs::read_to_string(release.join("SHA256SUMS")).unwrap(), before);
     assert!(release.join("SHA256SUMS.sig").exists() && !release.join(&gui).exists());
 
-    let out = run("installer-v1.0.0", &[&text, &gui, &pack, &zip]);
+    let out = run("installer-v1.0.0", &[&gui, &pack, &zip]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!release.join("SHA256SUMS.sig").exists());
     let sums = std::fs::read_to_string(release.join("SHA256SUMS")).unwrap();
     let lines: Vec<&str> = sums.lines().collect();
     assert_eq!(lines[..2], ["version: 1.0.0", app.as_str()]);
     let names: Vec<&str> = lines[2..].iter().map(|l| l.split_once("  ").unwrap().1).collect();
-    assert_eq!(names, [&text, &gui, &pack, &zip]);
+    assert_eq!(names, [&gui, &pack, &zip]);
     assert!(!sums.contains(&"b".repeat(64)));
     for n in names {
         assert!(release.join(n).exists(), "{n}");
