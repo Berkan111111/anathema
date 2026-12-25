@@ -45,6 +45,21 @@ static bool integer(IOACPIPlatformDevice *d, const char *name, uint64_t *out) {
     return ok;
 }
 /* a package's numbers (other element types read as 0) */
+// the text element `index` of a package such as _BIX (a String, or a Buffer on some firmware)
+static const OSSymbol *text(IOACPIPlatformDevice *d, const char *name, unsigned index) {
+    OSObject *result = evaluate(d, name);
+    OSArray *a = OSDynamicCast(OSArray, result);
+    OSObject *o = a ? a->getObject(index) : nullptr;
+    char buf[64] = {};
+    if (OSString *t = OSDynamicCast(OSString, o)) strlcpy(buf, t->getCStringNoCopy(), sizeof(buf));
+    else if (OSData *b = OSDynamicCast(OSData, o)) {
+        unsigned n = b->getLength() < sizeof(buf) - 1 ? b->getLength() : sizeof(buf) - 1;
+        if (n) memcpy(buf, b->getBytesNoCopy(), n);
+    }
+    OSSafeReleaseNULL(result);
+    return buf[0] ? OSSymbol::withCString(buf) : nullptr;
+}
+
 static size_t numbers(IOACPIPlatformDevice *d, const char *name, uint64_t *out, size_t max) {
     OSObject *o = evaluate(d, name);
     OSArray *a = OSDynamicCast(OSArray, o);
@@ -217,6 +232,12 @@ class AppleSmartBattery : public IOPMPowerSource {
         if (OSNumber *n = OSNumber::withNumber(v, 32)) { setProperty(key, n); n->release(); }
     }
 public:
+    // what System Information names the battery by; a text the firmware leaves empty is not published
+    void identify(const OSSymbol *model, const OSSymbol *serial, const OSSymbol *maker) {
+        if (model) { setProperty("DeviceName", (OSObject *)model); setModel((OSSymbol *)model); model->release(); }
+        if (serial) { setProperty("BatterySerialNumber", (OSObject *)serial); setSerial((OSSymbol *)serial); serial->release(); }
+        if (maker) { setManufacturer((OSSymbol *)maker); maker->release(); }
+    }
     void publish(const BatteryInfo &i, const BatteryState &s, bool online) {
         setBatteryInstalled(true);
         setExternalConnected(online);
@@ -309,6 +330,11 @@ class AnathemaBattery : public AnathemaPolled {
             source = OSTypeAlloc(AppleSmartBattery);
             if (!source || !source->init() || !source->attach(this)) { OSSafeReleaseNULL(source); return; }
             source->start(this);
+            // _BIX and _BIF keep model, serial, type and maker at different places
+            bool bix = device->validateObject("_BIX") == kIOReturnSuccess;
+            const char *method = bix ? "_BIX" : "_BIF";
+            unsigned at = bix ? 16 : 9;
+            source->identify(text(device, method, at), text(device, method, at + 1), text(device, method, at + 3));
             source->publish(info, s, online);
             source->registerService();
         } else {
