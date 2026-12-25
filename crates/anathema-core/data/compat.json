@@ -35,7 +35,7 @@
   ],
   "audio": [
     {"match": {"vendor": 6900}, "status": "supported", "detail": "virtio-sound"},
-    {"match": {"class": 1027}, "status": "unknown", "detail": "AnathemaHDA is in the build, not tried on this codec"}
+    {"match": {"class": 1027}, "status": "partial", "detail": "AnathemaHDA: speakers and microphone work on an ASUS M513UA"}
   ],
   "usb": [
     {"match": {"class": 3075, "progif": 48}, "status": "partial", "detail": "xHCI works; at most 15 ports"},
@@ -47,7 +47,7 @@
     "Wi-Fi only with a MediaTek MT7921 card",
     "Closing the lid does not put the PC to sleep",
     "No driver for most Ethernet controllers",
-    "Sound is untested on real hardware",
+    "Sound has only been tried on one laptop",
     "Spotlight has no search window and `say` is silent",
     "Apple Account services do not work"
   ]
