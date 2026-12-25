@@ -257,7 +257,9 @@ mod opened {
         unsafe { MessageBoxW(std::ptr::null_mut(), wide("Open Anathema.exe instead.").as_ptr(), wide("Anathema").as_ptr(), MB_ICONINFORMATION) };
         // in the download this program is in the folder "files", and the app one folder up
         if let Some(app) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Anathema.exe"))).filter(|p| p.is_file()) {
-            let _ = std::process::Command::new(app).spawn();
+            // the console is gone and its handles with it: handing them on would fail the start
+            use std::process::Stdio;
+            let _ = std::process::Command::new(app).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         }
         true
     }
