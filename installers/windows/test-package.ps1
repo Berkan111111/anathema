@@ -9,6 +9,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
+Add-Type -Name Win -Namespace Press -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, int message, System.IntPtr w, System.IntPtr l);'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $dir = Join-Path $env:RUNNER_TEMP "as a person unpacks it"
 Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
@@ -86,7 +87,9 @@ try {
     if (-not $said) { Fail "opened by itself, the helper did not say which program to open" }
     Screen "helper"
     $ok = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($auto::NameProperty, "OK")))
-    $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    if (-not $ok -or -not $ok.Current.NativeWindowHandle) { Fail "the message has no OK button" }
+    # BM_CLICK: PowerShell's UI Automation gives the buttons of a plain message box no way to be pressed
+    [void][Press.Win]::SendMessage([IntPtr]$ok.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
     Wait-App "app-from-the-helper"
 } finally { Stop-All }
 Write-Host "test-package: ok"
