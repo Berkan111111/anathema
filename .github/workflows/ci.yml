@@ -85,7 +85,10 @@ jobs:
     name: Graphical installer (tools/m27/gui)
     runs-on: ubuntu-24.04
     steps:
+      # with the drivers: a test compares the installer's RAID marks with those of AnathemaDriveGuard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"

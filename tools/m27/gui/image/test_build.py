@@ -40,5 +40,30 @@ class FreshFolder(unittest.TestCase):
         self.assertIn("usr/share/anathema/start-menu.efi", names)
 
 
+class DriveGuard(unittest.TestCase):
+    """a release without the guard would let macOS change the drives of a firmware RAID"""
+
+    def check(self, program, plist):
+        text = (HERE / "pack-from-bundle.sh").read_text()
+        part = text[text.index("guard=$b/assets/"):text.index('echo "Anathema $release, bundle')]
+        with tempfile.TemporaryDirectory() as d:
+            kext = Path(d, "assets/AnathemaDriveGuard.kext/Contents")
+            if program is not None:
+                (kext / "MacOS").mkdir(parents=True)
+                (kext / "MacOS/AnathemaDriveGuard").write_bytes(program)
+            if plist is not None:
+                kext.mkdir(parents=True, exist_ok=True)
+                (kext / "Info.plist").write_text(plist)
+            return subprocess.run(["bash", "-c", "set -euo pipefail\n" + part + "echo packed"], env={**os.environ, "b": d}, capture_output=True, text=True)
+
+    def test_a_bundle_needs_the_guard(self):
+        plist = "<string>net.summyt.anathema.driveguard</string>\n"
+        self.assertEqual(self.check(b"kext", plist).stdout, "packed\n")
+        for program, info in ((None, None), (b"", plist), (None, plist), (b"kext", None), (b"kext", "<string>net.summyt.anathema.em</string>")):
+            r = self.check(program, info)
+            self.assertEqual((r.returncode, r.stdout), (1, ""), (program, info))
+            self.assertIn("the bundle has no AnathemaDriveGuard.kext", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
