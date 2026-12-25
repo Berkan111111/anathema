@@ -682,9 +682,9 @@ pub struct Layout {
     pub scratch: u64,
 }
 
-/// 512 MiB: continuing an interrupted installation needs a temporary loader and installer on it, and with the Wi-Fi
+/// 1 GiB, so added drivers and later updates have room. 512 MiB is the floor: continuing an interrupted installation needs a temporary loader and installer on it, and with the Wi-Fi
 /// pack 200 MiB left about 36 MB (destinal's review of the shared layout). The text installer follows after beta1.
-pub const ESP_SIZE: u64 = 512 * MIB;
+pub const ESP_SIZE: u64 = GIB;
 pub const MACOS_MIN: u64 = 40 * GIB;
 pub const MACOS_MAX: u64 = 512 * GIB;
 /// The build area. With the core writing the volume straight onto its partition, main's engine peaked at 52.4 GiB
@@ -1213,11 +1213,11 @@ mod place_tests {
 
     #[test]
     fn too_little_free_space_offers_nothing() {
-        // 100 GiB of space left is not enough for 200 MiB + 40 + 64 + 1 GiB
+        // 100 GiB of space left is not enough for 1 GiB + 40 + 64 + 1 GiB
         let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 500 * GIB + MIB * 2);
         assert!(d.regions().is_empty());
-        let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 506 * GIB);
-        assert_eq!(d.regions().len(), 1, "106 GiB free is enough");
+        let d = gpt_disk(vec![part(1, 0, 400, "Microsoft basic data", "", "NTFS")], 507 * GIB);
+        assert_eq!(d.regions().len(), 1, "107 GiB free is enough");
     }
 
     #[test]

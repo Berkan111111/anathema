@@ -57,8 +57,9 @@ def main():
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     payload = os.path.getsize(a.efi) + (os.path.getsize(a.pack) if a.pack else 0)
-    # the files, FAT's own tables and a little room for cmdline.txt edits; FAT32 needs at least about 33 MiB
-    part = max(-(-(payload + payload // 50 + 6 * MIB) // MIB), 40) * MIB
+    # at least 1 GiB, so there is room to replace the installer by hand and to add drivers in a kexts folder; more
+    # if the files, FAT's own tables and a little room for cmdline.txt edits ask for it
+    part = max(-(-(payload + payload // 50 + 6 * MIB) // MIB), 1024) * MIB
     total = part + 2 * MIB
     sectors = total // 512
     first, last = 2048, 2048 + part // 512 - 1
