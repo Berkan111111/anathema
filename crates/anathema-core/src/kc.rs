@@ -77,7 +77,6 @@ const NET_UNDEFER: [&str; 2] = ["com.apple.driver.usb.cdc", "com.apple.driver.us
 const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
-/// What decides the kernel step's output, for its stamp.
 const LINK_REV: u32 = 6;
 
 pub fn stamp() -> String {
@@ -302,6 +301,33 @@ fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, Path
 /// `--test-vm`: what the engine's headless sticks add for a shell over the VirtIO console (M27_HEADLESS).
 pub const TEST_VM_ROOTS: [&str; 3] = ["com.apple.iokit.IOSerialFamily", "com.apple.driver.AppleVirtIO", "com.apple.driver.ApplePVPanic"];
 
+/// An optional driver the assets have and the user did not untick.
+fn carries(ctx: &Ctx, kext: &str) -> bool {
+    !ctx.skip_kexts.iter().any(|s| s == kext) && ctx.assets.join(kext).join("Contents/Info.plist").is_file()
+}
+
+/// Copies each `*.kext` of `dir` beside our drivers and gives their bundle ids. One that is no kext, or has the name
+/// of one we ship, is left out with a warning.
+fn extra_kexts(dir: Option<&Path>, into: &Path) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    let Some(dir) = dir.filter(|d| d.is_dir()) else { return Ok(ids) };
+    let mut found: Vec<PathBuf> = fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "kext")).collect();
+    found.sort();
+    for k in found {
+        let Some(name) = k.file_name().map(|n| n.to_owned()) else { continue };
+        let id = info(&k).and_then(|(_, v)| key(&v, "CFBundleIdentifier").map(str::to_string));
+        match id {
+            Some(id) if !into.join(&name).exists() => {
+                copy_dir(&k, &into.join(&name))?;
+                ids.push(id);
+            }
+            _ => ev::warn(format!("{} is left out: no bundle id, or one of ours has that name", name.to_string_lossy())),
+        }
+    }
+    Ok(ids)
+}
+
+/// What decides the kernel step's output, for its stamp.
 pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let k27 = kdk(&ctx.cache, &KDK_27)?;
@@ -322,7 +348,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
-    let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
+    let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| carries(ctx, k)).collect();
     for (k, _) in &have {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
@@ -345,6 +371,11 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     for (_, id) in &have {
         roots.push(id.to_string());
         ev::log(format!("optional driver in the collection: {id}"));
+    }
+    let extra = extra_kexts(ctx.extra_kexts.as_deref(), &accel)?;
+    for id in &extra {
+        roots.push(id.clone());
+        ev::log(format!("your driver in the collection: {id}"));
     }
     if net {
         roots.extend(NET_ROOTS.map(str::to_string));
@@ -382,7 +413,16 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         ..Default::default()
     };
     ev::log("linking the kernel collection");
-    let mut linked = link(&cfg).context("linking the kexts")?;
+    // a user's driver that does not link must not cost the installation: it is left out, all of them together
+    let mut cfg = cfg;
+    let mut linked = match link(&cfg) {
+        Err(e) if !extra.is_empty() => {
+            ev::warn(format!("your drivers did not link and are left out: {e:#}"));
+            cfg.roots.retain(|r| !extra.contains(r));
+            link(&cfg).context("linking the kexts")?
+        }
+        r => r.context("linking the kexts")?,
+    };
     for l in &linked.report.lines {
         eprintln!("{l}");
     }
@@ -408,7 +448,7 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     }
     let args = format!("-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid={volume_uuid} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1");
     // AnathemaFB takes over the firmware framebuffer: anfb=5 first, then 1 (cursor), then 3 (scaled modes). assets/anfb holds N
-    let args = if ctx.assets.join("AnathemaFB.kext/Contents/Info.plist").is_file() {
+    let args = if carries(ctx, "AnathemaFB.kext") {
         let n = fs::read_to_string(ctx.assets.join("anfb")).unwrap_or_default();
         let n = n.trim();
         format!("{args} anfb={}", if n.is_empty() { "5" } else { n })
@@ -416,7 +456,7 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
         args
     };
     // a laptop's lid, hot keys and adapter are ACPI events, which are off unless asked for
-    let args = if ctx.assets.join("AnathemaPlatform.kext/Contents/Info.plist").is_file() { format!("{args} anacpi_events=1") } else { args };
+    let args = if carries(ctx, "AnathemaPlatform.kext") { format!("{args} anacpi_events=1") } else { args };
     fs::write(a.join("xargs.txt"), args)?;
     fs::write(a.join("xpatch-amd"), "1")?;
     // what the recompiled programs need beyond the baseline: the loader refuses a processor without it. No file when

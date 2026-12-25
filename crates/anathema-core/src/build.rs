@@ -13,6 +13,10 @@ pub struct Ctx {
     pub cache: PathBuf,
     pub out: PathBuf,
     pub assets: PathBuf,
+    /// `--skip-kexts A.kext,B.kext`: optional drivers of the assets the user unticked
+    pub skip_kexts: Vec<String>,
+    /// `--extra-kexts DIR`: the user's own drivers, linked into the collection beside ours
+    pub extra_kexts: Option<PathBuf>,
     pub jobs: usize,
     /// How `extract` keeps the installer's files: named (tree) or as content blobs (see `m27::Store`).
     pub store: m27::Store,
@@ -156,6 +160,8 @@ pub fn run(a: &Args) -> Result<()> {
         cache: PathBuf::from(a.need("cache")?),
         out: PathBuf::from(a.need("out")?),
         assets,
+        skip_kexts: a.opt("skip-kexts").unwrap_or_default().split(',').filter(|k| !k.is_empty()).map(str::to_string).collect(),
+        extra_kexts: a.path("extra-kexts"),
         jobs: match a.opt("jobs") {
             Some(j) => j.parse().context("--jobs")?,
             None => std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
@@ -507,6 +513,7 @@ pub fn run(a: &Args) -> Result<()> {
     let kernel = ctx.out.join("kernel");
     let kc_params = format!("{}{} {} {} {}", kc::stamp(), if ctx.test_vm { " test-vm" } else { "" }, fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
         + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
+    let kc_params = format!("{kc_params} skip={} extra={}", ctx.skip_kexts.join(","), ctx.extra_kexts.as_deref().map(fingerprint).unwrap_or_default());
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
 
     let esp = ctx.out.join("esp");
@@ -514,6 +521,7 @@ pub fn run(a: &Args) -> Result<()> {
     let vol_uuid_now = std::fs::read_to_string(&uuid_file).unwrap_or_default();
     let esp_params = format!("{} {} {} {}", fingerprint(&ctx.assets.join("BOOTX64.EFI")), fingerprint(&ctx.assets.join("anfb")), fingerprint(&ctx.assets.join("AnathemaFB.kext")), vol_uuid_now.trim());
     let esp_params = format!("{esp_params}{fma}");
+    let esp_params = format!("{esp_params} skip={}", ctx.skip_kexts.join(","));
     steps.run("esp", "Laying out the boot partition", &esp_params, || {
         let _ = std::fs::remove_dir_all(&esp);
         let uuid = std::fs::read_to_string(&uuid_file)?;
