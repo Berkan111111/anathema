@@ -78,18 +78,25 @@ T=$(mktemp -d "$WORK/.mk_helper_mac.XXXXXX")
 IMG=$T/helper.apfs
 MNT=$T/mnt
 DEV=
+# Is the volume mounted? "Yes" when mount itself fails: cleanup deletes $T, and with it what is mounted there. The list is
+# read before it is searched: `mount | grep -q` under pipefail can miss a match (grep ends, mount gets SIGPIPE).
+is_mounted() {
+	local list
+	list=$(mount) || return 0
+	grep -qF " on $MNT (" <<<"$list"
+}
 cleanup() {
 	local rc=$? i=0
 	set +e
 	trap - EXIT
-	while mount | grep -qF " on $MNT ("; do
+	while is_mounted; do
 		diskutil unmount "$MNT" >/dev/null 2>&1 || { [ $i -gt 3 ] && diskutil unmount force "$MNT" >/dev/null 2>&1; }
 		i=$((i + 1)); [ $i -gt 8 ] && break; sleep 2
 	done
 	if [ -n "$DEV" ]; then
 		hdiutil detach "$DEV" >/dev/null 2>&1 || hdiutil detach -force "$DEV" >/dev/null 2>&1
 	fi
-	if mount | grep -qF " on $MNT ("; then
+	if is_mounted; then
 		log "WARNING: $MNT is still mounted, leaving $T"
 	elif [ -n "${KEEP_WORK:-}" ]; then
 		log "scratch dir kept: $T"

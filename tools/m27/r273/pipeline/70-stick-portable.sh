@@ -440,9 +440,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $USBMAP_ROOT $AMFI_ROOT com.apple.driver.AppleKeyStore $ACPI_ROOTS $NET_ROOTS $LAPTOP_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
 # a symbol of one of our own kexts that nothing defines is a call to address 0 at run time (seen: a C header without
 # extern "C" for a C++ caller), and kcbuild only lists it: stop here (Apple's AMFI entries are expected)
-if grep -A200 '^UNRESOLVED' "$S/kcbuild.log" | grep -q "\['net\.summyt\."; then
-  grep -A200 '^UNRESOLVED' "$S/kcbuild.log" | grep "net\.summyt\." >&2; die "unresolved symbols in our kexts (log: $S/kcbuild.log)"
-fi
+need_resolved "$S/kcbuild.log" "'net\.summyt\." "unresolved symbols in our kexts"
 # the trust cache must have come through kextld and kcbuild byte for byte (the kext checks it again at start)
 if [ -n "$TC" ]; then
   python3 -I -c 'import sys; k = open(sys.argv[1], "rb").read(); t = open(sys.argv[2], "rb").read(); n = k.count(t); sys.exit(0 if n == 1 else "trust cache found %d times in the kext collection, expected 1" % n)' "$S/xkc_raw.bin" "$TC" ||
@@ -450,7 +448,7 @@ if [ -n "$TC" ]; then
   log "trust cache in the collection: $(($(sizef "$TC") - 64)) bytes of entries"
 fi
 # AnathemaAMFI answers its entitlement question; bound to the stub it would refuse every caller (0xe00002c1)
-! grep -A200 '^UNRESOLVED' "$S/kcbuild.log" | grep -q AMFIEntitlementGetBoolEP5ucredPKcPb || die "AppleKeyStore's entitlement question is unresolved (log: $S/kcbuild.log)"
+need_resolved "$S/kcbuild.log" AMFIEntitlementGetBoolEP5ucredPKcPb "AppleKeyStore's entitlement question is unresolved"
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())

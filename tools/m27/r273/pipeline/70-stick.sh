@@ -243,7 +243,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
   com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel net.summyt.anathema.usbmap net.summyt.anathema.amfi com.apple.driver.AppleKeyStore $NET_ROOTS $FB_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
 # AnathemaAMFI answers its entitlement question; bound to the stub it would refuse every caller (0xe00002c1)
-! grep -A200 '^UNRESOLVED' "$S/kcbuild.log" | grep -q AMFIEntitlementGetBoolEP5ucredPKcPb || die "AppleKeyStore's entitlement question is unresolved (log: $S/kcbuild.log)"
+need_resolved "$S/kcbuild.log" AMFIEntitlementGetBoolEP5ucredPKcPb "AppleKeyStore's entitlement question is unresolved"
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())

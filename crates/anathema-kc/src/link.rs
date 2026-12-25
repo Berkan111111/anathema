@@ -656,8 +656,9 @@ pub fn link(cfg: &Config) -> Result<Output> {
     }
     if !missing.is_empty() {
         report.lines.push(format!("UNRESOLVED symbols ({}):", missing.len()));
-        for (name, who) in missing.iter().take(40) {
-            let who: Vec<&String> = who.iter().take(3).collect();
+        // all of them, with every kext: anathema-core searches this list for names that must not be in it
+        for (name, who) in &missing {
+            let who: Vec<&String> = who.iter().collect();
             report.lines.push(format!("   {name} {}", py_str_list(&who)));
         }
     }
