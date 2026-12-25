@@ -1,11 +1,11 @@
 name: Installer release
 
-# A pushed installer-vX.Y.Z tag (or a manual run) builds the USB flashers and puts them, with SHA256SUMS and
+# A pushed installer-vX.Y.Z tag (or a manual run) builds the USB apps and puts them, with SHA256SUMS and
 # installer-manifest.json, into a DRAFT release. Nothing is published here. Signing happens afterwards on the machine
 # that holds the key: tools/release/sign-sums.sh installer-vX.Y.Z
 #
-# What is built: `anathema-flash` (the one flash and verify implementation, also the terminal app) for Linux, macOS
-# and Windows, and the three native apps that wrap it: SwiftUI, GTK4, WinUI. No macOS download or build happens on a
+# What is built: `anathema-flash` (the one flash and verify implementation) for Linux, macOS and Windows, and the
+# three native apps that wrap it: SwiftUI, GTK4, WinUI. Only the apps go on the release. No macOS download or build happens on a
 # host any more; the live USB image (anathema-online-installer-X.Y.Z-x86_64.img.zst) is built on a Linux machine and put on the
 # draft with tools/release/add-image.sh before signing.
 on:
@@ -97,26 +97,10 @@ jobs:
       - run: cargo build --locked --release -p anathema-flash
       - name: The release binary has no test hooks
         run: "! strings target/release/anathema-flash | grep -q ANATHEMA_FLASH_FAKE_DISK"
-      - name: Standalone archive
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          set -euo pipefail
-          d=Anathema-flash-linux-x86_64-$VERSION
-          mkdir -p "$d" out
-          install -m755 target/release/anathema-flash "$d/"
-          cp LICENSE THIRD_PARTY_CRATES.txt "$d/"
-          tar -czf "out/$d.tar.gz" "$d"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flash-linux-bin
           path: target/release/anathema-flash
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: installer-flash-linux
-          path: out/
           if-no-files-found: error
           retention-days: 1
 
@@ -135,17 +119,12 @@ jobs:
           toolchain: ${{ env.RUST }}
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - name: Both Macs, joined
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --locked --release -p anathema-flash --target $t; done
           mkdir -p bin out
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/anathema-flash -output bin/anathema-flash
           codesign -s - -f bin/anathema-flash
-          d=Anathema-flash-macos-$VERSION
-          mkdir "$d" && cp bin/anathema-flash LICENSE THIRD_PARTY_CRATES.txt "$d/"
-          ditto -c -k --keepParent "$d" "out/$d.zip"
       - name: Anathema.app
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -173,26 +152,10 @@ jobs:
         with:
           toolchain: ${{ env.RUST }}
       - run: cargo build --locked --release -p anathema-flash
-      - name: Standalone archive
-        shell: bash
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          set -euo pipefail
-          d=Anathema-flash-windows-x64-$VERSION
-          mkdir -p "$d" out
-          cp target/release/anathema-flash.exe LICENSE THIRD_PARTY_CRATES.txt "$d/"
-          7z a -tzip "out/$d.zip" "./$d"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flash-windows-bin
           path: target/release/anathema-flash.exe
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: installer-flash-windows
-          path: out/
           if-no-files-found: error
           retention-days: 1
 

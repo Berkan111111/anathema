@@ -13,7 +13,8 @@ or git.
 
 - [ ] The version is the same everywhere (a test in `crates/anathema-flash` names the places), and `MIN_APP` in
       `installer-release.yml` is raised if older apps would write this installer wrong
-- [ ] The draft `installer-vX.Y.Z` holds the three apps, `SHA256SUMS` and `installer-manifest.json`
+- [ ] The draft `installer-vX.Y.Z` holds the three apps, the source, `SHA256SUMS` and `installer-manifest.json`.
+      `anathema-flash` is inside the apps and is not offered on its own
 - [ ] `tools/release/add-image.sh installer-vX.Y.Z FILE...` with both images, their `.zip` files and licence packs
       (each pack needs this checkout's `THIRD_PARTY_CRATES.txt`; the script refuses one without it)
 - [ ] `tools/release/sign-sums.sh installer-vX.Y.Z` (refuses a draft with files that are not in `SHA256SUMS`)
@@ -67,25 +68,21 @@ tools/release/add-image.sh installer-vX.Y.Z IMAGE.img.zst LICENSES.tar.zst
 The scripts say at the top what they need and what they check. The licence list must include every Rust crate
 (`python3 tools/notices/crates.py --check`, run on December 23).
 
-## Mac files by hand
+## The Mac file by hand
 
-GitHub often has no Mac runner. Then build the two Mac downloads on your own Mac, with paths remapped so that no file
+GitHub often has no Mac runner. Then build the Mac download on your own Mac, with paths remapped so that no file
 names your home folder.
 
-The terminal flasher needs only the Command Line Tools. Run on December 23 on the 0.1.2 sources:
+The app holds `anathema-flash` for both Macs, so build that first. It needs only the Command Line Tools:
 
 ```sh
-VERSION=0.1.2
+VERSION=0.1.3
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --locked --release -p anathema-flash --target $t; done
 mkdir -p bin out
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/anathema-flash -output bin/anathema-flash
 codesign -s - -f bin/anathema-flash
-d=Anathema-flash-macos-$VERSION
-mkdir "$d" && cp bin/anathema-flash LICENSE THIRD_PARTY_CRATES.txt "$d/"
-ditto -c -k --keepParent "$d" "out/$d.zip"
-installers/check-licenses.sh "out/$d.zip"
 ```
 
 The app needs Xcode (the Command Line Tools alone stop on SwiftUI's macros). **Not run while writing this list:**
@@ -96,7 +93,7 @@ ditto -c -k --keepParent app/Anathema.app "out/Anathema-macos-$VERSION.zip"
 installers/check-licenses.sh "out/Anathema-macos-$VERSION.zip"
 ```
 
-Then look for home folders inside each zip. No output is good:
+Then look for home folders inside the zip. No output is good:
 
 ```sh
 for f in out/*.zip; do t=$(mktemp -d); ditto -x -k "$f" "$t"; grep -r -a -l -e /Users/ -e /home/ "$t"; rm -rf "$t"; done
