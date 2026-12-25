@@ -417,6 +417,8 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     } else {
         args
     };
+    // a laptop's lid, hot keys and adapter are ACPI events, which are off unless asked for
+    let args = if ctx.assets.join("AnathemaPlatform.kext/Contents/Info.plist").is_file() { format!("{args} anacpi_events=1") } else { args };
     fs::write(a.join("xargs.txt"), args)?;
     fs::write(a.join("xpatch-amd"), "1")?;
     // what the recompiled programs need beyond the baseline: the loader refuses a processor without it. No file when

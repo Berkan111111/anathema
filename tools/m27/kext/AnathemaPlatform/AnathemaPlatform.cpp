@@ -5,7 +5,7 @@
 //   AnathemaBacklight          the panel's _BCL/_BCM/_BQC as its display's brightness parameter, and its keys
 // They follow the firmware's Notify()s. Without ACPI events (boot-arg anacpi_events) they poll, and on a machine with an
 // embedded controller they do both: its firmware sends most Notify()s from the controller's query methods (_Qxx), which
-// nothing runs yet.
+// AnathemaEC runs when the events are on.
 #include <IOKit/IOService.h>
 // RootDomain.h in this SDK uses these without declaring them
 typedef uint64_t IOPMDriverAssertionID;
@@ -44,7 +44,6 @@ static bool integer(IOACPIPlatformDevice *d, const char *name, uint64_t *out) {
     OSSafeReleaseNULL(o);
     return ok;
 }
-/* a package's numbers (other element types read as 0) */
 // the text element `index` of a package such as _BIX (a String, or a Buffer on some firmware)
 static const OSSymbol *text(IOACPIPlatformDevice *d, const char *name, unsigned index) {
     OSObject *result = evaluate(d, name);
@@ -60,6 +59,7 @@ static const OSSymbol *text(IOACPIPlatformDevice *d, const char *name, unsigned 
     return buf[0] ? OSSymbol::withCString(buf) : nullptr;
 }
 
+/* a package's numbers (other element types read as 0) */
 static size_t numbers(IOACPIPlatformDevice *d, const char *name, uint64_t *out, size_t max) {
     OSObject *o = evaluate(d, name);
     OSArray *a = OSDynamicCast(OSArray, o);
@@ -155,6 +155,38 @@ class AnathemaEC : public IOService {
     IOLock *lock;
     uint16_t dataPort, commandPort;
     int failures;
+    IOACPIPlatformDevice *device;
+    IOWorkLoop *loop;
+    IOTimerEventSource *timer;
+    int logged;
+
+    // The controller sets SCI_EVT (status bit 5) when it has an event: a hot key, the lid, the adapter. QR_EC (0x84)
+    // gives its number, and the firmware's method _Qxx says what it was, mostly with a Notify().
+    uint8_t query() {
+        uint8_t number = 0;
+        IOLockLock(lock);
+        if ((inb_(commandPort) & 0x20) && inputFree()) {
+            outb_(commandPort, 0x84);
+            if (outputReady()) number = inb_(dataPort);
+        }
+        IOLockUnlock(lock);
+        return number;
+    }
+    static void queried(OSObject *owner, IOTimerEventSource *) {
+        AnathemaEC *ec = (AnathemaEC *)owner;
+        // a few at a time; the method runs without the lock, since it reads the controller itself
+        for (int i = 0; i < 8; i++) {
+            uint8_t number = ec->query();
+            if (!number) break;
+            char name[5];
+            snprintf(name, sizeof(name), "_Q%02X", number);
+            OSObject *result = nullptr;
+            IOReturn r = ec->device->evaluateObject(name, &result, nullptr, 0, 0);
+            OSSafeReleaseNULL(result);
+            if (ec->logged < 64) { ec->logged++; IOLog("AnathemaEC: query %s 0x%x\n", name, r); }
+        }
+        ec->timer->setTimeoutMS(100);
+    }
 
     bool wait(uint8_t mask, uint8_t want) {
         for (int i = 0; i < 2000; i++, IODelay(i < 100 ? 2 : 50))
@@ -216,6 +248,14 @@ public:
         OSSafeReleaseNULL(res);
         OSSafeReleaseNULL(args[0]);
         OSSafeReleaseNULL(args[1]);
+        // the methods end in Notify(), which nobody passes on without ACPI events
+        uint32_t events = 0;
+        if (PE_parse_boot_argn("anacpi_events", &events, sizeof(events)) && events) {
+            device = d;
+            loop = IOWorkLoop::workLoop();
+            timer = loop ? IOTimerEventSource::timerEventSource(this, queried) : nullptr;
+            if (timer && loop->addEventSource(timer) == kIOReturnSuccess) timer->setTimeoutMS(2000);
+        }
         registerService();
         return true;
     }
@@ -369,7 +409,23 @@ class AnathemaLid : public AnathemaPolled {
     enum { kIOPMSetValue = 1 << 16 };       // xnu iokit/IOKit/pwr_mgt/IOPMPrivate.h
     IOACPIPlatformDevice *device;
     int closed;
-    bool maySleep, woke, asleep;
+    bool maySleep, woke, asleep, dimmed;
+
+    // a closed lid turns the display off, opening it turns it on again (what `pmset displaysleepnow` asks for)
+    static void displayIdle(bool idle) {
+        OSDictionary *match = IOService::serviceMatching("IODisplayWrangler");
+        IOService *wrangler = match ? IOService::copyMatchingService(match) : nullptr;
+        OSSafeReleaseNULL(match);
+        OSDictionary *request = OSDictionary::withCapacity(1);
+        IOReturn r = kIOReturnNotFound;
+        if (wrangler && request) {
+            request->setObject("IORequestIdle", idle ? kOSBooleanTrue : kOSBooleanFalse);
+            r = wrangler->setProperties(request);
+        }
+        IOLog("AnathemaLid: display %s 0x%x\n", idle ? "off" : "on", r);
+        OSSafeReleaseNULL(request);
+        OSSafeReleaseNULL(wrangler);
+    }
 
     void poll() override {
         uint64_t open = 1;
@@ -396,6 +452,8 @@ class AnathemaLid : public AnathemaPolled {
             root->messageClients(kIOPMMessageClamshellStateChange, (void *)(uintptr_t)(now ? kClamshellStateBit : 0));
         }
         IOLog("AnathemaLid: lid %s\n", now ? "closed" : "open");
+        if (now || dimmed) displayIdle(now);
+        dimmed = now;
     }
 
 public:
