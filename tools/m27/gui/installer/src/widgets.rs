@@ -91,11 +91,11 @@ fn focus_ring(ui: &Ui, rect: Rect, radius: u8, gap: f32, r: &Response) {
 
 // ---- text ------------------------------------------------------------------------------------------------
 pub fn text(ui: &mut Ui, t: Type, color: Color32, s: impl Into<String>) -> Response {
-    ui.add(egui::Label::new(RichText::new(s).font(font(t)).color(color).line_height(Some(leading(t)))).wrap())
+    ui.add(egui::Label::new(RichText::new(crate::i18n::tr(&s.into())).font(font(t)).color(color).line_height(Some(leading(t)))).wrap())
 }
 
 pub fn text_nowrap(ui: &mut Ui, t: Type, color: Color32, s: impl Into<String>) -> Response {
-    ui.add(egui::Label::new(RichText::new(s).font(font(t)).color(color)).truncate())
+    ui.add(egui::Label::new(RichText::new(crate::i18n::tr(&s.into())).font(font(t)).color(color)).truncate())
 }
 
 /// Sentences never run wider than about seventy characters (section 3).
@@ -120,7 +120,7 @@ pub enum Btn {
 }
 
 pub fn button(ui: &mut Ui, kind: Btn, label: &str, enabled: bool) -> Response {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font(Type::SysButton), INK);
+    let galley = ui.painter().layout_no_wrap(crate::i18n::tr(label), font(Type::SysButton), INK);
     let ring = kind == Btn::Primary;
     let w = (galley.size().x + 2.0 * S16 + 2.0 * BORDER).max(if kind == Btn::Primary { 104.0 } else { 78.0 });
     // the ring is part of the button's place in the layout: 2 px of paper and 3 px of ink around it
@@ -163,7 +163,7 @@ pub fn status(ui: &Ui, text: &str, rect: Rect) {
 
 /// The program's name at the left of the menu bar: bold, and a menu item like the others.
 pub fn menu_title(ui: &mut Ui, label: &str) -> Response {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font(Type::SysCaption), INK);
+    let galley = ui.painter().layout_no_wrap(crate::i18n::tr(label), font(Type::SysCaption), INK);
     let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 2.0 * S4, 28.0), Sense::click());
     register(ui, "link", label, rect, true, r.has_focus());
     let c = if r.is_pointer_button_down_on() { RED } else { INK };
@@ -173,7 +173,7 @@ pub fn menu_title(ui: &mut Ui, label: &str) -> Response {
 }
 
 pub fn link_styled(ui: &mut Ui, label: &str, underline: bool, enabled: bool) -> Response {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font(Type::SysLabelBold), INK2);
+    let galley = ui.painter().layout_no_wrap(crate::i18n::tr(label), font(Type::SysLabelBold), INK2);
     let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 2.0 * S4, 28.0), if enabled { Sense::click() } else { Sense::hover() });
     register(ui, "link", label, rect, enabled, r.has_focus());
     let c = if !enabled { MUTED } else if r.is_pointer_button_down_on() { RED } else if r.hovered() { INK } else { INK2 };
@@ -254,7 +254,7 @@ pub fn notice<R>(ui: &mut Ui, tone: Tone, title: &str, body: &str, extra: impl F
 /// what is under it stays where it is.
 pub fn notice_reserved(ui: &mut Ui, line: &str, others: &[&str]) {
     let width = (ui.available_width() - S4 - S12).min(TEXT_W);
-    let rows = |ui: &Ui, s: &str| ui.painter().layout(s.to_string(), font(Type::Body), INK2, width).rows.len();
+    let rows = |ui: &Ui, s: &str| ui.painter().layout(crate::i18n::tr(s), font(Type::Body), INK2, width).rows.len();
     let (now, most) = (rows(ui, line), others.iter().map(|s| rows(ui, s)).max().unwrap_or(0));
     notice(ui, Tone::Note, "", line, |_| {});
     ui.add_space(most.saturating_sub(now) as f32 * leading(Type::Body));
@@ -321,7 +321,7 @@ impl<'a> Field<'a> {
                 .id(Id::new(("field", self.label)))
                 .frame(egui::Frame::NONE)
                 .password(self.masked)
-                .hint_text(RichText::new(self.hint).color(MUTED).font(font(Type::SysBody)))
+                .hint_text(RichText::new(crate::i18n::tr(self.hint)).color(MUTED).font(font(Type::SysBody)))
                 .font(font(Type::SysBody))
                 .text_color(INK)
                 .margin(egui::Margin::ZERO)
@@ -350,7 +350,7 @@ impl<'a> Field<'a> {
 
 /// A tick (5.4): a 22 px square and its sentence; the whole row is the control.
 pub fn tick(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
-    let galley = ui.painter().layout(label.to_string(), font(Type::Body), INK, (ui.available_width() - 22.0 - S12).max(80.0));
+    let galley = ui.painter().layout(crate::i18n::tr(label), font(Type::Body), INK, (ui.available_width() - 22.0 - S12).max(80.0));
     let h = galley.size().y.max(22.0);
     let (rect, r) = ui.allocate_exact_size(vec2(22.0 + S12 + galley.size().x, h + S8), Sense::click());
     register(ui, "tick", label, rect, true, r.has_focus());
@@ -392,7 +392,7 @@ pub fn chip_as(ui: &mut Ui, s: Support, word: &str) -> Rect {
 }
 
 pub fn chip_word(ui: &mut Ui, word: &str, fill: Color32, fg: Color32, border: Color32) -> Rect {
-    let galley = ui.painter().layout_no_wrap(word.to_string(), FontId::new(14.0, FontFamily::Name("sys-bold".into())), fg);
+    let galley = ui.painter().layout_no_wrap(crate::i18n::tr(word), FontId::new(14.0, FontFamily::Name("sys-bold".into())), fg);
     let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(2.0 * S12, 2.0 * 6.0), Sense::hover());
     let rect = snap_rect(ui, rect);
     ui.painter().rect(rect, 0, fill, Stroke::new(BORDER, border), StrokeKind::Inside);
@@ -478,11 +478,11 @@ pub fn check_row(ui: &mut Ui, mark: Mark, left: &str, right: &str, estimate: boo
             MUTED
         }
     };
-    let lg = ui.painter().layout_no_wrap(left.to_string(), font(Type::Small), color);
+    let lg = ui.painter().layout_no_wrap(crate::i18n::tr(left), font(Type::Small), color);
     let left_end = row.min.x + 22.0 + lg.size().x;
     ui.painter().galley(pos2(row.min.x + 22.0, row.center().y - lg.size().y / 2.0), lg, color);
     if !right.is_empty() {
-        let rg = ui.painter().layout_no_wrap(right.to_string(), font(Type::SysLabel), if estimate { MUTED } else { INK });
+        let rg = ui.painter().layout_no_wrap(crate::i18n::tr(right), font(Type::SysLabel), if estimate { MUTED } else { INK });
         let right_start = row.max.x - rg.size().x;
         ui.painter().galley(pos2(right_start, row.center().y - rg.size().y / 2.0 - 1.0), rg, if estimate { MUTED } else { INK });
         // a dotted leader from the step to its time: on a wide window the eye has a long way to go between the two,
@@ -508,7 +508,7 @@ pub fn tick_mark(ui: &Ui, c: egui::Pos2, color: Color32) {
 
 /// The closed disclosure of 5.9: a triangle and the underlined word. A real button.
 pub fn details(ui: &mut Ui, label: &str, open: &mut bool) -> Response {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font(Type::SysLabelBold), INK2);
+    let galley = ui.painter().layout_no_wrap(crate::i18n::tr(label), font(Type::SysLabelBold), INK2);
     let (rect, r) = ui.allocate_exact_size(vec2(16.0 + galley.size().x + S4, 28.0), Sense::click());
     register(ui, "link", label, rect, true, r.has_focus());
     let c = if r.hovered() { INK } else { INK2 };
@@ -599,7 +599,7 @@ pub fn title_bar(ui: &Ui, rect: Rect, caption: &str) {
         let y = snap(ui, rect.min.y + 6.0 + k as f32 * 5.0);
         p.rect_filled(Rect::from_min_max(pos2(rect.min.x + 6.0, y), pos2(rect.max.x - 6.0, y + one)), 0, INK);
     }
-    let galley = p.layout_no_wrap(caption.to_string(), font(Type::SysCaption), INK);
+    let galley = p.layout_no_wrap(crate::i18n::tr(caption), font(Type::SysCaption), INK);
     let plate = Rect::from_center_size(rect.center(), vec2(galley.size().x + 2.0 * S12, rect.height()));
     p.rect_filled(snap_rect(ui, plate), 0, PAPER);
     p.galley(pos2(snap(ui, plate.center().x - galley.size().x / 2.0), snap(ui, rect.center().y - galley.size().y / 2.0 - 1.0)), galley, INK);

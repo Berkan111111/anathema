@@ -13,6 +13,7 @@ pub mod efi;
 pub mod eta;
 pub mod gpt;
 pub mod group;
+pub mod i18n;
 pub mod keymap;
 pub mod model;
 pub mod platform;

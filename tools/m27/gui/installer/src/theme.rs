@@ -147,14 +147,20 @@ pub fn install(ctx: &egui::Context) {
         f.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     };
     // the faces the Linux installer ships, from its folder: one copy in the repository (all SIL OFL 1.1)
+    add("turkish-garamond", include_bytes!("../assets/fonts/turkish-garamond.ttf"));
     add("garamond", include_bytes!("../../../../../installers/linux/fonts/EBGaramondCond.ttf"));
+    add("turkish-pixelify", include_bytes!("../assets/fonts/turkish-pixelify.ttf"));
     add("pixelify", include_bytes!("../../../../../installers/linux/fonts/PixelifySans.ttf"));
+    add("turkish-pixelify-600", include_bytes!("../assets/fonts/turkish-pixelify-600.ttf"));
     add("pixelify-600", include_bytes!("../../../../../installers/linux/fonts/PixelifySans-600.ttf"));
+    add("turkish-martian", include_bytes!("../assets/fonts/turkish-martian.ttf"));
     add("martian", include_bytes!("../assets/fonts/MartianMono87.ttf"));
     // egui's own faces stay only as the fallback for scripts ours lack (a Wi-Fi network named in Greek or Cyrillic)
     let fallback = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let with = |first: &str| {
         let mut v = vec![first.to_owned()];
+        // the Turkish letters the faces above were cut without
+        v.push(format!("turkish-{first}"));
         v.extend(fallback.iter().cloned());
         v
     };

@@ -272,6 +272,17 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.wait("the drives", |s| s.disks_loaded && s.hw.done)?;
         Ok(())
     })?;
+    for (name, scenario, screen) in [("90-tr-welcome", "", Screen::Welcome), ("91-tr-this-pc", "", Screen::ThisPc), ("92-tr-drivers", "drivers", Screen::Drivers), ("93-tr-disk", "", Screen::Disk)] {
+        shot(name, scenario, &|st| {
+            online(st)?;
+            st.wait("the hardware check", |s| s.hw.done)?;
+            crate::i18n::set_turkish(true);
+            st.app.go(screen);
+            st.wait("the drives", |s| screen != Screen::Disk || s.disks_loaded)?;
+            Ok(())
+        })?;
+        crate::i18n::set_turkish(false);
+    }
     shot("15-this-pc-weak", "weak,battery", &|st| {
         online(st)?;
         st.wait("the hardware check", |s| s.hw.done)?;

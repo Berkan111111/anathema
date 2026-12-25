@@ -1,0 +1,335 @@
+macOS 27, on a PC.	Bir PC’de macOS 27.
+Internet is optional.	İnternet şart değil.
+Get online.	İnternete bağlan.
+Will it run here?	Burada çalışır mı?
+Choose drivers.	Sürücüleri seç.
+Change drivers.	Sürücüleri değiştir.
+Apple’s terms.	Apple’ın koşulları.
+Choose a drive.	Disk seç.
+Choose a login.	Kullanıcı oluştur.
+It stopped.	Kurulum durdu.
+Stopped.	Durduruldu.
+Installing macOS.	macOS kuruluyor.
+Ready to start.	Başlamaya hazır.
+Known limitations	Bilinen sınırlamalar
+Drivers of an installed system	Kurulu sistemin sürücüleri
+Begin	Başla
+Use these settings	Bu ayarları kullan
+Join	Bağlan
+Next	İleri
+Back	Geri
+Try anyway	Yine de dene
+Shut down	Kapat
+Undo last change	Son değişikliği geri al
+Update drivers	Sürücüleri güncelle
+Disagree	Kabul etmiyorum
+Agree	Kabul ediyorum
+Look again	Yeniden tara
+Install…	Kur…
+Install	Kur
+Give up	Vazgeç
+Stop installing	Kurulumu durdur
+Restart	Yeniden başlat
+Continue	Devam
+Cancel	İptal
+Close	Kapat
+Done	Tamam
+Stop	Durdur
+Change	Değiştir
+Details	Ayrıntılar
+Try again	Tekrar dene
+Use	Kullan
+Select	Seç
+Welcome	Hoş geldin
+Network	Ağ
+Check this PC	PC’yi denetle
+Drivers	Sürücüler
+License	Lisans
+Choose a drive	Disk seçimi
+Account	Hesap
+Works	Çalışır
+Partly	Kısmen
+Not yet	Henüz yok
+Untested	Denenmedi
+Install macOS on this PC.	Bu PC’ye macOS kur.
+Anathema copies {} from this USB drive	Anathema {0} sürümünü bu USB bellekten kopyalar
+Anathema downloads {} from Apple	Anathema {0} sürümünü Apple’dan indirir
+{} and rebuilds it to run on this PC’s hardware.	{0} ve bu PC’nin donanımında çalışacak şekilde yeniden derler.
+Keyboard layout	Klavye düzeni
+Before you begin	Başlamadan önce
+One internal drive of {} GB or more, which is erased. You choose which one. Nothing is changed until you confirm.	{0} GB veya daha büyük, silinecek bir dahili disk. Hangisi olduğunu sen seçersin. Onaylamadan hiçbir şey değişmez.
+No internet connection is needed: this USB drive has a copy of macOS. Keep it plugged in until that has been copied.	İnternet gerekmez: bu USB bellekte macOS’un bir kopyası var. Kopyalanana kadar takılı kalsın.
+An internet connection. An Ethernet cable is best. Wi-Fi and a phone’s USB tethering work too. The download is about 10 GB.	İnternet bağlantısı. En iyisi Ethernet kablosu. Wi-Fi ve telefonun USB ile internet paylaşımı da olur. İndirme yaklaşık 10 GB.
+{}. A few questions first, then it works on its own.	{0}. Önce birkaç soru, sonrası kendi kendine ilerler.
+Early research software. Animations and games may be slow. Wi-Fi and sound are limited. On some PCs macOS won’t start.	Erken aşamada bir araştırma yazılımı. Animasyonlar ve oyunlar yavaş olabilir. Wi-Fi ve ses sınırlı. Bazı PC’lerde macOS açılmaz.
+Choose the layout printed on your keys. The installer uses it at once, and macOS starts with the same layout or the one most like it.	Tuşlarının üstünde yazan düzeni seç. Kurucu hemen kullanır; macOS da aynı ya da en benzer düzenle açılır.
+Search	Ara
+for example German	örneğin Turkish
+Selected	Seçili
+No layout with that name.	Bu adda bir düzen yok.
+Try it	Dene
+type here to check your keys: @ # / ? \" ' z y	tuşları denemek için buraya yaz: @ # / ? \" ' ı i
+Looking for a connection…	Bağlantı aranıyor…
+The network cable is tried first. This takes a few seconds.	Önce ağ kablosu denenir. Birkaç saniye sürer.
+Connecting…	Bağlanılıyor…
+Asking the network for an address. This takes a few seconds.	Ağdan adres isteniyor. Birkaç saniye sürer.
+Connected. Checking Apple’s servers…	Bağlandı. Apple sunucuları denetleniyor…
+Making sure macOS can be downloaded from here.	macOS buradan indirilebiliyor mu diye bakılıyor.
+This PC is on the Wi-Fi network “{}”	Bu PC “{0}” Wi-Fi ağında
+This PC uses an iPhone’s connection, shared over USB	Bu PC bir iPhone’un USB ile paylaştığı bağlantıyı kullanıyor
+This PC uses an Android phone’s connection, shared over USB	Bu PC bir Android telefonun USB ile paylaştığı bağlantıyı kullanıyor
+This PC is connected by Ethernet	Bu PC Ethernet ile bağlı
+Connected.	Bağlandı.
+{}, and Apple’s servers can be reached.	{0} ve Apple sunucularına ulaşılıyor.
+Use a different connection	Başka bağlantı kullan
+This PC is on the network, but can’t look up names.	Bu PC ağda, ama alan adlarını çözemiyor.
+This PC is on the network, but Apple’s servers don’t answer.	Bu PC ağda, ama Apple sunucuları yanıt vermiyor.
+Apple’s servers can’t be reached.	Apple sunucularına ulaşılamıyor.
+The connection works only in part. Try again, or use another network.	Bağlantı yalnızca kısmen çalışıyor. Tekrar dene ya da başka ağ kullan.
+Enter settings by hand	Ayarları elle gir
+Not connected yet.	Henüz bağlı değil.
+macOS is downloaded from Apple, so this PC needs a connection. Plug in an Ethernet cable, or choose a Wi-Fi network.	macOS Apple’dan indirildiği için internet gerekli. Ethernet kablosu tak ya da bir Wi-Fi ağı seç.
+No wired network adapter was found. A USB network adapter works, and so does a phone with USB tethering switched on.	Kablolu ağ kartı bulunamadı. USB ağ adaptörü ya da USB paylaşımı açık bir telefon da olur.
+A cable is plugged in. If your network hands out addresses it is used by itself. Otherwise enter the settings by hand.	Kablo takılı. Ağın adres dağıtıyorsa kendiliğinden kullanılır; yoksa ayarları elle gir.
+No cable is plugged in. Plug one in and it is used at once. A phone with USB tethering switched on counts as a cable.	Kablo takılı değil. Takınca hemen kullanılır. USB paylaşımı açık telefon da kablo sayılır.
+No Wi-Fi adapter was found in this PC.	Bu PC’de Wi-Fi kartı bulunamadı.
+Looking for Wi-Fi networks…	Wi-Fi ağları aranıyor…
+This takes a few seconds.	Birkaç saniye sürer.
+No Wi-Fi networks in range. Move closer to the router, or choose Look again.	Menzilde Wi-Fi ağı yok. Modeme yaklaş ya da Yeniden tara’yı seç.
+No password	Şifresiz
+Password needed	Şifre gerekli
+Joining…	Bağlanılıyor…
+Connected	Bağlı
+Unavailable	Kullanılamıyor
+Password	Şifre
+Other network…	Başka ağ…
+Network name	Ağ adı
+Wi-Fi can’t be used from this USB drive.	Bu USB bellekten Wi-Fi kullanılamıyor.
+IP address	IP adresi
+Subnet mask	Alt ağ maskesi
+Router	Modem adresi
+DNS server	DNS sunucusu
+Enter the settings your network needs.	Ağının istediği ayarları gir.
+Join “{}”.	“{0}” ağına bağlan.
+Enter the Wi-Fi password, as printed on the router or set by whoever runs the network.	Modemin üstünde yazan ya da ağ yöneticisinin belirlediği Wi-Fi şifresini gir.
+Show the password	Şifreyi göster
+Joining the network…	Ağa bağlanılıyor…
+Looking at this PC’s parts…	PC’nin parçalarına bakılıyor…
+We couldn’t look at this PC’s parts.	PC’nin parçalarına bakılamadı.
+macOS probably won’t start on this PC.	macOS büyük olasılıkla bu PC’de açılmaz.
+ {} won’t work yet.	 {0} henüz çalışmayacak.
+macOS should run on this PC. Nothing has been changed yet.	macOS bu PC’de çalışmalı. Henüz hiçbir şey değişmedi.
+macOS should run on this PC. {} won’t work yet. Nothing has been changed so far.	macOS bu PC’de çalışmalı. {0} henüz çalışmayacak. Şimdiye kadar hiçbir şey değişmedi.
+We don’t know whether macOS will run on this PC.{} Nothing has been changed yet.	macOS bu PC’de çalışır mı bilmiyoruz.{0} Henüz hiçbir şey değişmedi.
+This PC is running on its battery. Plug in the power adapter: installing keeps the processor busy for a long while.	PC pille çalışıyor. Şarj aletini tak: kurulum işlemciyi uzun süre meşgul eder.
+Everything ticked goes into macOS. What it needs to start at all is always there.	İşaretli olanlar macOS’a eklenir. Açılmak için gerekenler her zaman vardır.
+Wi-Fi	Wi-Fi
+Wired network	Kablolu ağ
+USB port map	USB port haritası
+Sound and microphone	Ses ve mikrofon
+Display	Ekran
+Laptop keyboard and touchpad (PS/2)	Laptop klavyesi ve touchpad (PS/2)
+Laptop touchpad (I2C)	Laptop touchpad’i (I2C)
+Touchpad on AMD laptops	AMD laptoplarda touchpad
+Battery, lid and brightness keys	Pil, kapak ve parlaklık tuşları
+Driver	Sürücü
+Your own driver, from the USB drive. Not checked: it may not load.	USB bellekten eklediğin sürücü. Denetlenmedi: yüklenmeyebilir.
+{}  —  {}	{0}  —  {1}
+A laptop’s own keyboard or touchpad may stop working without this. Keep a USB keyboard and mouse at hand.	Bunsuz laptopun kendi klavyesi ya da touchpad’i çalışmayabilir. Yanında USB klavye ve mouse bulundur.
+Keep this PC switched on.	PC açık kalsın.
+That didn’t work.	Olmadı.
+No installed Anathema was found on this PC’s drives.	Disklerde kurulu bir Anathema bulunamadı.
+Looking at the drives…	Disklere bakılıyor…
+Anathema on {} ({})	{0} ({1}) üzerindeki Anathema
+Updating needs the internet. Connect a cable, or go back, press Begin, set up the network and come back here. Undo works without it.	Güncelleme için internet gerekir. Kablo tak ya da geri dön, Başla’ya bas, ağı kur ve buraya dön. Geri alma internetsiz çalışır.
+Tick what macOS should have. Undo puts back what was there before the last update.	macOS’ta olmasını istediklerini işaretle. Geri alma, son güncellemeden öncekileri geri koyar.
+Putting the earlier drivers back…	Önceki sürücüler geri konuyor…
+The earlier drivers are back. Restart to use them.	Önceki sürücüler geri geldi. Kullanmak için yeniden başlat.
+Getting ready…	Hazırlanıyor…
+Downloading Apple’s Kernel Debug Kit and linking the drivers. This takes a few minutes.	Apple’ın Kernel Debug Kit’i indiriliyor ve sürücüler bağlanıyor. Birkaç dakika sürer.
+Writing to the drive…	Diske yazılıyor…
+The drivers are changed. Restart to use them.	Sürücüler değiştirildi. Kullanmak için yeniden başlat.
+Done, but your own drivers did not link and were left out. Restart to use the rest.	Tamam, ama kendi sürücülerin bağlanamadığı için eklenmedi. Kalanları kullanmak için yeniden başlat.
+Getting Apple’s license…	Apple lisansı alınıyor…
+Apple’s license couldn’t be checked.	Apple lisansı denetlenemedi.
+Check your internet connection, then try again.	İnternet bağlantını denetle ve tekrar dene.
+Network settings	Ağ ayarları
+Read Apple’s terms before continuing. Choose Agree only if you accept them.	Devam etmeden Apple’ın koşullarını oku. Yalnızca kabul ediyorsan Kabul ediyorum’u seç.
+macOS isn’t downloaded, and nothing on this PC’s drives is changed, until you choose a drive and confirm.	Disk seçip onaylayana kadar macOS indirilmez ve disklerde hiçbir şey değişmez.
+Looking for drives…	Diskler aranıyor…
+No drives found.	Disk bulunamadı.
+Choose where macOS goes: a whole drive of {} or more, which is erased, or {} of free space on a drive that has another system, which keeps everything else. Nothing changes until you confirm.	macOS’un nereye kurulacağını seç: {0} veya daha büyük bir diskin tamamı (silinir) ya da başka sistem olan bir diskte {1} boş alan (gerisi korunur). Onaylamadan hiçbir şey değişmez.
+After installing: macOS {}{}free {}	Kurulumdan sonra: macOS {0}{1}boş {2}
+This is a USB drive. Keep it plugged in until the installation is done. Afterwards, start the PC from it through the boot menu (F12 on most PCs).	Bu bir USB disk. Kurulum bitene kadar takılı kalsın. Sonra PC’yi boot menüsünden (çoğunda F12) bununla başlat.
+How to install on this drive:	Bu diske nasıl kurulsun:
+Use the empty section of {}. Everything else on the drive stays as it is.	{0} içindeki boş bölümü kullan. Diskteki diğer her şey olduğu gibi kalır.
+Use {} of free space. Everything on the drive stays as it is.	{0} boş alanı kullan. Diskteki her şey olduğu gibi kalır.
+Erase the whole drive and use all of it. Everything on it is deleted.	Diskin tamamını silip kullan. İçindeki her şey silinir.
+Start over…	Baştan başla…
+The installer’s own USB drive is never offered.	Kurucunun kendi USB belleği asla seçenek olarak gösterilmez.
+The installer’s own USB drive is never offered. The list updates when you choose Look again.	Kurucunun kendi USB belleği gösterilmez. Yeniden tara’yı seçince liste güncellenir.
+macOS size	macOS boyutu
+Recommended: {}	Önerilen: {0}
+As much as fits: {}	Sığan en büyük: {0}
+Another size	Başka boyut
+Size in GB	GB cinsinden boyut
+Between {} and {} GB.	{0} ile {1} GB arasında.
+Enter your name.	Adını gir.
+Use up to 80 characters.	En fazla 80 karakter kullan.
+Start with a letter. Only a–z, 0–9 and _, up to 31.	Harfle başla. Yalnızca a–z, 0–9 ve _, en fazla 31.
+macOS keeps that name for itself. Choose another.	Bu adı macOS kullanıyor. Başka bir ad seç.
+Use at least 4 characters.	En az 4 karakter kullan.
+The two passwords don’t match.	İki şifre aynı değil.
+macOS is downloading in the meantime: {}.	Bu sırada macOS indiriliyor: {0}.
+macOS is being copied from the USB drive in the meantime: {}. Keep the drive plugged in.	Bu sırada macOS USB bellekten kopyalanıyor: {0}. Bellek takılı kalsın.
+The drive is being prepared, and the download starts in the meantime.	Disk hazırlanıyor, bu sırada indirme başlıyor.
+The drive is being prepared, and macOS is copied from the USB drive in the meantime. Keep the USB drive plugged in.	Disk hazırlanıyor, bu sırada macOS USB bellekten kopyalanıyor. Bellek takılı kalsın.
+Choose a login for the installed Mac.	Kurulacak Mac için bir kullanıcı oluştur.
+Keep it separate from your Apple Account and use a password you don’t use anywhere else.	Apple hesabından ayrı tut ve başka yerde kullanmadığın bir şifre seç.
+Full name	Ad soyad
+e.g. Alex Smith	örn. Ali Yılmaz
+User name	Kullanıcı adı
+e.g. alex	örn. ali
+Repeat password	Şifreyi tekrarla
+Show the passwords	Şifreleri göster
+Your password stays on this PC. It is never saved or logged. You are typing with the {} keyboard layout.	Şifren bu PC’de kalır, kaydedilmez ve günlüğe yazılmaz. {0} klavye düzeniyle yazıyorsun.
+Change the keyboard layout	Klavye düzenini değiştir
+You stopped the installation.	Kurulumu durdurdun.
+Waiting for your login…	Kullanıcı bilgilerin bekleniyor…
+Step {} of {}	Adım {0} / {1}
+Waiting for the internet connection.	İnternet bağlantısı bekleniyor.
+It goes on by itself as soon as the connection is back. Everything done so far is kept.	Bağlantı gelince kendiliğinden devam eder. Yapılanlar korunur.
+This PC is running on its battery.	PC pille çalışıyor.
+Plug in the power adapter. If the battery runs out, the installation has to start again.	Şarj aletini tak. Pil biterse kurulum baştan başlar.
+Paused for a moment to let this PC cool down.	PC soğusun diye kısa bir ara verildi.
+Keep this PC awake and plugged in.	PC açık ve prize takılı kalsın.
+Keep this PC awake and plugged in, and leave the installer’s USB drive in until macOS has been copied from it.	PC açık ve prize takılı kalsın; macOS kopyalanana kadar kurucu USB’sini çıkarma.
+{} Nothing more is needed from you until it is done.	{0} Bitene kadar senden başka bir şey gerekmiyor.
+{} is installed.	{0} kuruldu.
+Restart, and take out the installer’s USB drive.	Yeniden başlat ve kurucu USB’sini çıkar.
+Pull it out when the screen goes dark, so the PC starts from its own drive. If you started over the network, there is nothing to remove.	Ekran kararınca çıkar ki PC kendi diskinden açılsın.
+Give the first start a few minutes.	İlk açılışa birkaç dakika tanı.
+macOS sets itself up the first time. The screen may stay on the progress bar for a while.	macOS ilk açılışta kendini hazırlar. İlerleme çubuğunda bir süre kalabilir.
+Log in as {}.	{0} olarak giriş yap.
+Use the password you chose here.	Burada belirlediğin şifreyi kullan.
+You appear to be offline.	İnternet yok gibi görünüyor.
+Connect to the internet, then try again.	İnternete bağlan ve tekrar dene.
+This step is taking too long.	Bu adım çok uzun sürüyor.
+macOS couldn’t be downloaded from Apple.	macOS Apple’dan indirilemedi.
+There isn’t enough free space.	Yeterli boş alan yok.
+Writing to the drive didn’t finish.	Diske yazma tamamlanmadı.
+It stopped before it finished.	Bitmeden durdu.
+Something went wrong.	Bir şeyler ters gitti.
+Choose another drive	Başka disk seç
+Empty	Boş
+This is the installer’s own USB drive.	Bu, kurucunun kendi USB belleği.
+Use a drive of {} or larger.	{0} veya daha büyük bir disk kullan.
+This drive is in use.	Bu disk kullanımda.
+Processor	İşlemci
+Memory	Bellek
+Startup	Açılış
+Storage	Depolama
+Graphics	Ekran kartı
+Sound	Ses
+USB ports	USB portları
+Other	Diğer
+On	Açık
+Off	Kapalı
+Expected	Beklenen
+Good	İyi
+Turn off	Kapat
+Expected to work. People have reached the desktop on processors like this one.	Çalışması bekleniyor. Bu tür işlemcilerde masaüstüne ulaşıldı.
+Experimental. A few people have reached the desktop on AMD PCs.	Deneysel. AMD PC’lerde masaüstüne ulaşan birkaç kişi var.
+Your drives can be used.	Disklerin kullanılabilir.
+Your drives should work. This kind hasn’t been tried on many PCs yet.	Disklerin çalışmalı. Bu tür henüz çok PC’de denenmedi.
+Wi-Fi works in macOS.	Wi-Fi macOS’ta çalışır.
+Wi-Fi should work in macOS. It hasn’t been tried on every PC yet.	Wi-Fi macOS’ta çalışmalı. Her PC’de denenmedi.
+Wi-Fi won’t work in macOS on this PC yet. Plan on an Ethernet cable.	Wi-Fi bu PC’de macOS’ta henüz çalışmaz. Ethernet kablosu hazır olsun.
+Works in macOS.	macOS’ta çalışır.
+Should work in macOS. It hasn’t been tried on every PC yet.	macOS’ta çalışmalı. Her PC’de denenmedi.
+Shows the desktop. Animations and games will be slow.	Masaüstü görünür. Animasyonlar ve oyunlar yavaş olur.
+Sound works in macOS.	Ses macOS’ta çalışır.
+Sound should work in macOS, with limits.	Ses macOS’ta sınırlı da olsa çalışmalı.
+No sound in macOS on this PC for now.	Bu PC’de macOS’ta şimdilik ses yok.
+USB works in macOS.	USB macOS’ta çalışır.
+Connected by Wi-Fi ({})	Wi-Fi ile bağlı ({0})
+Connected {}	Bağlı {0}
+Checking the connection	Bağlantı denetleniyor
+Apple is out of reach	Apple’a ulaşılamıyor
+Not connected	Bağlı değil
+Connecting	Bağlanılıyor
+{}  /  build {}	{0}  /  derleme {1}
+What does not work yet	Henüz çalışmayanlar
+More below	Devamı aşağıda
+About this installer	Kurucu hakkında
+Apple’s license	Apple lisansı
+macOS can’t be installed without it.	Lisans kabul edilmeden macOS kurulamaz.
+Read it again	Tekrar oku
+Erase this drive?	Bu disk silinsin mi?
+Everything on it will be deleted for good:	İçindeki her şey kalıcı olarak silinecek:
+This can’t be undone, and it starts as soon as you confirm. No other drive is touched.	Geri alınamaz ve onaylar onaylamaz başlar. Başka diske dokunulmaz.
+Erase and install	Sil ve kur
+Install next to what is on this drive?	Diskteki sistemin yanına kurulsun mu?
+Nothing on this drive is erased or changed. These stay exactly as they are:	Bu diskte hiçbir şey silinmez ya da değişmez. Bunlar aynen kalır:
+Install next to it	Yanına kur
+Erase the unfinished installation?	Yarım kalan kurulum silinsin mi?
+Erase it	Sil
+Which system should start when you turn on this PC?	PC açılınca hangi sistem başlasın?
+Stop installing?	Kurulum durdurulsun mu?
+Keep installing	Kuruluma devam et
+Ask me at every start	Her açılışta sor
+Afterwards this PC starts macOS.	Bundan sonra bu PC macOS ile açılır.
+No other system was found on this PC.	Bu PC’de başka sistem bulunamadı.
+usually 12 to 70 minutes	genelde 12–70 dakika
+Usually 12 to 70 minutes	Genelde 12–70 dakika
+by Ethernet	Ethernet ile
+by Wi-Fi	Wi-Fi ile
+via iPhone tethering	iPhone paylaşımı ile
+via Android tethering	Android paylaşımı ile
+via tethered device	paylaşılan bağlantı ile
+sound	ses
+graphics	ekran kartı
+storage	depolama
+the wired network	kablolu ağ
+its drives	diskleri
+{} and {}	{0} ve {1}
+{}, {}th generation	{0}, {1}. nesil
+{}th generation	{0}. nesil
+{} USB ports	{0} USB portları
+USB works in macOS. On a PC with very many ports, a few may stay off.	USB macOS’ta çalışır. Çok portlu PC’lerde birkaçı kapalı kalabilir.
+{} drive	{0} disk
+Hard disk drive	Sabit disk
+1 section in use	1 bölüm kullanımda
+{} sections in use	{0} bölüm kullanımda
+Nothing on it	Üzerinde bir şey yok
+Keyboard and touchpad	Klavye ve touchpad
+tried on this laptop	bu laptopta denendi
+Battery and charger	Pil ve şarj
+Brightness keys	Parlaklık tuşları
+new in this build, not tried yet	bu sürümde yeni, henüz denenmedi
+Screen off with the lid closed	Kapak kapanınca ekranın kapanması
+Sleep	Uyku
+closing the lid does not put it to sleep	kapağı kapatınca uyku moduna geçmez
+Bluetooth	Bluetooth
+macOS 27.3 has no USB Bluetooth driver	macOS 27.3’te USB Bluetooth sürücüsü yok
+MediaTek MT7921 Wi-Fi: works on an ASUS M513UA	MediaTek MT7921 Wi-Fi: ASUS M513UA’da çalışıyor
+AnathemaHDA: speakers and microphone work on an ASUS M513UA	AnathemaHDA: ASUS M513UA’da hoparlör ve mikrofon çalışıyor
+experimental: a few people have reached the desktop on real AMD PCs, a B550 board with beta1 and an A520 board with all cores on an earlier build	deneysel: gerçek AMD PC’lerde masaüstüne ulaşan birkaç kişi var
+NVMe driver is Apple's; not tried on real hardware	NVMe sürücüsü Apple’ın; gerçek donanımda denenmedi
+framebuffer only, no acceleration yet	yalnızca görüntü, hızlandırma yok
+framebuffer only, not tried	yalnızca görüntü, denenmedi
+xHCI works; at most 15 ports	xHCI çalışıyor; en fazla 15 port
+The desktop uses software rendering, so graphics are slow.	Masaüstü yazılımla çizildiği için grafikler yavaş.
+No GPU acceleration	Ekran kartı hızlandırması yok
+No Bluetooth	Bluetooth yok
+Wi-Fi only with a MediaTek MT7921 card	Wi-Fi yalnızca MediaTek MT7921 kartla
+Wi-Fi, Bluetooth and sound do not work on most PCs.	Çoğu PC’de Wi-Fi, Bluetooth ve ses çalışmaz.
+Closing the lid does not put the PC to sleep	Kapağı kapatmak PC’yi uyutmaz
+No driver for most Ethernet controllers	Çoğu Ethernet kartı için sürücü yok
+Most Ethernet adapters are untested.	Çoğu Ethernet kartı denenmedi.
+Sound has only been tried on one laptop	Ses yalnızca tek bir laptopta denendi
+Spotlight has no search window and `say` is silent	Spotlight’ın arama penceresi yok, `say` sessiz
+Spotlight has no search window and speech is silent.	Spotlight’ın arama penceresi yok, konuşma sesi çıkmaz.
+Apple Account services do not work	Apple hesabı hizmetleri çalışmaz
+Apple Account services do not work.	Apple hesabı hizmetleri çalışmaz.
+Use a test account and keep personal data off this system. The loader is unsigned, and some macOS protections are incomplete.	Deneme hesabı kullan, kişisel verilerini bu sisteme koyma. Yükleyici imzasız ve bazı macOS korumaları eksik.

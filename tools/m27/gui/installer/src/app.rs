@@ -694,13 +694,13 @@ impl App {
             let side_w = if full.width() >= 875.0 { SIDEBAR_W } else { 176.0 };
             let (title, headline) = (self.screen.name(), self.headline());
             let small = full.height() < 610.0 || {
-                let g = ui.painter().layout_no_wrap(headline.to_string(), font(Type::Headline), INK);
+                let g = ui.painter().layout_no_wrap(crate::i18n::tr(headline), font(Type::Headline), INK);
                 g.size().x > full.width() - 30.0 - side_w - 27.0 - 33.0
             };
             let ht = if small { Type::HeadlineSmall } else { Type::Headline };
             let panel = Rect::from_min_max(pos2(full.min.x + 30.0 + side_w + 27.0, top + font(ht).size + S16), pos2(full.max.x - 29.0 - SHADOW, full.max.y - 23.0 - SHADOW));
             // the one big statement, on the bare desk, right-anchored
-            ui.painter().text(pos2(panel.max.x - S4, panel.min.y - S16 + 6.0), Align2::RIGHT_BOTTOM, headline, font(ht), INK);
+            ui.painter().text(pos2(panel.max.x - S4, panel.min.y - S16 + 6.0), Align2::RIGHT_BOTTOM, crate::i18n::tr(headline), font(ht), INK);
             self.sidebar(ui, Rect::from_min_max(pos2(full.min.x + 30.0, panel.min.y), pos2(full.min.x + 30.0 + side_w, panel.max.y)));
 
             let inner = w::window(ui, panel, title);
@@ -735,7 +735,7 @@ impl App {
             // and in words, when a good part is out of sight, for whoever does not read a fade as "there is more"
             if more > 48.0 {
                 let label = "More below";
-                let g = ui.painter().layout_no_wrap(label.to_string(), font(Type::SysSmall), INK);
+                let g = ui.painter().layout_no_wrap(crate::i18n::tr(&label), font(Type::SysSmall), INK);
                 let tab = w::snap_rect(ui, Rect::from_min_size(pos2(inner.center().x - g.size().x / 2.0 - S12 - 8.0, foot.min.y - 22.0), vec2(g.size().x + 2.0 * S12 + 16.0, 22.0)));
                 ui.painter().rect(tab, 0, PAPER, Stroke::new(w::px(ui, 1.0), LINE), StrokeKind::Inside);
                 ui.painter().galley(pos2(tab.min.x + S12, tab.center().y - g.size().y / 2.0 - 1.0), g, INK);
@@ -876,14 +876,14 @@ impl App {
                 ui.painter().rect_filled(w::snap_rect(ui, Rect::from_center_size(c, vec2(4.0, 4.0))), 0, MUTED);
                 (MUTED, Type::SysBody)
             };
-            ui.painter().text(pos2(row.min.x + 24.0, row.center().y - 1.0), Align2::LEFT_CENTER, *name, font(t), color);
+            ui.painter().text(pos2(row.min.x + 24.0, row.center().y - 1.0), Align2::LEFT_CENTER, crate::i18n::tr(name), font(t), color);
         }
         // the footer of the sidebar, small and grey: which Anathema this is (for a bug report; About has the rest)
         // and what it installs
         let y = rect.max.y - 4.0;
         let v = &self.snap.versions;
         ui.painter().text(pos2(rect.min.x, y), Align2::LEFT_BOTTOM, format!("{} ({})", v.macos, v.macos_build), font(Type::SysSmall), MUTED);
-        ui.painter().text(pos2(rect.min.x, y - 20.0), Align2::LEFT_BOTTOM, format!("{}  /  build {}", v.release_words(), v.engine_short()), font(Type::SysSmall), MUTED);
+        ui.painter().text(pos2(rect.min.x, y - 20.0), Align2::LEFT_BOTTOM, crate::i18n::tr(&format!("{}  /  build {}", v.release_words(), v.engine_short())), font(Type::SysSmall), MUTED);
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, armed: bool, escape: bool) {
@@ -932,7 +932,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = S8;
                             let (lab, _) = ui.allocate_exact_size(vec2(132.0, 24.0), Sense::hover());
-                            ui.painter().text(pos2(lab.min.x, lab.center().y - 1.0), Align2::LEFT_CENTER, label, font(Type::SysLabelBold), MUTED);
+                            ui.painter().text(pos2(lab.min.x, lab.center().y - 1.0), Align2::LEFT_CENTER, crate::i18n::tr(label), font(Type::SysLabelBold), MUTED);
                             if !value.is_empty() {
                                 w::text_nowrap(ui, Type::SysBody, INK, value);
                             }

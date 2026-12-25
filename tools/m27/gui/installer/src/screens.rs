@@ -129,6 +129,16 @@ impl App {
                 self.dialog = Dialog::Keyboard;
             }
         });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = S8;
+            w::text_nowrap(ui, Type::SysLabel, MUTED, "Language / Dil");
+            let (now, other) = if crate::i18n::turkish() { ("Türkçe", "English") } else { ("English", "Türkçe") };
+            w::text_nowrap(ui, Type::SysLabelBold, INK, now);
+            ui.add_space(S4);
+            if w::link(ui, other).clicked() {
+                crate::i18n::set_turkish(!crate::i18n::turkish());
+            }
+        });
         w::rule(ui);
         w::text_nowrap(ui, Type::SysHeading, INK, "Before you begin");
         ui.scope(|ui| {
@@ -170,7 +180,7 @@ impl App {
                     }
                     ui.painter().text(pos2(rect.min.x + S12, rect.center().y - 1.0), egui::Align2::LEFT_CENTER, l.name, font(if selected { Type::SysBodyBold } else { Type::SysBody }), INK);
                     if selected {
-                        ui.painter().text(pos2(rect.max.x - S16, rect.center().y - 1.0), egui::Align2::RIGHT_CENTER, "Selected", font(Type::SysLabelBold), INK);
+                        ui.painter().text(pos2(rect.max.x - S16, rect.center().y - 1.0), egui::Align2::RIGHT_CENTER, crate::i18n::tr("Selected"), font(Type::SysLabelBold), INK);
                     }
                     if resp.clicked() {
                         self.layout_id = l.id.to_string();
@@ -620,7 +630,7 @@ impl App {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let (lab, _) = ui.allocate_exact_size(vec2(104.0, leading(Type::Title)), Sense::hover());
-                    ui.painter().text(pos2(lab.min.x, lab.center().y), egui::Align2::LEFT_CENTER, r.label, font(Type::SysLabelBold), MUTED);
+                    ui.painter().text(pos2(lab.min.x, lab.center().y), egui::Align2::LEFT_CENTER, crate::i18n::tr(r.label), font(Type::SysLabelBold), MUTED);
                     ui.allocate_ui_with_layout(vec2(width - 104.0 - 102.0, 0.0), Layout::top_down(Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         w::text(ui, Type::Title, INK, &r.name);
@@ -675,7 +685,7 @@ impl App {
         }
         let chosen = self.repair_target().map(|d| d.id);
         for d in &found {
-            if ui.radio(chosen.as_ref() == Some(&d.id), format!("Anathema on {} ({})", d.model, d.id)).clicked() {
+            if ui.radio(chosen.as_ref() == Some(&d.id), crate::i18n::tr(&format!("Anathema on {} ({})", d.model, d.id))).clicked() {
                 self.repair_disk = Some(d.id.clone());
             }
         }
@@ -699,7 +709,7 @@ impl App {
         for d in &drivers {
             w::rule(ui);
             let mut on = !self.skip_drivers.contains(&d.file);
-            let text = format!("{}  —  {}", d.file.trim_end_matches(".kext"), d.what());
+            let text = format!("{}  —  {}", d.file.trim_end_matches(".kext"), crate::i18n::tr(d.what()));
             if ui.checkbox(&mut on, egui::RichText::new(text).font(font(Type::SysBody)).color(INK)).changed() {
                 if on {
                     self.skip_drivers.remove(&d.file);
@@ -1553,7 +1563,7 @@ fn disk_map(ui: &mut Ui, d: &Disk, legend: bool) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(S4, 0.0);
         for (k, p) in d.parts.iter().enumerate() {
-            let galley = ui.painter().layout_no_wrap(part_label(p), font(Type::SysLabel), INK2);
+            let galley = ui.painter().layout_no_wrap(crate::i18n::tr(&part_label(p)), font(Type::SysLabel), INK2);
             let (r, _) = ui.allocate_exact_size(vec2(14.0 + galley.size().x + S12, 22.0), Sense::hover());
             let sq = w::snap_rect(ui, Rect::from_min_size(pos2(r.min.x, r.center().y - 4.0), vec2(8.0, 8.0)));
             ui.painter().rect_filled(sq, 0, TONES[k % TONES.len()]);
