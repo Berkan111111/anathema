@@ -14,8 +14,8 @@ or git.
 - [ ] The version is the same everywhere (a test in `crates/anathema-flash` names the places), and `MIN_APP` in
       `installer-release.yml` is raised if older apps would write this installer wrong
 - [ ] The draft `installer-vX.Y.Z` holds the three apps, `SHA256SUMS` and `installer-manifest.json`
-- [ ] `tools/release/add-image.sh installer-vX.Y.Z FILE...` with both images, their `.zip` files and licence packs
-      (each pack needs this checkout's `THIRD_PARTY_CRATES.txt`; the script refuses one without it)
+- [ ] `tools/release/add-image.sh installer-vX.Y.Z FILE...` with the image, its `.zip` file and licence pack
+      (the pack needs this checkout's `THIRD_PARTY_CRATES.txt`; the script refuses one without it)
 - [ ] `tools/release/sign-sums.sh installer-vX.Y.Z` (refuses a draft with files that are not in `SHA256SUMS`)
 - [ ] Try the downloaded apps, then publish
 

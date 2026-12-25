@@ -1,7 +1,7 @@
 # The graphical installer: design
 
-Experimental, alongside the beta1 text installer (`tools/m27/online`), not replacing it. It drives the same
-`anathema-core` through the same JSON event stream, and keeps the text installer's safety rules.
+The installer of the USB drive. It drives `anathema-core` through its JSON event stream. It took over from the text
+installer of beta1, and keeps that one's safety rules.
 
 Status of each part is in [README.md](README.md#status). This file says what is being built and why.
 

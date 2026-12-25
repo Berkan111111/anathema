@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts the online installers' live images, and the files that go with them, on a DRAFT installer release and lists them
+# Puts the installer's live image, and the files that go with it, on a DRAFT installer release and lists them
 # in SHA256SUMS, so sign-sums.sh signs them with everything else. They are built on a Linux machine, not by CI. This
 # never signs and never publishes.
 #
@@ -7,11 +7,10 @@
 #
 # The files it takes, each with the version of the tag in its name:
 #
-#   anathema-online-installer-X.Y.Z-x86_64.img.zst         graphical installer, the one the flasher looks for
+#   anathema-online-installer-X.Y.Z-x86_64.img.zst         the installer, the one the flasher looks for
 #                                                          (crates/anathema-flash, download.rs `image_name`)
-#   anathema-online-installer-X.Y.Z-text-x86_64.img.zst    text installer
-#   ...-x86_64.img.zip, ...-text-x86_64.img.zip            the same images for other USB writers
-#   ...-licenses.tar[.zst], ...-text-licenses.tar[.zst]    licences and sources, published next to each image
+#   ...-x86_64.img.zip                                     the same image for other USB writers
+#   ...-licenses.tar[.zst]                                 licences and sources, published next to the image
 set -euo pipefail
 
 die() { echo "add-image: $*" >&2; exit 1; }
@@ -26,9 +25,7 @@ crates=$(cd -- "$(dirname -- "$0")/../.." && pwd)/THIRD_PARTY_CRATES.txt
 for file in "$@"; do
     name=$(basename "$file")
     case $name in
-        "$stem-x86_64.img.zst" | "$stem-text-x86_64.img.zst") ;;
-        "$stem-x86_64.img.zip" | "$stem-text-x86_64.img.zip") ;;
-        "$stem-licenses.tar" | "$stem-licenses.tar.zst" | "$stem-text-licenses.tar" | "$stem-text-licenses.tar.zst") ;;
+        "$stem-x86_64.img.zst" | "$stem-x86_64.img.zip" | "$stem-licenses.tar" | "$stem-licenses.tar.zst") ;;
         *) die "$name is not a file of $tag (the names are at the top of this script)" ;;
     esac
     [ -f "$file" ] || die "no file $file"

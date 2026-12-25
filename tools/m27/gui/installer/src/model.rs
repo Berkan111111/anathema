@@ -770,7 +770,7 @@ impl Disk {
     }
 }
 
-/// Sizes of what the installer puts on the target (tools/m27/online/installer.py measured them).
+/// Sizes of what the installer puts on the target (measured on a full install).
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Layout {
     pub esp: u64,

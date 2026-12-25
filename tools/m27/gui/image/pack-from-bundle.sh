@@ -1,6 +1,6 @@
 #!/bin/bash
 # Packs the installer image for a release whose engine is a finished core bundle: the same engine files, byte for
-# byte, that the text installer of that release carries.
+# byte.
 #
 #   pack-from-bundle.sh WORK --bundle BUNDLE.tar.gz --br-out DIR [--src REPO] [--stick-licenses DIR] [--jobs N]
 #
@@ -26,6 +26,8 @@
 # What it checks before it ends, and fails on:
 #   - every file of the bundle against BUILD-INFO.txt, before use and again inside the finished initramfs
 #   - the companion app in the bundle has the version of the system this release installs
+#   - the bundle's core can bind a download to the licence that was read, its m27aot has the Cranelift backend and its
+#     runtime objects are new enough for that m27aot
 #   - no test-runtime marker (the bundle's runtime must have its manifest)
 #   - the debug port: its code is in the installer and stays closed unless a boot parameter (anathema.debug)
 #     opens it; no command line made here has that parameter, the stick's cmdline.txt has only comment lines,
@@ -84,8 +86,12 @@ head_commit=$(git -C "$src" rev-parse HEAD)
 # The checkout is the bundle's commit, or ahead of it in the installer's own folder only: then the bundle's engine files
 # still belong to this source, and the installer is the newer one (a fix to the installer after the bundle was cut).
 git -C "$src" merge-base --is-ancestor "$cut_from" "$head_commit" || { echo "pack-from-bundle.sh: the bundle was cut from $cut_from, which the checkout ($head_commit) does not contain" >&2; exit 1; }
-[ -z "$(git -C "$src" diff --name-only "$cut_from" "$head_commit" | grep -v -e '^tools/m27/gui/' -e '^tools/release/' -e '^docs/' -e '^.github/workflows/' -e '^crates/anathema-flash/' -e '^installers/')" ] || { echo "pack-from-bundle.sh: the checkout differs from the bundle's commit $cut_from in something the engine is built from" >&2; exit 1; }
+[ -z "$(git -C "$src" diff --name-only "$cut_from" "$head_commit" | grep -v -e '^tools/m27/gui/' -e '^tools/release/' -e '^tools/notices/' -e '^tools/m27/online/' -e '^docs/' -e '^crates/anathema-update/tests/' -e '^.github/workflows/' -e '^crates/anathema-flash/' -e '^installers/')" ] || { echo "pack-from-bundle.sh: the checkout differs from the bundle's commit $cut_from in something the engine is built from" >&2; exit 1; }
 [ -f "$b/assets/rt/rt.manifest" ] || { echo "pack-from-bundle.sh: the bundle's runtime has no manifest (a test runtime)" >&2; exit 1; }
+# each of these would only show on the user's PC: at the download, at the first program, or as a panic at launchd
+grep -aq 'license-sha256' "$b/anathema-core" || { echo "pack-from-bundle.sh: this core cannot bind a download to the reviewed licence" >&2; exit 1; }
+"$b/assets/m27aot" --backends | grep -qx cranelift || { echo "pack-from-bundle.sh: the bundle's m27aot has no cranelift backend (build it with --features cranelift)" >&2; exit 1; }
+"$b/assets/m27aot" --check-rt "$b/assets/rt" || { echo "pack-from-bundle.sh: the bundle's runtime does not go with its m27aot: build both from the same commit (tools/m27/rt-manifest.sh)" >&2; exit 1; }
 # Releases reuse bundles, and the app in one is a built program: a new version number in the source does not reach it.
 want=$(sed -n 's/^pub const SYSTEM_VERSION: &str = "\(.*\)";$/\1/p' "$src/crates/anathema-rootapply/src/lib.rs")
 got=$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleShortVersionString"])' "$b/assets/Anathema.app/Contents/Info.plist")
