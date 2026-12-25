@@ -16,6 +16,7 @@
   ],
   "network": [
     {"match": {"vendor": 6900, "device": [4096, 4161]}, "status": "supported", "detail": "virtio-net"},
+    {"match": {"vendor": 5315, "device": [31073]}, "status": "partial", "detail": "MediaTek MT7921 Wi-Fi: works on an ASUS M513UA"},
     {"match": {"class": 640}, "status": "unsupported", "detail": "no Wi-Fi"},
     {"match": {"vendor": 4697, "device": [49415]}, "status": "partial", "detail": "Realtek RTL8111/8168 family (AnathemaRE): driver is in the build, not tried on every board"},
     {"match": {"vendor": 4486, "device": [17152, 17154]}, "status": "partial", "detail": "Realtek RTL8111/8168 family (AnathemaRE): driver is in the build, not tried on every board"},
@@ -34,7 +35,7 @@
   ],
   "audio": [
     {"match": {"vendor": 6900}, "status": "supported", "detail": "virtio-sound"},
-    {"match": {"class": 1027}, "status": "unsupported", "detail": "no HD Audio codec driver yet: no sound"}
+    {"match": {"class": 1027}, "status": "unknown", "detail": "AnathemaHDA is in the build, not tried on this codec"}
   ],
   "usb": [
     {"match": {"class": 3075, "progif": 48}, "status": "partial", "detail": "xHCI works; at most 15 ports"},
@@ -42,9 +43,11 @@
   ],
   "not_working": [
     "No GPU acceleration",
-    "No Wi-Fi or Bluetooth",
+    "No Bluetooth",
+    "Wi-Fi only with a MediaTek MT7921 card",
+    "Closing the lid does not put the PC to sleep",
     "No driver for most Ethernet controllers",
-    "No sound on real hardware",
+    "Sound is untested on real hardware",
     "Spotlight has no search window and `say` is silent",
     "Apple Account services do not work"
   ]

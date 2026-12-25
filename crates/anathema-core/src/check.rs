@@ -32,6 +32,16 @@ fn item(id: &str, name: &str, status: &str, detail: &str) {
     ev::emit(json!({"event": "check", "item": id, "name": name, "status": status, "detail": detail}));
 }
 
+/// (what, verdict, note) for the ASUS Vivobook M513UA; "unknown" is what has not been booted yet
+const M513UA: [(&str, &str, &str); 6] = [
+    ("Keyboard and touchpad", "supported", "tried on this laptop"),
+    ("Battery and charger", "supported", "tried on this laptop"),
+    ("Brightness keys", "unknown", "new in this build, not tried yet"),
+    ("Screen off with the lid closed", "unknown", "new in this build, not tried yet"),
+    ("Sleep", "unsupported", "closing the lid does not put it to sleep"),
+    ("Bluetooth", "unsupported", "macOS 27.3 has no USB Bluetooth driver"),
+];
+
 /// The first rule of `kind` whose fields all match; unknown otherwise.
 fn judge(rules: &Value, kind: &str, facts: &Value) -> (String, String) {
     for r in rules[kind].as_array().into_iter().flatten() {
@@ -79,6 +89,12 @@ pub fn run() -> Result<()> {
         let (s, d) = judge(&rules, kind, &facts);
         let name = if p.name.is_empty() { format!("{:04x}:{:04x}", p.vendor, p.device) } else { format!("{} [{:04x}:{:04x}]", p.name, p.vendor, p.device) };
         item(kind, &name, &s, &d);
+    }
+    // this build's own laptop: what has no PCI device to judge it by
+    if std::fs::read_to_string("/sys/class/dmi/id/product_name").is_ok_and(|m| m.contains("M513UA")) {
+        for (name, status, detail) in M513UA {
+            item("laptop", name, status, detail);
+        }
     }
     for t in rules["not_working"].as_array().into_iter().flatten() {
         ev::emit(json!({"event": "limitation", "text": t}));
