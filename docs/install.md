@@ -43,13 +43,15 @@ removes it before it checks free space and counts the space that frees.
 
 ## The USB flasher
 
-Beta 1 is installed from a small live USB drive that downloads macOS from Apple and builds Anathema on the PC's own disk. The apps and the terminal program in this repository only put that drive together: they download the installer image from the release, check its SHA-256 and the release signature, write it to a USB drive you pick, and read it back to check it. Nothing from Apple is downloaded or built on the computer you flash from.
+Beta 1 is installed from a small live USB drive that downloads macOS from Apple and builds Anathema on the PC's own disk. The apps only put that drive together: they download the installer image from the release, check its SHA-256 and the release signature, write it to a USB drive you pick, and read it back to check it. Nothing from Apple is downloaded or built on the computer you flash from.
 
 | Where | How |
 | --- | --- |
-| Windows | `Anathema.exe` (WinUI), or `anathema-flash.exe` in a terminal |
-| macOS | `Anathema.app` (SwiftUI), or `anathema-flash` in a terminal |
-| Linux | `anathema-installer` (GTK4), or `anathema-flash` in a terminal |
+| Windows | `Anathema.exe` (WinUI) |
+| macOS | `Anathema.app` (SwiftUI) |
+| Linux | `anathema-installer` (GTK4) |
+
+Releases offer the apps. The program inside them that writes the drive, `anathema-flash`, also runs in a terminal when built from this repository.
 
 Drives inside the computer and the drive it runs from are never offered, and the program refuses them even if asked by name. How it works and how it is tested: [apps/shared/FLASHER.md](../apps/shared/FLASHER.md).
 
