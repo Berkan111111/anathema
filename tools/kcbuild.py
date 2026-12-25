@@ -571,8 +571,9 @@ def main():
         print("\n".join(non_kpi))
     if missing:
         print("UNRESOLVED symbols (%d):" % len(missing))
-        for nm, who in sorted(missing.items())[:40]:
-            print("  ", nm, sorted(who)[:3])
+        # all of them, with every kext: the pipeline and anathema-core search this list for names that must not be in it
+        for nm, who in sorted(missing.items()):
+            print("  ", nm, sorted(who))
 
 
 main()

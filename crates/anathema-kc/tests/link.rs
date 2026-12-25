@@ -135,6 +135,26 @@ fn unresolved_symbol_points_at_stub_and_is_reported() {
     assert!(text.contains("UNRESOLVED symbols (1):\n   _nope ['com.test.b']\n"), "{text}");
 }
 
+/// The checks that search this list must see the last symbol and the last kext too
+#[test]
+fn every_unresolved_symbol_and_kext_is_reported() {
+    let dir = temp_dir("unres-many");
+    let ext = dir.join("ext");
+    let names: Vec<&'static str> = (0..45).map(|i| &*format!("_nope{i:02}").leak()).collect();
+    let mut b = spec_b(names.clone());
+    b.ext_relocs = names.iter().map(|n| (0x4008, b.import_index(n), 0, 3, false)).collect();
+    bundle(&ext, "B", "com.test.b", Some(&build_kext(&b)), &[], "");
+    let mut last = spec_b(vec!["_nope44"]);
+    last.ext_relocs = vec![(0x4008, last.import_index("_nope44"), 0, 3, false)];
+    for id in ["c", "d", "e"] {
+        bundle(&ext, id, &format!("com.test.{id}"), Some(&build_kext(&last)), &[], "");
+    }
+    let out = link(&cfg(&dir, vec![ext], &["com.test.b", "com.test.c", "com.test.d", "com.test.e"])).unwrap();
+    let text = out.report.to_string();
+    assert!(text.contains("UNRESOLVED symbols (45):\n"), "{text}");
+    assert!(text.contains("   _nope44 ['com.test.b', 'com.test.c', 'com.test.d', 'com.test.e']\n"), "{text}");
+}
+
 #[test]
 fn kmod_info_gets_each_kexts_own_size() {
     let dir = temp_dir("kmod");
