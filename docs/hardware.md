@@ -76,7 +76,7 @@ Record the exact panic and loader revision. `Failed to write to stdout` identifi
 
 ### SATA (AHCI and RAID mode)
 
-The Dell exposed its Intel SATA controller in RAID mode (`8086:2822`). The [AHCI override](../tools/m27/r273/pipeline/gen_ahci_override.py) adds specific Intel IDs. That result does not establish support for arbitrary RAID controllers or arrays.
+The Dell exposed its Intel SATA controller in RAID mode (`8086:2822`). The driver for it also takes the RAID mode IDs of Intel's 4th to 11th generation chipsets that Linux or FreeBSD drives as plain AHCI (`INTEL_RAID_IDS` in `crates/anathema-core/src/kc.rs`); of those, only `8086:2822` has run on a real PC. That result does not establish support for arbitrary RAID controllers or arrays.
 
 **Drives joined in a real RAID** (Intel RST and others; a mirror, a stripe or an SSD cache) aren't supported: don't use them in macOS. macOS sees each member as a drive of its own. Until 0.1.2 it mounted the volumes on both halves of a mirror by itself and changed them, so the halves no longer matched (measured in a VM). `AnathemaDriveGuard` now looks for the RAID's mark and has macOS leave such a drive alone. You can still mount a volume of it yourself, in Disk Utility or with `diskutil mount`, and erase it: that breaks the RAID. The drive that macOS starts from is exempt. A mark that the guard doesn't know isn't noticed. The boot argument `andriveguard=0` switches it off.
 
