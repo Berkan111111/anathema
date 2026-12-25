@@ -48,7 +48,8 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 7] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 13] = [
+    ("AnxWiFi80211.kext", "net.summyt.anathema.io80211"),
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
     ("AnathemaEM.kext", "net.summyt.anathema.em"),
@@ -56,10 +57,16 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 7] = [
     ("AnathemaRE.kext", "net.summyt.anathema.re"),
     ("AnathemaHDA.kext", "net.summyt.anathema.hda"),
     ("AnathemaFB.kext", "net.summyt.anathema.fb"),
+    ("AnathemaPS2.kext", "net.summyt.anathema.ps2"),
+    ("AnathemaPlatform.kext", "net.summyt.anathema.platform"),
+    ("AnathemaI2CHID.kext", "net.summyt.anathema.i2chid"),
+    ("AnathemaAMDGPIO.kext", "net.summyt.anathema.amdgpio"),
+    // MediaTek USB Bluetooth firmware loader
+    ("MtkWirelessBT.kext", "com.dinovn.MtkWirelessBT"),
 ];
 /// Our Ethernet drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
 /// cards, so a bundle carries one of the two.
-const NET_DRIVERS: [&str; 4] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re"];
+const NET_DRIVERS: [&str; 5] = ["net.summyt.anathema.io80211", "net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re"];
 /// The networking stack (with the entitlement shim below) and Apple's own drivers: RTL8125, USB adapters, VirtIO.
 const NET_ROOTS: [&str; 5] = [
     "com.apple.iokit.IONetworkingFamily",
@@ -343,6 +350,9 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     }
     if net {
         roots.extend(NET_ROOTS.map(str::to_string));
+    }
+    if have.iter().any(|(_, id)| *id == "net.summyt.anathema.io80211") {
+        roots.extend(["com.apple.iokit.IOSkywalkFamily", "com.apple.driver.corecapture", "com.apple.iokit.IO80211Family"].map(str::to_string));
     }
     if have.iter().any(|(_, id)| id.ends_with(".hda")) {
         roots.push(AUDIO_ROOT.to_string());
