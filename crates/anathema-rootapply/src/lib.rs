@@ -1,7 +1,6 @@
 //! Host-side port of tools/m27/r273/pipeline/guest/apply.sh (and the cache removal of inst.sh): edits an extracted
 //! macOS root tree as an unprivileged user and records the ownership a root run would have produced in a manifest.
 
-mod bt;
 mod pl;
 pub mod tree;
 
@@ -372,24 +371,17 @@ impl Applier {
             say(&format!("installed {r} ({size} B)"));
         }
 
-        let daemon = "/usr/sbin/bluetoothd";
-        let patched = if self.t.is_file(daemon) { bt::patch(&self.t.read(daemon)?) } else { None };
-        if let Some(p) = patched {
-            say("== bluetoothd patched for a third-party controller and left on (signature: ad hoc)");
-            self.t.rewrite(daemon, &p)?;
-        } else {
-            say("== inst.sh: no Bluetooth controller in QEMU (bluetoothd hangs the session)");
-            self.off(&format!("{ld}/com.apple.bluetoothd.plist"))?;
-            // With nobody behind its name, ContextStoreAgent and sharingd look it up thousands of times a second, for good.
-            // In /System, so that the name is there before WindowServer first asks.
-            say("== a stub that answers \"nothing here\" in bluetoothd's place");
-            for (p, b, mode) in [
-                ("/usr/local/sbin/anathema-btstub".to_string(), BTSTUB, 0o755),
-                (format!("{ld}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644),
-            ] {
-                self.t.write_bytes(&p, b, mode, 0, Some(0))?;
-                say(&format!("installed {}", rel(&p)));
-            }
+        say("== inst.sh: no Bluetooth controller in QEMU (bluetoothd hangs the session)");
+        self.off(&format!("{ld}/com.apple.bluetoothd.plist"))?;
+        // With nobody behind its name, ContextStoreAgent and sharingd look it up thousands of times a second, for good.
+        // In /System, so that the name is there before WindowServer first asks.
+        say("== a stub that answers \"nothing here\" in bluetoothd's place");
+        for (p, b, mode) in [
+            ("/usr/local/sbin/anathema-btstub".to_string(), BTSTUB, 0o755),
+            (format!("{ld}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644),
+        ] {
+            self.t.write_bytes(&p, b, mode, 0, Some(0))?;
+            say(&format!("installed {}", rel(&p)));
         }
 
         say("== fix273b: system users and groups from the helper's dslocal");

@@ -48,7 +48,7 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 13] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 12] = [
     ("AnxWiFi80211.kext", "net.summyt.anathema.io80211"),
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
@@ -61,8 +61,6 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 13] = [
     ("AnathemaPlatform.kext", "net.summyt.anathema.platform"),
     ("AnathemaI2CHID.kext", "net.summyt.anathema.i2chid"),
     ("AnathemaAMDGPIO.kext", "net.summyt.anathema.amdgpio"),
-    // MediaTek USB Bluetooth firmware loader
-    ("MtkWirelessBT.kext", "com.dinovn.MtkWirelessBT"),
 ];
 /// Our Ethernet drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
 /// cards, so a bundle carries one of the two.
