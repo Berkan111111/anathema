@@ -29,6 +29,7 @@
 #   - the bundle's core can bind a download to the licence that was read, its m27aot has the Cranelift backend and its
 #     runtime objects are new enough for that m27aot
 #   - no test-runtime marker (the bundle's runtime must have its manifest)
+#   - the bundle has AnathemaDriveGuard.kext: without it macOS changes the drives of a firmware RAID
 #   - the debug port: its code is in the installer and stays closed unless a boot parameter (anathema.debug)
 #     opens it; no command line made here has that parameter, the stick's cmdline.txt has only comment lines,
 #     and no token is made
@@ -97,6 +98,9 @@ want=$(sed -n 's/^pub const SYSTEM_VERSION: &str = "\(.*\)";$/\1/p' "$src/crates
 got=$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleShortVersionString"])' "$b/assets/Anathema.app/Contents/Info.plist")
 [ -n "$want" ] && [ "$got" = "$want" ] || { echo "pack-from-bundle.sh: the bundle's Anathema.app is version $got, this release is $want: build the app again (apps/companion/make-app.sh)" >&2; exit 1; }
 [ "${release%%-*}" = "$want" ] || { echo "pack-from-bundle.sh: this is release $release, but an installation made with it would call itself $want (SYSTEM_VERSION in crates/anathema-rootapply)" >&2; exit 1; }
+# anathema-core only logs that it is missing, for test builds, and nobody reads that in a release
+guard=$b/assets/AnathemaDriveGuard.kext/Contents
+[ -s "$guard/MacOS/AnathemaDriveGuard" ] && grep -q '>net\.summyt\.anathema\.driveguard<' "$guard/Info.plist" || { echo "pack-from-bundle.sh: the bundle has no AnathemaDriveGuard.kext: macOS would mount and change the drives of a firmware RAID. Build it (tools/m27/kext/AnathemaDriveGuard/build.sh) and put it into the bundle's assets" >&2; exit 1; }
 echo "Anathema $release, bundle $bundlever, cut from $cut_from: $(wc -l < "$work/build-info.sha256") files match"
 
 say "our programs (static, musl) and the EFI stub, from $head_commit"
