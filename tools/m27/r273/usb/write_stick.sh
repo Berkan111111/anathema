@@ -104,8 +104,11 @@ for mp in / /boot /boot/efi /home /var /usr; do
     [ "$cand" != "$NAME" ] || die "$DEV backs $mp"
   done
 done
-if findmnt -rno SOURCE | grep -Eq "^/dev/${NAME}([0-9p]|$)"; then die "something from $DEV is mounted (findmnt)"; fi
-if awk 'NR>1{print $1}' /proc/swaps | grep -Eq "^/dev/${NAME}([0-9p]|$)"; then die "swap on $DEV"; fi
+# the whole list first, then the search: `findmnt | grep -q` under pipefail can miss a match (grep ends, findmnt gets SIGPIPE)
+MOUNTED=$(findmnt -rno SOURCE) || die "findmnt cannot list what is mounted"
+if grep -Eq "^/dev/${NAME}([0-9p]|$)" <<<"$MOUNTED"; then die "something from $DEV is mounted (findmnt)"; fi
+SWAPS=$(awk 'NR>1{print $1}' /proc/swaps) || die "cannot read /proc/swaps"
+if grep -Eq "^/dev/${NAME}([0-9p]|$)" <<<"$SWAPS"; then die "swap on $DEV"; fi
 
 TRAN=$(lsblk -dno TRAN "$DEV" | tr -d ' ')
 [ "$TRAN" = usb ] || die "transport of $DEV is '${TRAN:-none}', not usb"

@@ -32,6 +32,15 @@ die() { log "ERROR: $*"; exit 1; }
 : "${M27_AUTOLOGIN:=0}"
 case $M27_AUTOLOGIN in 0|1) ;; *) die "M27_AUTOLOGIN=$M27_AUTOLOGIN (0 or 1)";; esac
 export M27_AUTOLOGIN
+# What nothing defines, from kcbuild's log: need_resolved LOG PATTERN WHAT stops when a line of that list matches.
+# Every check here reads all of its input first and searches it afterwards. Not `list | grep -q X`: grep ends at the
+# first match, the program writing the list dies of SIGPIPE, and with pipefail the match counts as "not found".
+# (`grep X >/dev/null` is no way out: GNU grep ends early there too.) test_pipe_checks.sh asks each check 300 times.
+need_resolved() {
+	local list
+	list=$(sed -n '/^UNRESOLVED/,$p' "$1") || die "cannot read $1"
+	! grep -- "$2" <<<"$list" >&2 || die "$3 (log: $1)"
+}
 # the drivers are a submodule (summythq/anathema-drivers) mounted at tools/m27/kext
 need_kexts() { [ -f "$M27T/kext/README.md" ] || die "The drivers are missing (tools/m27/kext is empty). Run: git submodule update --init"; }
 

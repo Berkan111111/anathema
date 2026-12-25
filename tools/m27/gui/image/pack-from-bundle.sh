@@ -230,7 +230,8 @@ for f in anathema-installer.efi anathema-installer-safe.efi; do
 done
 MTOOLS_SKIP_CHECK=1 mdir -/ -b -i "$dist/anathema-installer.img@@1048576" :: > "$dist/stick-files.txt"
 MTOOLS_SKIP_CHECK=1 mtype -i "$dist/anathema-installer.img@@1048576" ::anathema/cmdline.txt | tr -d '\r' > "$dist/stick-cmdline.txt"
-! grep -v '^#' "$dist/stick-cmdline.txt" | grep -q '[^[:space:]]' || { echo "pack-from-bundle.sh: the stick's cmdline.txt has an active line" >&2; exit 1; }
+active=$(grep -v '^#' "$dist/stick-cmdline.txt" | grep '[^[:space:]]' || true) # all of it, no grep -q: see need_resolved in pipeline/config.sh
+[ -z "$active" ] || { echo "pack-from-bundle.sh: the stick's cmdline.txt has an active line" >&2; exit 1; }
 ! grep -qi "token" "$dist/stick-files.txt" || { echo "pack-from-bundle.sh: the stick carries a token file" >&2; exit 1; }
 unsquashfs -l "$dist/wifi.sqfs" > "$dist/wifi-pack-files.txt"
 (cd "$work/verify" && find . -type f) > "$work/image-files.txt"

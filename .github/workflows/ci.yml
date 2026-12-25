@@ -349,6 +349,8 @@ jobs:
           exit "$fail"
       - name: Target KDK preflight
         run: bash tools/m27/r273/pipeline/test-kdk.sh
+      - name: A check that must stop the build stops it every time
+        run: tools/m27/r273/pipeline/test_pipe_checks.sh
       - name: Secure Boot texts name the BitLocker key first
         run: python3 -B tools/test_secure_boot_texts.py
       - name: Boot log comparison
