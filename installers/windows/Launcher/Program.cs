@@ -13,10 +13,10 @@ namespace Anathema.Launcher
         {
             var files = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "files");
             var app = Path.Combine(files, "Anathema.exe");
-            // opened from inside the zip, Windows unpacks only this one file
+            // moved out of its folder, or opened from inside the zip, where Windows unpacks only this one file
             if (!File.Exists(app))
             {
-                return Say("Unpack the whole download first, then open Anathema.exe.");
+                return Say("Anathema.exe needs the folder \"files\" beside it. Unpack the download again and open it there.");
             }
             try
             {

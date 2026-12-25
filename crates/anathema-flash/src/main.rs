@@ -273,6 +273,8 @@ mod opened {
             Some(app) => {
                 let _ = std::process::Command::new(app).spawn();
             }
+            // nobody who came from a file manager sees this. That is acceptable only because the app is there in the
+            // download, so that it normally starts instead.
             None => eprintln!("Open anathema-installer instead."),
         }
         true

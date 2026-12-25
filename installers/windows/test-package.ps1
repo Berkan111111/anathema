@@ -75,6 +75,22 @@ function Wait-App([string]$picture) {
 Start-Process -FilePath (Join-Path $dir "Anathema.exe")
 try { Wait-App "app" } finally { Stop-All }
 
+# ---- the program moved out of its folder ----
+$alone = Join-Path $env:RUNNER_TEMP "moved out"
+New-Item -ItemType Directory -Force -Path $alone | Out-Null
+Copy-Item -LiteralPath (Join-Path $dir "Anathema.exe") -Destination $alone
+$moved = Start-Process -FilePath (Join-Path $alone "Anathema.exe") -PassThru
+try {
+    $said = $null
+    for ($i = 0; $i -lt 120 -and -not $said; $i++) {
+        Start-Sleep -Milliseconds 500
+        $w = Window-Of $moved.Id
+        if ($w) { $said = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like 'Anathema.exe needs the folder "files" beside it.*' } }
+    }
+    if (-not $said) { Fail "moved out of its folder, Anathema.exe did not say what it needs" }
+    Screen "moved-out"
+} finally { Stop-Process -Id $moved.Id -Force -ErrorAction SilentlyContinue }
+
 # ---- the helper, double clicked ----
 $helper = Start-Process -FilePath (Join-Path $dir "files\anathema-flash.exe") -PassThru
 try {
