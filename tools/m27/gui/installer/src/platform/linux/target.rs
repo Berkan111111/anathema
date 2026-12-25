@@ -663,6 +663,33 @@ fn stick_partition() -> Option<PathBuf> {
     parts.into_iter().map(|n| PathBuf::from(format!("/dev/{n}"))).find(|p| File::open(p).map(|f| disks::probe(&f, 0)).is_ok_and(|(fs, label)| fs == "FAT32" && label == "ANATHEMA"))
 }
 
+/// Copies `kexts/*.kext` from the installer's USB drive (mounted read-only, and let go of again) into RAM.
+pub fn user_drivers() -> Vec<String> {
+    let mut found = Vec::new();
+    let Some(part) = stick_partition() else { return found };
+    let into = Path::new(crate::model::USER_DRIVERS);
+    let _ = fs::remove_dir_all(into);
+    if fs::create_dir_all(STICK_MNT).is_err() || fs::create_dir_all(into).is_err() {
+        return found;
+    }
+    if run("mount", &["-t", "vfat", "-o", "ro,nodev,nosuid,noexec", &part.display().to_string(), STICK_MNT]).is_err() {
+        return found;
+    }
+    for e in fs::read_dir(Path::new(STICK_MNT).join("kexts")).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // the name goes into a comma separated option
+        if name.ends_with(".kext") && !name.starts_with('.') && !name.contains(',') && e.path().join("Contents/Info.plist").is_file() {
+            let from = e.path().display().to_string();
+            if run("cp", &["-r", &from, crate::model::USER_DRIVERS]).is_ok() {
+                found.push(name);
+            }
+        }
+    }
+    let _ = run("umount", &[STICK_MNT]);
+    found.sort();
+    found
+}
+
 /// Copies the log to `logs/` on the installer's USB drive, one file per call, named by time and reason. The text is
 /// already free of passwords. The stick is mounted only for this and let go of again.
 pub fn save_log(reason: &str, text: &str) -> Result<String, String> {

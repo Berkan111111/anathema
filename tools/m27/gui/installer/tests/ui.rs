@@ -1227,3 +1227,19 @@ fn a_copy_of_the_chosen_drive_is_pointed_out() {
     let all = st.app.snap.disks.clone();
     assert!(copy_note(&all, &all[0]).unwrap().contains("D1A7C4") && copy_note(&all, &all[1]).unwrap().contains("512345") && copy_note(&all, &all[2]).is_none());
 }
+
+#[test]
+fn an_unticked_driver_is_remembered_and_the_screen_sits_between_the_check_and_the_licence() {
+    let mut st = stage("drivers");
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    assert!(st.click("Begin"));
+    st.wait("the hardware check", |s| s.hw.done).unwrap();
+    assert!(st.click("Next"));
+    assert_eq!(st.app.screen, Screen::Drivers);
+    st.app.skip_drivers.insert("MyCard.kext".into());
+    assert!(st.click("Next"));
+    assert_eq!(st.app.screen, Screen::Licence);
+    st.wait("the choice", |s| s.skip_drivers == ["MyCard.kext"]).unwrap();
+    assert!(st.click("Back"));
+    assert_eq!(st.app.screen, Screen::Drivers);
+}

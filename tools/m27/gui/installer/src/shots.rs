@@ -259,6 +259,12 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.open_details.insert("part-5".into());
         Ok(())
     })?;
+    shot("14c-drivers", "drivers", &|st| {
+        online(st)?;
+        st.wait("the hardware check", |s| s.hw.done)?;
+        st.app.go(Screen::Drivers);
+        Ok(())
+    })?;
     shot("15-this-pc-weak", "weak,battery", &|st| {
         online(st)?;
         st.wait("the hardware check", |s| s.hw.done)?;

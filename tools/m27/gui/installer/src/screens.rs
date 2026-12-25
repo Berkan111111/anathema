@@ -19,6 +19,7 @@ impl App {
             Screen::Network if self.snap.media.is_some() && !self.snap.net.ready() => "Internet is optional.",
             Screen::Network => "Get online.",
             Screen::ThisPc => "Will it run here?",
+            Screen::Drivers => "Choose drivers.",
             Screen::Licence => "Apple’s terms.",
             Screen::Disk => "Choose a drive.",
             Screen::Account => "Choose a login.",
@@ -53,6 +54,7 @@ impl App {
             }
             // a check that could not be made is no reason to stop either: the screen says "you can still go on"
             Screen::ThisPc => Foot::default().back(true).button(Btn::Primary, "Next", s.hw.done || s.hw.error.is_some(), Act::Next),
+            Screen::Drivers => Foot::default().back(true).button(Btn::Primary, "Next", true, Act::Next),
             // Agree has no ring and is not the default: Return never accepts (6.3)
             Screen::Licence => {
                 let ready = matches!(s.licence, Licence::Ready { .. });
@@ -80,6 +82,7 @@ impl App {
             Screen::Welcome => self.welcome(ui),
             Screen::Network => self.network(ui),
             Screen::ThisPc => self.this_pc(ui),
+            Screen::Drivers => self.drivers(ui),
             Screen::Licence => self.licence(ui),
             Screen::Disk => self.disk(ui),
             Screen::Account => self.account(ui),
@@ -635,6 +638,36 @@ impl App {
                 });
             }
         });
+    }
+
+    // ---- drivers -------------------------------------------------------------------------------------------
+    fn drivers(&mut self, ui: &mut Ui) {
+        w::para(ui, Type::Title, INK, "Everything ticked goes into macOS. What it needs to start at all is always there.");
+        let drivers = self.snap.hw.drivers.clone();
+        ui.spacing_mut().item_spacing.y = S8;
+        // a white box with an ink tick: the default grey one reads as disabled
+        let widgets = &mut ui.visuals_mut().widgets;
+        for v in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+            v.bg_fill = egui::Color32::WHITE;
+            v.bg_stroke = Stroke::new(1.5, INK);
+            v.fg_stroke = Stroke::new(2.0, INK);
+        }
+        for d in &drivers {
+            w::rule(ui);
+            let mut on = !self.skip_drivers.contains(&d.file);
+            let text = format!("{}  —  {}", d.file.trim_end_matches(".kext"), d.what());
+            if ui.checkbox(&mut on, egui::RichText::new(text).font(font(Type::SysBody)).color(INK)).changed() {
+                if on {
+                    self.skip_drivers.remove(&d.file);
+                } else {
+                    self.skip_drivers.insert(d.file.clone());
+                }
+            }
+        }
+        let typing = ["AnathemaPS2.kext", "AnathemaI2CHID.kext"];
+        if typing.iter().any(|k| self.skip_drivers.contains(*k)) {
+            w::notice(ui, Tone::Warn, "", "A laptop’s own keyboard or touchpad may stop working without this. Keep a USB keyboard and mouse at hand.", |_| {});
+        }
     }
 
     // ---- license (6.3) ---------------------------------------------------------------------------------------

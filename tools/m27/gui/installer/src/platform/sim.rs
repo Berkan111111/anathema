@@ -43,6 +43,8 @@ pub struct Scenario {
     pub prepare: String,
     pub battery: bool,
     pub weak_pc: bool,
+    /// a `kexts` folder on the USB drive
+    pub drivers: bool,
     /// a PC whose Intel processor the macOS kernel does not know (12th generation and later)
     pub new_cpu: bool,
     /// the fake core writes the account password into its log (to prove the scrubbing)
@@ -72,7 +74,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, media: false }
+        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, drivers: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, media: false }
     }
 }
 
@@ -104,6 +106,7 @@ impl Scenario {
                 "battery" => sc.battery = true,
                 "slowscan" => sc.slow_scan = true,
                 "weak" => sc.weak_pc = true,
+                "drivers" => sc.drivers = true,
                 "newcpu" => sc.new_cpu = true,
                 "leak" => sc.leak = true,
                 "bootentry" => sc.boot_entry = v.to_string(),
@@ -596,6 +599,9 @@ impl Platform for Sim {
         self.pause(1.0);
         self.unfinished_erased.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+    fn user_drivers(&self) -> Vec<String> {
+        if self.sc.drivers { vec!["MyCard.kext".to_string()] } else { Vec::new() }
     }
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
         if self.sc.no_stick {

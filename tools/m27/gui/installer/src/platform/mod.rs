@@ -188,6 +188,10 @@ pub trait Platform: Send + Sync {
     /// Copies the log to the installer's USB drive (a `logs` folder, one file per call). The name of the file it
     /// wrote, or why not. The text has been cleaned of every password already.
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String>;
+    /// The `*.kext` folders in `kexts` on the installer's USB drive, copied to [`crate::model::USER_DRIVERS`].
+    fn user_drivers(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Bytes of the build area in use.
     fn scratch_used(&self, target: &Target) -> u64;
     /// Puts the finished volume and boot files (the core's `out` folder) onto the disk.

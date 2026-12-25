@@ -14,6 +14,7 @@ pub enum Screen {
     Welcome,
     Network,
     ThisPc,
+    Drivers,
     Licence,
     Disk,
     Account,
@@ -23,10 +24,11 @@ pub enum Screen {
 
 impl Screen {
     /// The names in the sidebar and the title bar.
-    pub const STEPS: [(Screen, &'static str); 8] = [
+    pub const STEPS: [(Screen, &'static str); 9] = [
         (Screen::Welcome, "Welcome"),
         (Screen::Network, "Network"),
         (Screen::ThisPc, "Check this PC"),
+        (Screen::Drivers, "Drivers"),
         (Screen::Licence, "License"),
         (Screen::Disk, "Choose a drive"),
         (Screen::Account, "Account"),
@@ -220,6 +222,8 @@ pub struct App {
     pub(crate) show_password: bool,
     pub(crate) account_tried: bool,
     pub(crate) account_sent: bool,
+    // drivers: the ones unticked
+    pub skip_drivers: std::collections::BTreeSet<String>,
     // install
     pub(crate) details: bool,
 }
@@ -279,6 +283,7 @@ impl App {
             account_tried: false,
             account_sent: false,
             details: false,
+            skip_drivers: Default::default(),
         }
     }
 
@@ -319,7 +324,11 @@ impl App {
                 }
             }
             Screen::Network => self.go(self.after_network(Screen::ThisPc)),
-            Screen::ThisPc => self.go(Screen::Licence),
+            Screen::ThisPc => self.go(if self.snap.hw.drivers.is_empty() { Screen::Licence } else { Screen::Drivers }),
+            Screen::Drivers => {
+                self.backend.send(Cmd::SkipDrivers(self.skip_drivers.iter().cloned().collect()));
+                self.go(Screen::Licence)
+            }
             Screen::Licence => self.go(Screen::Disk),
             Screen::Disk => self.go(Screen::Account),
             Screen::Account => self.go(Screen::Install),
@@ -336,7 +345,9 @@ impl App {
             }
             Screen::Network => self.after_network(Screen::Welcome),
             Screen::ThisPc => Screen::Network,
+            Screen::Licence if !self.snap.hw.drivers.is_empty() => Screen::Drivers,
             Screen::Licence => Screen::ThisPc,
+            Screen::Drivers => Screen::ThisPc,
             Screen::Disk => Screen::Licence,
             _ => return,
         };

@@ -308,13 +308,16 @@ fn carries(ctx: &Ctx, kext: &str) -> bool {
 
 /// Copies each `*.kext` of `dir` beside our drivers and gives their bundle ids. One that is no kext, or has the name
 /// of one we ship, is left out with a warning.
-fn extra_kexts(dir: Option<&Path>, into: &Path) -> Result<Vec<String>> {
+fn extra_kexts(dir: Option<&Path>, into: &Path, skip: &[String]) -> Result<Vec<String>> {
     let mut ids = Vec::new();
     let Some(dir) = dir.filter(|d| d.is_dir()) else { return Ok(ids) };
     let mut found: Vec<PathBuf> = fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "kext")).collect();
     found.sort();
     for k in found {
         let Some(name) = k.file_name().map(|n| n.to_owned()) else { continue };
+        if skip.iter().any(|s| name.to_str() == Some(s)) {
+            continue;
+        }
         let id = info(&k).and_then(|(_, v)| key(&v, "CFBundleIdentifier").map(str::to_string));
         match id {
             Some(id) if !into.join(&name).exists() => {
@@ -372,7 +375,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         roots.push(id.to_string());
         ev::log(format!("optional driver in the collection: {id}"));
     }
-    let extra = extra_kexts(ctx.extra_kexts.as_deref(), &accel)?;
+    let extra = extra_kexts(ctx.extra_kexts.as_deref(), &accel, &ctx.skip_kexts)?;
     for id in &extra {
         roots.push(id.clone());
         ev::log(format!("your driver in the collection: {id}"));

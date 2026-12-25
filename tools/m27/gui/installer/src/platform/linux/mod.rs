@@ -271,6 +271,9 @@ impl Platform for Linux {
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
         target::save_log(reason, text)
     }
+    fn user_drivers(&self) -> Vec<String> {
+        target::user_drivers()
+    }
     fn scratch_used(&self, _target: &Target) -> u64 {
         target::scratch_used()
     }

@@ -21,6 +21,8 @@ pub enum Cmd {
     FetchB43(bool),
     CheckApple,
     HwCheck,
+    /// the drivers the person unticked
+    SkipDrivers(Vec<String>),
     LicenceFetch,
     Disks,
     /// The user confirmed erasing this disk, having agreed to the licence with this digest.
@@ -250,6 +252,7 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
         }
         Cmd::FetchB43(legacy) => fetch_b43(sh, legacy),
         Cmd::CheckApple => check_apple(sh),
+        Cmd::SkipDrivers(skip) => sh.set(|s| s.skip_drivers = skip),
         Cmd::HwCheck => guarded(&sh.busy_hw, || hw_check(sh)),
         Cmd::LicenceFetch => guarded(&sh.busy_licence, || licence_fetch(sh)),
         Cmd::Disks => {
@@ -739,6 +742,8 @@ fn hw_check(sh: &Arc<Shared>) {
         s.hw.error = None;
     });
     let cmd = sh.platform.core();
+    let mut drivers: Vec<Driver> = cmd.assets.as_ref().map(|a| OPTIONAL_DRIVERS.iter().filter(|k| a.join(k).join("Contents/Info.plist").is_file()).map(|k| Driver { file: k.to_string(), user: false }).collect()).unwrap_or_default();
+    drivers.extend(sh.platform.user_drivers().into_iter().map(|file| Driver { file, user: true }));
     let mut items = vec![];
     let mut limits = vec![];
     let r = core::run(&cmd, &["check".into()], None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
@@ -776,6 +781,7 @@ fn hw_check(sh: &Arc<Shared>) {
         s.hw.running = false;
         s.hw.done = error.is_none();
         s.hw.items = items;
+        s.hw.drivers = drivers;
         s.hw.limitations = limits;
         s.hw.error = error;
     });
@@ -1239,6 +1245,16 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
     let mut build = vec!["build".to_string(), "--cache".into(), cache, "--out".into(), out.display().to_string()];
     if let Some(a) = &cmd.assets {
         build.extend(["--assets".to_string(), a.display().to_string()]);
+    }
+    let (skip, own) = {
+        let s = sh.state.lock().unwrap();
+        (s.skip_drivers.clone(), s.hw.drivers.iter().any(|d| d.user && !s.skip_drivers.contains(&d.file)))
+    };
+    if !skip.is_empty() {
+        build.extend(["--skip-kexts".to_string(), skip.join(",")]);
+    }
+    if own {
+        build.extend(["--extra-kexts".to_string(), USER_DRIVERS.to_string()]);
     }
     // the fast backend, asked for by name: the core's default is the same, but a default can change under us
     let tr = sh.state.lock().unwrap().translator.clone();

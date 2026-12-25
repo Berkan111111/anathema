@@ -208,8 +208,44 @@ pub struct CheckItem {
     pub detail: String,
 }
 
+/// An optional driver the installation can carry: one of the image's, or the user's own from the USB drive.
+#[derive(Clone, Debug, Serialize)]
+pub struct Driver {
+    /// the folder's name, `Name.kext`
+    pub file: String,
+    pub user: bool,
+}
+
+impl Driver {
+    pub fn what(&self) -> &str {
+        match self.file.as_str() {
+            _ if self.user => "Your own driver, from the USB drive. Not checked: it may not load.",
+            "AnxWiFi80211.kext" => "Wi-Fi",
+            "AnathemaUSBMap.kext" => "USB port map",
+            "AnathemaGbE.kext" | "AnathemaEM.kext" | "AnathemaIGC.kext" | "AnathemaRE.kext" => "Wired network",
+            "AnathemaHDA.kext" => "Sound and microphone",
+            "AnathemaFB.kext" => "Display",
+            "AnathemaPS2.kext" => "Laptop keyboard and touchpad (PS/2)",
+            "AnathemaI2CHID.kext" => "Laptop touchpad (I2C)",
+            "AnathemaAMDGPIO.kext" => "Touchpad on AMD laptops",
+            "AnathemaPlatform.kext" => "Battery, lid and brightness keys",
+            _ => "Driver",
+        }
+    }
+}
+
+/// Where the user's own drivers are copied to, off the USB drive.
+pub const USER_DRIVERS: &str = "/run/anathema/kexts";
+
+/// The optional drivers `anathema-core` knows by name (`kc::OPTIONAL_KEXTS`).
+pub const OPTIONAL_DRIVERS: [&str; 12] = [
+    "AnathemaPS2.kext", "AnathemaI2CHID.kext", "AnathemaAMDGPIO.kext", "AnathemaPlatform.kext", "AnathemaFB.kext", "AnathemaHDA.kext",
+    "AnxWiFi80211.kext", "AnathemaRE.kext", "AnathemaEM.kext", "AnathemaIGC.kext", "AnathemaGbE.kext", "AnathemaUSBMap.kext",
+];
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct HwCheck {
+    pub drivers: Vec<Driver>,
     pub running: bool,
     pub done: bool,
     pub items: Vec<CheckItem>,
@@ -934,6 +970,7 @@ pub enum StartOver {
 
 // ---- everything ------------------------------------------------------------------------------------------
 pub struct State {
+    pub skip_drivers: Vec<String>,
     pub start_over: StartOver,
     pub boot_move: BootMove,
     pub other: OtherSystem,
@@ -961,7 +998,8 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
+        State {
+            skip_drivers: Vec::new(), start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 
