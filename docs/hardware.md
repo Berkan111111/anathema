@@ -24,7 +24,7 @@ These are reports from testers, mostly not repeated by us. They used different b
 | Intel NUC8 | Desktop | With 0.1.0 the PC then started Anathema instead of the other system. |
 | Dell XPS 8700, beside Linux | Desktop | Installed with a candidate of 0.1.2. Needed a fix for a black screen after the start menu, which is in the released 0.1.2. The picture stays at 800 by 600. |
 | HP laptop from 2017, beside Windows | Desktop | 0.1.1. Built-in keyboard and touchpad dead, USB keyboard works. White wallpaper. |
-| ASUS Vivobook M513UA, Ryzen 5 5500U | Desktop, with a modified 0.1.2 | Keyboard, touchpad, sound, battery, brightness and lid sleep worked with the laptop drivers added. 0.1.2 as released has no keyboard or touchpad. |
+| ASUS Vivobook M513UA, Ryzen 5 5500U | Booted | No keyboard or touchpad. |
 | Lenovo ThinkPad T14s Gen 2 AMD, Ryzen 7 PRO 5850U | Desktop | Keyboard and trackpad dead. |
 | MacBook Pro 2019 (16 inch) | Booted from USB | Needs a changed loader for the T2 chip. It is on `main`, not in 0.1.2. |
 | HP 14 inch laptop, Core 3 100U (Raptor Lake) | Login window and desktop with local builds | Needs loader and driver changes that are not released. |
@@ -76,13 +76,7 @@ Record the exact panic and loader revision. `Failed to write to stdout` identifi
 
 ### SATA (AHCI and RAID mode)
 
-The Dell exposed its Intel SATA controller in RAID mode (`8086:2822`). The driver for it also takes the RAID mode IDs of Intel's 4th to 11th generation chipsets that Linux or FreeBSD drives as plain AHCI (`INTEL_RAID_IDS` in `crates/anathema-core/src/kc.rs`); of those, only `8086:2822` has run on a real PC. That result does not establish support for arbitrary RAID controllers or arrays.
-
-**Drives joined in a real RAID** (Intel RST and others; a mirror, a stripe or an SSD cache) aren't supported: don't use them in macOS. macOS sees each member as a drive of its own. Until 0.1.2 it mounted the volumes on both halves of a mirror by itself and changed them, so the halves no longer matched (measured in a VM). `AnathemaDriveGuard` now looks for the RAID's mark and has macOS leave such a drive alone. You can still mount a volume of it yourself, in Disk Utility or with `diskutil mount`, and erase it: that breaks the RAID. The drive that macOS starts from is exempt. A mark that the guard doesn't know isn't noticed. The boot argument `andriveguard=0` switches it off.
-
-**A drive that left its RAID long ago** can still carry the old mark. Its volumes then don't appear in Finder by themselves, but Disk Utility lists them in grey. Select the volume and click Mount, or use `diskutil list` and `diskutil mount diskXsY`. This is needed again after every start and every time the drive is plugged in. Do it only if you're sure that the drive isn't part of a RAID any more. Nothing on it is damaged. Don't reset the drive in the RAID's own setup just to get rid of the mark: that can erase it, so copy your files first.
-
-**An NVMe drive that isn't there** may be hidden behind the SATA controller (RAID mode, "Intel RST with Optane") or behind VMD, from about the 6th generation of Core on. macOS has no driver for either. The drive isn't damaged. Switching to AHCI in the PC's settings makes it visible, but Windows may not start any more after that unless it was prepared for the change.
+The Dell exposed its Intel SATA controller in RAID mode (`8086:2822`). The [AHCI override](../tools/m27/r273/pipeline/gen_ahci_override.py) adds specific Intel IDs. That result does not establish support for arbitrary RAID controllers or arrays.
 
 ### USB (xHCI)
 
