@@ -102,10 +102,10 @@ try {
     }
     if (-not $said) { Fail "opened by itself, the helper did not say which program to open" }
     Screen "helper"
-    $ok = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($auto::NameProperty, "OK")))
-    if (-not $ok -or -not $ok.Current.NativeWindowHandle) { Fail "the message has no OK button" }
-    # BM_CLICK: PowerShell's UI Automation gives the buttons of a plain message box no way to be pressed
-    [void][Press.Win]::SendMessage([IntPtr]$ok.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+    # closing a message with only an OK button is the same answer as pressing it. A click message is not reliable here:
+    # it can do nothing while the message is not the active window
+    [void][Press.Win]::SendMessage([IntPtr]$w.Current.NativeWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (-not $helper.WaitForExit(30000)) { Fail "the helper stayed open after its message was closed" }
     Wait-App "app-from-the-helper"
 } finally { Stop-All }
 Write-Host "test-package: ok"
