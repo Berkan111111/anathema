@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the Linux app folder: anathema-installer with the anathema-flash helper next to it, the polkit policy, the
-# desktop file, the icons and the licences.
+# Builds the Linux app folder: anathema-installer, the licences, and in files/ the anathema-flash helper, the polkit
+# policy, the desktop file and the icons.
 #
 #   installers/linux/package.sh --flash PATH/TO/anathema-flash [--debug]
 #
@@ -30,11 +30,12 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/Cargo.toml" | head -n 1)
 name=anathema-installer-linux-$version
 out=$target/package/$name
 rm -rf -- "$out"
-mkdir -p "$out"
+# one program at the top, the app; its parts are in files/
+mkdir -p "$out/files"
 install -m755 "$target/$profile/anathema-installer" "$out/"
-install -m755 "$flash" "$out/anathema-flash"
-cp -a "$here/dist" "$out/dist"
-rm -f "$out/dist/make_icons.py"
+install -m755 "$flash" "$out/files/anathema-flash"
+cp -a "$here/dist" "$out/files/dist"
+rm -f "$out/files/dist/make_icons.py"
 # our licence, then the notices of the code in the app and in the helper
 mkdir "$out/LICENSES"
 cp "$here/../../LICENSE" "$out/LICENSES/LICENSE"

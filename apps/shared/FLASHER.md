@@ -9,8 +9,10 @@ Looks and words come from `DESIGN.md` (tokens, components, the "USB drive" vocab
 ## One implementation
 
 Every app runs the `anathema-flash` program (crates/anathema-flash) as a child process and shows its events. No app
-downloads, hashes, verifies a signature, lists disks or writes a byte itself. `anathema-flash` sits next to the app
-(`anathema-flash.exe` on Windows; in `Contents/MacOS/` or `Contents/Helpers/` on macOS; beside the binary on Linux).
+downloads, hashes, verifies a signature, lists disks or writes a byte itself. `anathema-flash` sits with the app
+(`files\anathema-flash.exe` on Windows; in `Contents/MacOS/` or `Contents/Helpers/` on macOS; `files/anathema-flash` on
+Linux). A person who opens it by itself (no arguments, no terminal of their own) is sent to the app, which it starts;
+it asks nothing.
 `ANATHEMA_FLASH=/path` overrides it for development.
 
 stdout is one JSON object per line. Ignore unknown events, unknown fields and lines that are not JSON. Drain stderr.

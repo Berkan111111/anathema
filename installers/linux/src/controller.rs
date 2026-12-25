@@ -174,10 +174,11 @@ pub fn sold_size(bytes: u64) -> String {
 
 // ---------------------------------------------------------------- finding and starting the helper
 
-/// `anathema-flash` next to this program, else the path in `ANATHEMA_FLASH`.
+/// `anathema-flash` in the folder `files` beside this program (the download) or next to it, else the path in
+/// `ANATHEMA_FLASH`.
 pub fn find_helper() -> Result<PathBuf, String> {
     let name = if cfg!(windows) { "anathema-flash.exe" } else { "anathema-flash" };
-    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name))).filter(|p| p.is_file());
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().and_then(|d| [d.join("files").join(name), d.join(name)].into_iter().find(|p| p.is_file())));
     let from_env = std::env::var_os("ANATHEMA_FLASH").filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_file());
     beside.or(from_env).and_then(|p| p.canonicalize().ok()).ok_or_else(|| "anathema-flash was not found next to this program".to_string())
 }
@@ -987,7 +988,7 @@ impl Flow {
             self.write_run = Run::Declined;
         } else if x.code == Some(127) && self.write_err.is_none() && !x.stderr.trim().is_empty() {
             // and 127 "not authorized", or a desktop where nothing can ask for the password
-            self.write_run = Run::Failed(Fail { code: "admin".into(), text: "Administrator access didn\u{2019}t work.".into(), hint: "Nothing was written. Try again. If no password window appears, open a terminal in the app\u{2019}s folder and run: sudo ./anathema-flash".into(), details: x.stderr.trim().to_string() });
+            self.write_run = Run::Failed(Fail { code: "admin".into(), text: "Administrator access didn\u{2019}t work.".into(), hint: "Nothing was written. Try again. If no password window appears, open a terminal in the app\u{2019}s folder and run: sudo ./files/anathema-flash".into(), details: x.stderr.trim().to_string() });
         } else {
             // `macos`: the installer is good and only the copy is missing. `macos-table` and every other code are not that.
             let code = self.write_err.as_ref().map(|f| f.code.as_str());
@@ -1378,7 +1379,7 @@ mod tests {
         f.on_msg(Msg { kind: Kind::Write, job: 9, body: Body::Exit(Exit { code: Some(127), cancelled: false, stderr: "Error executing command as another user: No authentication agent found.\n".into(), spawn_error: None }) });
         let Run::Failed(e) = &f.write_run else { panic!("{:?}", f.write_run) };
         assert_eq!(e.code, "admin");
-        assert!(e.hint.contains("Nothing was written") && e.hint.contains("sudo ./anathema-flash"));
+        assert!(e.hint.contains("Nothing was written") && e.hint.contains("sudo ./files/anathema-flash"));
         assert_eq!(e.details, "Error executing command as another user: No authentication agent found.");
     }
 
