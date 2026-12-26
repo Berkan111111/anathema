@@ -221,6 +221,7 @@ impl Driver {
         match self.file.as_str() {
             _ if self.user => "Your own driver, from the USB drive. Not checked: it may not load.",
             "AnxWiFi80211.kext" => "Wi-Fi",
+            "MtkWirelessBT.kext" => "Bluetooth (experimental)",
             "AnathemaUSBMap.kext" => "USB port map",
             "AnathemaGbE.kext" | "AnathemaEM.kext" | "AnathemaIGC.kext" | "AnathemaRE.kext" => "Wired network",
             "AnathemaHDA.kext" => "Sound and microphone",
@@ -248,7 +249,8 @@ pub enum Repair {
 pub const USER_DRIVERS: &str = "/run/anathema/kexts";
 
 /// The optional drivers `anathema-core` knows by name (`kc::OPTIONAL_KEXTS`).
-pub const OPTIONAL_DRIVERS: [&str; 12] = [
+pub const OPTIONAL_DRIVERS: [&str; 13] = [
+    "MtkWirelessBT.kext",
     "AnathemaPS2.kext", "AnathemaI2CHID.kext", "AnathemaAMDGPIO.kext", "AnathemaPlatform.kext", "AnathemaFB.kext", "AnathemaHDA.kext",
     "AnxWiFi80211.kext", "AnathemaRE.kext", "AnathemaEM.kext", "AnathemaIGC.kext", "AnathemaGbE.kext", "AnathemaUSBMap.kext",
 ];

@@ -48,7 +48,7 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 12] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 13] = [
     ("AnxWiFi80211.kext", "net.summyt.anathema.io80211"),
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
@@ -61,6 +61,8 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 12] = [
     ("AnathemaPlatform.kext", "net.summyt.anathema.platform"),
     ("AnathemaI2CHID.kext", "net.summyt.anathema.i2chid"),
     ("AnathemaAMDGPIO.kext", "net.summyt.anathema.amdgpio"),
+    // MediaTek USB Bluetooth: the firmware loader, and with it Apple's Bluetooth family (below)
+    ("MtkWirelessBT.kext", "com.dinovn.MtkWirelessBT"),
 ];
 /// Our Ethernet drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
 /// cards, so a bundle carries one of the two.
@@ -385,6 +387,10 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     }
     if have.iter().any(|(_, id)| *id == "net.summyt.anathema.io80211") {
         roots.extend(["com.apple.iokit.IOSkywalkFamily", "com.apple.driver.corecapture", "com.apple.iokit.IO80211Family"].map(str::to_string));
+    }
+    // `IOBluetoothHCIController`, which bluetoothd waits for, is a personality of this kext
+    if have.iter().any(|(_, id)| *id == "com.dinovn.MtkWirelessBT") {
+        roots.push("com.apple.iokit.IOBluetoothFamily".to_string());
     }
     if have.iter().any(|(_, id)| id.ends_with(".hda")) {
         roots.push(AUDIO_ROOT.to_string());
