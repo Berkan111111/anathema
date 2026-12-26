@@ -150,6 +150,9 @@ OSDefineMetaClassAndAbstractStructors(AnathemaPolled, IOService)
 static inline uint8_t inb_(uint16_t port) { uint8_t v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port)); return v; }
 static inline void outb_(uint16_t port, uint8_t v) { __asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(port)); }
 
+// ASUS firmware sends no Notify() to the panel for its brightness keys: it only runs _Q0E (down) and _Q0F (up)
+static void asusBrightnessKey(bool up);
+
 class AnathemaEC : public IOService {
     OSDeclareDefaultStructors(AnathemaEC)
     IOLock *lock;
@@ -184,6 +187,7 @@ class AnathemaEC : public IOService {
             IOReturn r = ec->device->evaluateObject(name, &result, nullptr, 0, 0);
             OSSafeReleaseNULL(result);
             if (ec->logged < 64) { ec->logged++; IOLog("AnathemaEC: query %s 0x%x\n", name, r); }
+            if (number == 0x0E || number == 0x0F) asusBrightnessKey(number == 0x0F);
         }
         ec->timer->setTimeoutMS(100);
     }
@@ -602,15 +606,20 @@ class AnathemaBacklight : public IODisplayParameterHandler {
         display->setProperty(kIODisplayParametersKey, all);
         all->release();
     }
+public:
+    bool asus;                  // the machine has ASUS's hot key device
+    bool notifiedKeys;          // the firmware notified the panel about a brightness key itself
     void step(int by, uint8_t pressed) {
         int v = (int)value + by;
         set(v < 0 ? 0 : (uint32_t)v);
         publish();
         if (keys) keys->press(pressed);
     }
+private:
     static IOReturn notified(void *target, void *, UInt32 type, IOService *, void *argument, vm_size_t) {
         AnathemaBacklight *self = (AnathemaBacklight *)target;
         if (type != kIOACPIMessageDeviceNotification || !argument) return kIOReturnSuccess;
+        if (*(UInt32 *)argument == 0x86 || *(UInt32 *)argument == 0x87) self->notifiedKeys = true;
         switch (*(UInt32 *)argument) {
         case 0x86: self->step(kBrightnessStep, AnathemaHotKeys::kBrightnessUp); break;
         case 0x87: self->step(-kBrightnessStep, AnathemaHotKeys::kBrightnessDown); break;
@@ -657,6 +666,22 @@ public:
 };
 OSDefineMetaClassAndStructors(AnathemaBacklight, IODisplayParameterHandler)
 
+static AnathemaBacklight *panelBacklight;
+
+static void asusBrightnessKey(bool up) {
+    AnathemaBacklight *b = panelBacklight;
+    if (!b || !b->asus || b->notifiedKeys) return;
+    b->step(up ? kBrightnessStep : -kBrightnessStep, up ? AnathemaHotKeys::kBrightnessUp : AnathemaHotKeys::kBrightnessDown);
+}
+
+static bool isAsusHotKeys(IOACPIPlatformDevice *d) {
+    OSObject *o = evaluate(d, "_UID");
+    OSString *uid = OSDynamicCast(OSString, o);
+    bool is = uid && uid->isEqualTo("ATK");
+    OSSafeReleaseNULL(o);
+    return is;
+}
+
 class AnathemaPanel : public IOService {
     OSDeclareDefaultStructors(AnathemaPanel)
     static bool hasBrightness(IOACPIPlatformDevice *d) {
@@ -673,6 +698,8 @@ public:
         AnathemaBacklight *b = OSTypeAlloc(AnathemaBacklight);
         if (!b || !b->init() || !b->attach(this)) { OSSafeReleaseNULL(b); return false; }
         if (!b->startPanel(this, panel)) { b->detach(this); b->release(); return false; }
+        b->asus = findDevice(isAsusHotKeys) != nullptr;
+        panelBacklight = b;
         setName("backlight");
         registerService();
         return true;
